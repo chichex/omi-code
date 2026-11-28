@@ -74,6 +74,16 @@ test("request_triage: una dimensión desconocida pide información sólo si pued
 	assert.equal(a.decideDevelopmentRequest({ triage, assessment: { ...assessment, scope: "unknown" } }, { ...DEFAULT, maxScope: "module" }).kind, "needs-info");
 });
 
+// Review de #106: allowedImpacts es un subconjunto cualquiera, así que dos extremos no alcanzan. Sin cosmetic, un
+// impact unknown que según su valor real va al chat tiene que preguntar, no ir al harness.
+test("request_triage: un impact desconocido pide información con cualquier subconjunto de allowedImpacts que admita el chat", () => {
+	const a = api(); const value = { triage, assessment: { ...assessment, scope: "localized", impact: "unknown" } };
+	for (const allowedImpacts of [["documentation"], ["local-behavior"], ["documentation", "local-behavior"], ["cosmetic", "documentation", "local-behavior"]]) {
+		assert.equal(a.decideDevelopmentRequest(value, { enabled: true, maxScope: "module", allowedImpacts }).kind, "needs-info", JSON.stringify(allowedImpacts));
+	}
+	assert.equal(a.decideDevelopmentRequest(value, { enabled: true, maxScope: "module", allowedImpacts: [] }).kind, "harness", "sin impactos admitidos, ningún valor da chat");
+});
+
 // Caso real (2026-11-28): «actualizá los modelos del proveedor ChatGPT» rebotó 5 veces. El último rebote ya traía
 // risk high, riskAreas y public-contract: la duda que quedaba (reversible) no podía cambiar el destino.
 test("request_triage: el último rebote real va al harness y lo que falta para decidir no repite las dudas del triage", () => {

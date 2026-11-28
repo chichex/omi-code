@@ -44,21 +44,22 @@ export function parseDevelopmentTriagePolicy(body: string, repo: string): Parsed
 export interface RequestDecision { kind: "chat" | "harness" | "needs-info"; reason: string; questions: string[] }
 const DIMENSIONS = ["scope", "impact", "reversible", "verification", "risk"] as const;
 type Dimension = typeof DIMENSIONS[number];
-type Known = { [K in Dimension]: Exclude<RequestAssessment[K], "unknown"> };
+type Known = { [K in Dimension]: readonly Exclude<RequestAssessment[K], "unknown">[] };
 const UNKNOWN_QUESTIONS: Record<Dimension, string> = { scope: "¿Qué parte del proyecto abarca el cambio?", impact: "¿Qué comportamiento o contrato cambia?", reversible: "¿Se puede revertir sin perder datos ni efectos externos?", verification: "¿Cómo se comprueba el resultado esperado?", risk: "¿Afecta permisos, seguridad, datos u otra superficie sensible?" };
-// Los extremos de cada dimensión. La política es monótona: si los dos dan lo mismo, cualquier valor intermedio también.
-const FAVORABLE = { scope: "localized", impact: "cosmetic", reversible: "yes", verification: "clear", risk: "low" } satisfies Known;
-const UNFAVORABLE = { scope: "crosscutting", impact: "public-contract", reversible: "no", verification: "unclear", risk: "high" } satisfies Known;
-function reading(assessment: RequestAssessment, values: Known): RequestAssessment {
-	const pick = <K extends Dimension>(field: K) => assessment[field] === "unknown" ? values[field] : assessment[field];
-	return { ...assessment, scope: pick("scope"), impact: pick("impact"), reversible: pick("reversible"), verification: pick("verification"), risk: pick("risk") };
+// Todos los valores conocidos de cada dimensión. No alcanza con dos extremos: allowedImpacts es un subconjunto
+// cualquiera (review de #106: sin cosmetic, impact unknown daba harness aunque documentation daba chat).
+const VALUES = { scope: ["localized", "module", "crosscutting"], impact: ["cosmetic", "documentation", "local-behavior", "public-contract"], reversible: ["yes", "no"], verification: ["clear", "unclear"], risk: ["low", "high"] } satisfies Known;
+/** Cada lectura posible: los unknown recorren sus valores conocidos (a lo sumo 3·4·2·2·2 = 96). */
+function readings(assessment: RequestAssessment): RequestAssessment[] {
+	return DIMENSIONS.reduce<RequestAssessment[]>((partial, field) => assessment[field] !== "unknown" ? partial
+		: partial.flatMap((reading) => VALUES[field].map((value) => ({ ...reading, [field]: value }))), [assessment]);
 }
 /** Pedido del dueño (2026-11-28): las dudas del triage son para Explorar y no deciden. Un unknown pide información
- * sólo si cambia el destino: en su valor más favorable al chat da chat y en el menos favorable, harness. */
+ * sólo si cambia el destino: si todas las lecturas posibles dan lo mismo, ése es el destino. */
 export function decideAssessment(assessment: RequestAssessment, policy: TriagePolicy = DEFAULT_TRIAGE_POLICY): RequestDecision {
 	if (!Value.Check(AssessmentSchema, assessment) || !Value.Check(PolicySchema, policy)) throw new Error("Evaluación o política de clasificación inválida");
-	const best = decideKnown(reading(assessment, FAVORABLE), policy);
-	if (best.kind === decideKnown(reading(assessment, UNFAVORABLE), policy).kind) return best;
+	const [first, ...rest] = readings(assessment).map((reading) => decideKnown(reading, policy));
+	if (first && rest.every((decision) => decision.kind === first.kind)) return first;
 	const unknown = DIMENSIONS.filter((field) => assessment[field] === "unknown");
 	return { kind: "needs-info", reason: "Falta información que puede cambiar el destino entre el chat y el harness; no se considera un cambio simple.", questions: unknown.map((field) => UNKNOWN_QUESTIONS[field]) };
 }
