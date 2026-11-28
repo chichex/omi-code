@@ -63,6 +63,22 @@ test("workspace_catálogo instalado de OpenAI reduce las recomendaciones sin inv
 	}
 });
 
+// Pi 1.7.0 trae GPT-6.2 Astra y Sol; omi adopta el catálogo upstream sin un fallback propio.
+for (const provider of ["openai", "openai-codex"] as const) {
+	test(`workspace_catálogo instalado de ${provider} trae GPT-6.2 Astra y Sol y el selector los elige`, () => {
+		const models: Model<Api>[] = getModels(provider);
+		for (const id of ["gpt-6.2-astra", "gpt-6.2-sol"]) {
+			assert.ok(models.some((entry) => entry.id === id), `falta ${provider}/${id}`);
+			const { instance, result } = picker({ models, query: id });
+			instance.handleInput("\r");
+			instance.handleInput("\r");
+			const choice = result()?.choice;
+			assert.ok(choice, `el selector no eligió ${provider}/${id}`);
+			assert.equal(modelKey(choice.model), `${provider}/${id}`);
+		}
+	});
+}
+
 test("workspace_descripciones breves no inventan especialidades para variantes desconocidas", () => {
 	assert.match(modelDescription(model("gpt-daybreak-red-latest")), /Uso no documentado.*sin versión informada/);
 	assert.match(modelDescription(model("gpt-5.6-cyber")), /Uso no documentado/);

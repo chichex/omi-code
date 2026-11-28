@@ -6,7 +6,7 @@ Harness agéntico de codificación e infraestructura para OMI. CLI y TUI de `omi
 
 - TypeScript ESM sobre Node 22.19 o superior, sin transpilar en desarrollo (type stripping nativo de Node).
 - Tests con `node --test`. El probe de la plantilla Python usa `python3`: sólo verifica, el binario no lo necesita.
-- Dependencias de runtime fijadas a versión exacta. Pi 1.5.1 satisface el mínimo requerido por `pi-claude-bridge@0.13.0`.
+- Dependencias de runtime fijadas a versión exacta. Pi 1.7.0 satisface el mínimo requerido por `pi-claude-bridge@0.13.0`, que pide `pi-ai` y `pi-coding-agent` `>=1.5.1` como peers.
 - El binario sale de `bun build --compile`.
 - Sin superficie de diseño propia más allá de la TUI. La maqueta de referencia está en `design/` (ver `design/README.md`).
 

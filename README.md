@@ -93,7 +93,7 @@ Un error transitorio del proveedor no tira la tarea. Por ejemplo, `Our servers a
 
 #### Claude por Claude Code
 
-El builtin `omi-claude-bridge` distribuye `pi-claude-bridge@0.13.0` con OMI; requiere Pi 1.5.1, incluido en el binario. No descarga ni instala paquetes en el home al arrancar, no agrega paquetes a `settings.json` ni cambia tu modelo predeterminado.
+El builtin `omi-claude-bridge` distribuye `pi-claude-bridge@0.13.0` con OMI; requiere Pi 1.5.1 o superior, y el binario incluye Pi 1.7.0. No descarga ni instala paquetes en el home al arrancar, no agrega paquetes a `settings.json` ni cambia tu modelo predeterminado.
 
 La integración soportada requiere **Claude Code instalado aparte**, con `claude` en `PATH` o una ruta global configurada: OMI no lo instala. Autenticá desde una terminal, fuera de OMI:
 
