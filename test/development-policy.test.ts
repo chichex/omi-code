@@ -95,12 +95,46 @@ test("development_policy Verificar dice la regla de vueltas del código: cuánto
 	assert.doesNotMatch(developmentInstructions(workflow()), /retry por trabajo/, "Explorar no habla de vueltas");
 });
 
-test("development_policy pause sólo para una decisión humana concreta y nombrada, en Implementar y en Verificar; nunca por contar vueltas", () => {
+// Pedido del dueño (2026-11-28), tras #102: una decisión se pregunta en la TUI; pausar para esperarla dejaba el trabajo quieto.
+test("development_policy ante una decisión se pregunta en la TUI, no se pausa; pause es para lo que nadie puede decidir ahora; nunca por contar vueltas", () => {
 	for (const phase of ["implement", "verify"] as const) {
 		const text = developmentInstructions({ ...workflow(), phase });
-		assert.match(text, /pause es sólo para una decisión humana concreta, y su reason la nombra: qué hay que decidir y entre qué opciones/, phase);
+		assert.match(text, /Ante una decisión de la persona, preguntá en la TUI en vez de pausar: agreed sin quote para el alcance y omi_ask para elegir entre alternativas/, phase);
+		assert.match(text, /pause es sólo para lo que nadie puede decidir ahora mismo[^.]*o para una salida que la persona toma con un comando \(\/omi-work accept-risk\), y su reason lo nombra/, phase);
 		assert.match(text, /Nunca pauses por contar vueltas ni por algo que un paso pendiente, retry o amend todavía pueden resolver: seguí/, phase);
+		assert.doesNotMatch(text, /pause es sólo para una decisión humana concreta/, phase);
 	}
+	assert.doesNotMatch(developmentInstructions({ ...workflow(), phase: "implement" }), /pause y preguntar/, "una inferencia nueva se pregunta en la TUI, no con una pausa");
+});
+
+test("development_policy Resolver inferencias: la respuesta de ask ya es la decisión de la persona y no se confirma de nuevo", () => {
+	const text = developmentInstructions({ ...workflow(), phase: "decide" });
+	assert.match(text, /La respuesta de la persona a ask ya es su decisión: incorporala a la receta tal cual/);
+	assert.match(text, /No le pidas que la confirme de nuevo, ni en el chat ni con agreed/);
+});
+
+test("development_policy el alcance se confirma en la TUI con agreed sin quote y nunca se le pide a la persona escribir una frase para citarla", () => {
+	for (const phase of ["explore", "decide", "recipe", "implement", "verify"] as const) {
+		const text = developmentInstructions({ ...workflow(), phase });
+		assert.match(text, /Sin quote, OMI le pregunta a la persona en la TUI/, phase);
+		assert.match(text, /Si ya lo dijo en el chat, podés mandar quote con la cita textual/, phase);
+		assert.match(text, /Nunca le pidas a la persona que escriba una frase para citarla/, phase);
+		assert.match(text, /Una respuesta de omi_workflow ask ya es una decisión de la persona/, phase);
+	}
+});
+
+test("development_policy Explorar prueba las dependencias nuevas antes de explored, sin tocar archivos versionados", () => {
+	const text = developmentInstructions(workflow());
+	assert.match(text, /Si el pedido sube o cambia dependencias, instalá la versión candidata en el checkout con omi_workflow_check kind setup/);
+	assert.match(text, /sin tocar archivos versionados \(por ejemplo, npm install --no-save paquete@versión\)/);
+	assert.match(text, /corré typecheck y la suite antes de explored/);
+	assert.match(text, /Las roturas van a hallazgos, para que la receta las cubra/);
+});
+
+test("development_policy Implementar anticipa el replan: el checkout limpio antes de pedir el acuerdo", () => {
+	const text = developmentInstructions({ ...workflow(), phase: "implement" });
+	assert.match(text, /Si a mitad de un paso aparece algo fuera de la receta que cambia el alcance, primero dejá el checkout limpio: commiteá el paso con sus verdes o deshacé sus cambios con edit/);
+	assert.match(text, /Después pedí el acuerdo con agreed sin quote y replan:true/);
 });
 
 test("development_policy Verificar dice qué bloquea y qué es aviso, y que accept-risk lo usa una persona", () => {

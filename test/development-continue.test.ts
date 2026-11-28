@@ -18,6 +18,15 @@ test("development_continue: si el modelo corta en una etapa suya, el harness ret
 	assert.match(continuation(result)!.content!, /Explorar/);
 });
 
+// Pedido del dueño (2026-11-28), tras #102: el agente pausaba para esperar una confirmación en el chat.
+test("development_continue: el mensaje pide preguntar en la TUI y no pausar para pedir una decisión", async (t) => {
+	const f = await developmentFixture(t); await f.start();
+	const content = continuation(await f.emit("agent_before_settle", settle()))!.content!;
+	assert.match(content, /Si necesitás una decisión de la persona, preguntala en la TUI: agreed sin quote para el alcance, omi_workflow ask para una inferencia y omi_ask para elegir entre alternativas/);
+	assert.match(content, /No pauses para pedir una decisión: pause es sólo para lo que nadie puede decidir ahora mismo/);
+	assert.doesNotMatch(content, /Si estás bloqueado, pausá/);
+});
+
 test("development_continue: dos vueltas sin avanzar y frena con un aviso; avanzar renueva el tope", async (t) => {
 	const f = await developmentFixture(t); await f.start();
 	assert.ok(continued(await f.emit("agent_before_settle", settle())));
