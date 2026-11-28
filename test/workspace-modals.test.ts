@@ -13,7 +13,7 @@ function palette(name: "dark" | "light", mode: "truecolor" | "256color" = "truec
 	const colors = Object.fromEntries(Object.entries(base.colors).map(([key, value]) => [key, colorToHex(value)])) as Record<keyof typeof base.colors, string>;
 	return new Theme(colors, colors, mode, { appearance: name });
 }
-const plain = (lines: string[]) => lines.map(stripTerminalSequences).join("\n");
+const plain = (lines: readonly string[]) => lines.map(stripTerminalSequences).join("\n");
 const model: Model<Api> = { id: "gpt-6.1-sol", name: "Modelo 漢字 🙂", provider: "openai", api: "openai-responses", baseUrl: "https://example.invalid", reasoning: true, input: ["text", "image"], contextWindow: 200000, maxTokens: 8192, cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 0 } };
 
 for (const name of ["dark", "light"] as const) for (const mode of ["truecolor", "256color"] as const) {

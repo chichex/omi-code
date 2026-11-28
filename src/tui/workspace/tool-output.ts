@@ -1,4 +1,4 @@
-// Presentation adapter for Pi 1.5.0. Native components, outputs and execution stay untouched.
+// Presentation adapter for Pi 1.7.0. Native components, outputs and execution stay untouched.
 import { resolve } from "node:path";
 import type { Theme, ToolExecutionComponent } from "@earendil-works/pi-coding-agent";
 import type { Component, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
@@ -74,7 +74,7 @@ export class CompactTranscript implements Component {
 	constructor(chat: Component, Tool: typeof ToolExecutionComponent, theme: () => Theme, redraw: () => void) {
 		this.chat = chat; this.Tool = Tool; this.theme = theme; this.redraw = redraw;
 	}
-	private frame(width: number): { lines: string[]; regions: Region[] } {
+	private frame(width: number): { lines: readonly string[]; regions: Region[] } {
 		const children: unknown = Reflect.get(this.chat, "children");
 		const isComponent = (value: unknown): value is Component => object(value) && typeof value.render === "function" && typeof value.invalidate === "function";
 		if (!Array.isArray(children) || !children.every(isComponent)) return { lines: this.chat.render(width), regions: [{ y: 0, height: Infinity, component: this.chat }] };
@@ -105,7 +105,7 @@ export class CompactTranscript implements Component {
 		}
 		flush(); return { lines, regions };
 	}
-	render(width: number): string[] { return this.frame(width).lines; }
+	render(width: number): readonly string[] { return this.frame(width).lines; }
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
 		if (event.type === "wheel") return;
 		// Layout measurements at a different width must not change click targets.

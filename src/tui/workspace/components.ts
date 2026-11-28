@@ -4,10 +4,10 @@ import { surface } from "./presentation.ts";
 export { CompactTranscript } from "./tool-output.ts";
 
 export class Lines implements Component {
-	private lines: (width: number) => string[];
+	private lines: (width: number) => readonly string[];
 	private mouse: ((event: TuiMouseEvent) => TuiMouseEventResult | undefined) | undefined;
-	constructor(lines: (width: number) => string[], mouse?: (event: TuiMouseEvent) => TuiMouseEventResult | undefined) { this.lines = lines; this.mouse = mouse; }
-	render(width: number): string[] { return this.lines(width); }
+	constructor(lines: (width: number) => readonly string[], mouse?: (event: TuiMouseEvent) => TuiMouseEventResult | undefined) { this.lines = lines; this.mouse = mouse; }
+	render(width: number): readonly string[] { return this.lines(width); }
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined { return this.mouse?.(event); }
 	invalidate(): void {}
 }
@@ -17,7 +17,8 @@ export class PaintedDocument extends Container {
 	private minimumHeight: (width: number) => number;
 	constructor(document: Component, theme: () => Theme, minimumHeight: (width: number) => number) { super(); this.theme = theme; this.minimumHeight = minimumHeight; this.addChild(document); }
 	override render(width: number): string[] {
-		const lines = super.render(width);
+		// Pi cachea el render de un Container y lo devuelve en el frame siguiente: rellenar sobre una copia.
+		const lines = [...super.render(width)];
 		while (lines.length < this.minimumHeight(width)) lines.push("");
 		return lines.map((line) => surface(this.theme(), line, width));
 	}

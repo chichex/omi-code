@@ -299,7 +299,7 @@ OMI_TUI=classic npm run omi
 ```
 
 `--tui-mode regular` conserva el modo de scrollback del terminal, sin las vistas fullscreen ni la lateral.
-RPC, JSON, print y MCP no abren recursos de la UI. El adaptador del layout está verificado con Pi 1.5.1;
+RPC, JSON, print y MCP no abren recursos de la UI. El adaptador del layout está verificado con Pi 1.7.0;
 si cambia su contrato, conserva la vista base y avisa. No parchea archivos de `node_modules`.
 
 ### Harness de desarrollo hasta PR draft
