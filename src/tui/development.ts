@@ -87,7 +87,7 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 		const startHere = async (ctx: ExtensionContext) => {
 			await session.start(ctx);
 			if (session.state?.status === "paused") await session.apply({ type: "resume" }, ctx);
-			// Al entrar al harness se ofrece lo que falta (Foundations y lifecycle): las consultas simples y needs-info no llegan acá.
+			// Al entrar al harness se ofrece lo que falta (Foundations y lifecycle): las consultas simples y un needs-info que vuelve al chat no llegan acá.
 			await setup.offer(ctx, "harness");
 			loadout(); proceed(ctx);
 		};
@@ -110,8 +110,11 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 					sessionDir: cli.sessionDir, startHere: () => startHere(ctx), triagePolicy: (context) => session.foundations.triage(context),
 					...(deps.classifyTimeoutMs === undefined ? {} : { classifyTimeoutMs: deps.classifyTimeoutMs }),
 					// Foundations se decide recién acá: después de las guardas sin efectos y antes del sí del arranque.
-					confirm: async (context, title, description) => {
-						if ((await session.foundations.policy(context)).politica.arranque !== "auto") return session.confirm(context, title, description);
+					// Si la persona ya eligió el harness en la TUI (needs-info), esa elección es el sí: no se pregunta dos veces.
+					confirm: async (context, title, description, chosen) => {
+						const { arranque } = (await session.foundations.policy(context)).politica;
+						if (chosen) return true;
+						if (arranque !== "auto") return session.confirm(context, title, description);
 						context.ui.notify(`Foundations · arranque auto: ${title}, sin preguntar.\n\n${description}`, "info"); return true;
 					},
 				});

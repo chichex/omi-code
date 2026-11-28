@@ -14,6 +14,7 @@ import type { KbClient } from "../../src/tui/kb-client.ts";
 import { foundationsDir } from "../../src/harness/foundations-trust.ts";
 import type { FoundationsPolicy } from "../../src/harness/foundations.ts";
 import { acceptFoundations } from "./foundations.ts";
+import { answerCustom, KEYS } from "./questions.ts";
 
 type Handler = (event: unknown, ctx: ExtensionCommandContext) => unknown;
 interface Sent { text: string; options?: { expandPromptTemplates?: boolean } }
@@ -22,7 +23,7 @@ const TRIAGE = JSON.stringify({ type: "fix", summary: "Corregir el valor", ratio
 const ASSESSMENT = { scope: "crosscutting", impact: "local-behavior", reversible: "yes", verification: "clear", risk: "low", riskAreas: [], rationale: "Requiere seguimiento de varios puntos." };
 
 /** `foundations`: una revisión aceptada con esas políticas. Sin ella, vale el default: nada pregunta. */
-export async function beginFixture(t: TestContext, options: { args?: readonly string[]; trusted?: boolean; authenticated?: boolean; persistent?: boolean; busy?: boolean; noMain?: boolean; kb?: KbClient; foundations?: FoundationsPolicy; classifyTimeoutMs?: number } = {}) {
+export async function beginFixture(t: TestContext, options: { args?: readonly string[]; trusted?: boolean; authenticated?: boolean; persistent?: boolean; busy?: boolean; noMain?: boolean; kb?: KbClient; foundations?: FoundationsPolicy; classifyTimeoutMs?: number; mode?: "tui" | "rpc" } = {}) {
 	const home = await realpath(await tempDir(t)); const root = join(home, "repo"); await mkdir(root); const sessions = join(home, "sessions");
 	const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 	git("init", "-b", options.noMain ? "trunk" : "main"); git("config", "user.email", "test@example.test"); git("config", "user.name", "Test"); git("config", "commit.gpgsign", "false"); git("config", "core.hooksPath", "/dev/null"); git("remote", "add", "origin", "https://github.com/test/repo.git");
@@ -34,6 +35,14 @@ export async function beginFixture(t: TestContext, options: { args?: readonly st
 		cancelInFlight: false, classifyStarted: undefined as Promise<void> | undefined,
 		// Retiene la respuesta del diálogo para probar un segundo arranque mientras el primero espera el sí.
 		hold: undefined as Promise<void> | undefined,
+		// La opción que elige la persona en una pregunta de la TUI, por su texto; sin opción, Esc.
+		choose: undefined as string | undefined,
+	};
+	// Cada pregunta de la TUI que vio la persona, como pantalla de texto.
+	const asked: string[] = [];
+	const answer = (screen: string): string[] => {
+		const option = remote.choose && screen.split("\n").map((line) => /^\s*(\d)\. (.+?)\s*$/.exec(line)).find((match) => match?.[2] === remote.choose);
+		return option ? [option[1]!, KEYS.enter] : [KEYS.esc];
 	};
 	const prompts: { title: string; description: string }[] = []; const switches: string[] = []; const modelCalls: unknown[] = []; const calls: string[][] = [];
 	const order: string[] = []; const continuations: { customType: string; content: string; details?: unknown }[] = [];
@@ -78,9 +87,15 @@ export async function beginFixture(t: TestContext, options: { args?: readonly st
 			sendMessage: (message: { customType: string; content: string; details?: unknown }) => { live(); continuations.push(message); manager.appendCustomMessageEntry(message.customType, message.content, true, message.details); },
 		} as unknown as ExtensionAPI;
 		instance.ctx = {
-			cwd: manager.getCwd(), mode: "tui", hasUI: true, sessionManager: manager, model: { id: "mock", provider: "mock", input: ["text"] }, thinkingLevel: "off",
+			cwd: manager.getCwd(), mode: options.mode ?? "tui", hasUI: true, sessionManager: manager, model: { id: "mock", provider: "mock", input: ["text"] }, thinkingLevel: "off",
 			isProjectTrusted: () => options.trusted ?? true, isIdle: () => !options.busy, hasPendingMessages: () => false,
-			ui: { setStatus: () => {}, notify: (message: string, level?: string) => { live(); instance.notices.push(message); instance.levels.push(level); }, confirm: async (title: string, description: string) => { live(); order.push("confirm"); prompts.push({ title, description }); await remote.hold; return remote.confirm; } },
+			ui: { setStatus: () => {}, notify: (message: string, level?: string) => { live(); instance.notices.push(message); instance.levels.push(level); }, confirm: async (title: string, description: string) => { live(); order.push("confirm"); prompts.push({ title, description }); await remote.hold; return remote.confirm; },
+				custom: async (factory: Parameters<typeof answerCustom>[0], customOptions?: { blocked?: { kind: string } }) => {
+					live(); if (customOptions?.blocked?.kind !== "question") throw new Error("UI propia no prevista en el arranque");
+					order.push("question");
+					const { value, screens } = await answerCustom(factory, answer, { columns: 100, rows: 60 }); asked.push(screens[0]!);
+					return value;
+				} },
 			modelRegistry: {
 				hasConfiguredAuth: () => options.authenticated ?? true,
 				complete: async (_model: unknown, input: unknown, completeOptions?: { signal?: AbortSignal }) => { order.push("classify"); modelCalls.push(input); await remote.onClassify?.(completeOptions?.signal); if (remote.failClassify) throw new Error("Proveedor caído"); const fresh = JSON.stringify(input).includes("SIN issue"); return { stopReason: remote.stopReason, provider: "mock", model: "mock", content: [{ type: "text", text: fresh ? remote.requestClassify : remote.classify }], usage: { input: 1, output: 1, totalTokens: 2, cacheRead: 0, cacheWrite: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } }; },
@@ -130,5 +145,5 @@ export async function beginFixture(t: TestContext, options: { args?: readonly st
 	const command = async (input: string) => { await current.commands.get("omi-work")!.handler(input, current.ctx); await flush(); };
 	const openMain = async () => { for (const handler of current.events.get("session_shutdown") ?? []) await handler({}, current.ctx); current.stale = true; current = await attach(SessionManager.open(main.getSessionFile()!)); };
 	const reload = async () => { for (const handler of current.events.get("session_shutdown") ?? []) await handler({}, current.ctx); current.stale = true; current = await attach(SessionManager.open(current.manager.getSessionFile()!)); };
-	return { home, root, sessions, remote, prompts, switches, modelCalls, calls, order, continuations, waitCancelled: async () => { await cancelledWork; }, main, git, ask, invoke, emit, flush, command, reload, openMain, current: () => current, kickoffs: () => current.sent.filter((message) => !message.options?.expandPromptTemplates).map((message) => message.text) };
+	return { home, root, sessions, remote, prompts, asked, switches, modelCalls, calls, order, continuations, waitCancelled: async () => { await cancelledWork; }, main, git, ask, invoke, emit, flush, command, reload, openMain, current: () => current, kickoffs: () => current.sent.filter((message) => !message.options?.expandPromptTemplates).map((message) => message.text) };
 }
