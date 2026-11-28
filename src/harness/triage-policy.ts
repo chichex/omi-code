@@ -44,11 +44,13 @@ export function parseDevelopmentTriagePolicy(body: string, repo: string): Parsed
 export interface RequestDecision { kind: "chat" | "harness" | "needs-info"; reason: string; questions: string[] }
 const DIMENSIONS = ["scope", "impact", "reversible", "verification", "risk"] as const;
 type Dimension = typeof DIMENSIONS[number];
-type Known = { [K in Dimension]: readonly Exclude<RequestAssessment[K], "unknown">[] };
+type Known<K extends Dimension> = Exclude<RequestAssessment[K], "unknown">;
 const UNKNOWN_QUESTIONS: Record<Dimension, string> = { scope: "¿Qué parte del proyecto abarca el cambio?", impact: "¿Qué comportamiento o contrato cambia?", reversible: "¿Se puede revertir sin perder datos ni efectos externos?", verification: "¿Cómo se comprueba el resultado esperado?", risk: "¿Afecta permisos, seguridad, datos u otra superficie sensible?" };
 // Todos los valores conocidos de cada dimensión. No alcanza con dos extremos: allowedImpacts es un subconjunto
 // cualquiera (review de #106: sin cosmetic, impact unknown daba harness aunque documentation daba chat).
-const VALUES = { scope: ["localized", "module", "crosscutting"], impact: ["cosmetic", "documentation", "local-behavior", "public-contract"], reversible: ["yes", "no"], verification: ["clear", "unclear"], risk: ["low", "high"] } satisfies Known;
+// Salen del esquema: un valor nuevo en AssessmentSchema entra solo a las lecturas.
+const known = <K extends Dimension>(field: K): readonly Known<K>[] => AssessmentSchema.properties[field].anyOf.map((literal) => literal.const).filter((value): value is Known<K> => value !== "unknown");
+const VALUES: { [K in Dimension]: readonly Known<K>[] } = { scope: known("scope"), impact: known("impact"), reversible: known("reversible"), verification: known("verification"), risk: known("risk") };
 /** Cada lectura posible: los unknown recorren sus valores conocidos (a lo sumo 3·4·2·2·2 = 96). */
 function readings(assessment: RequestAssessment): RequestAssessment[] {
 	return DIMENSIONS.reduce<RequestAssessment[]>((partial, field) => assessment[field] !== "unknown" ? partial
