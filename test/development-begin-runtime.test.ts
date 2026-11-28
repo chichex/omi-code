@@ -20,14 +20,22 @@ if pid == 0:
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 42, 150, 0, 0))
 os.kill(pid, signal.SIGWINCH)
 start, phase, phase_at, output = time.monotonic(), 0, 0, b''
+mode = os.environ['BEGIN_MODE']
 while time.monotonic() - start < 32:
     elapsed = time.monotonic() - start
     if phase == 0 and b'Enter enviar' in output:
         os.write(fd, b'Mostra el total del carrito\\r'); phase = 1
-    elif phase == 1 and b'Crear issue y empezar el trabajo' in output:
+    elif phase == 1 and mode == 'harness' and b'Crear issue y empezar el trabajo' in output:
         open(os.environ['BEGIN_CONFIRMED'], 'w').close()
         os.write(fd, b'\\r'); phase = 2
-    elif phase in (1, 2) and os.path.exists(os.environ['BEGIN_READY']) and os.path.exists(os.environ['BEGIN_REPLY']) and (os.environ['BEGIN_MODE'] != 'harness' or b'PROGRESO' in output):
+    # needs-info: la persona elige en la pregunta de la TUI. Elegir el harness es el sí; Esc vuelve al chat.
+    elif phase == 1 and mode.startswith('needs-info') and b'Ir al harness' in output and b'Seguir en el chat' in output:
+        if mode == 'needs-info-harness':
+            open(os.environ['BEGIN_CONFIRMED'], 'w').close()
+            os.write(fd, b'1\\r')
+        else: os.write(fd, b'\\x1b')
+        phase = 2
+    elif phase in (1, 2) and os.path.exists(os.environ['BEGIN_READY']) and os.path.exists(os.environ['BEGIN_REPLY']) and (mode not in ('harness', 'needs-info-harness') or b'PROGRESO' in output):
         phase, phase_at = 3, elapsed
     elif phase == 3 and elapsed - phase_at > 0.5:
         os.write(fd, b'\\x04'); phase = 4
@@ -56,8 +64,9 @@ function chunk(delta: unknown, finish: string | null): string {
 const continuation = (request: string) => JSON.stringify((JSON.parse(request) as { messages?: unknown[] }).messages?.at(-1) ?? "").includes("nadie lo pausó");
 const toolNames = (request: string) => ((JSON.parse(request).tools ?? []) as { function: { name: string } }[]).map((tool) => tool.function.name);
 
-// needs-info: falta saber si es reversible y todo lo demás es simple. Una duda del triage sola ya no frena.
-for (const mode of ["harness", "chat", "needs-info"] as const) test(`development_begin real: clasificación previa y continuación ${mode}`,  { skip: process.platform === "win32", timeout: 60000 }, async (t) => {
+// needs-info: falta saber si es reversible y todo lo demás es simple; la persona elige en la TUI (Pedido del dueño, 2026-11-28).
+for (const mode of ["harness", "chat", "needs-info-harness", "needs-info-esc"] as const) test(`development_begin real: clasificación previa y continuación ${mode}`,  { skip: process.platform === "win32", timeout: 60000 }, async (t) => {
+	const harness = mode === "harness" || mode === "needs-info-harness"; const undecided = mode.startsWith("needs-info");
 	const home = await tempDir(t); const root = join(home, "repo"); const agent = join(home, ".omi/agent"); const bin = join(home, "bin");
 	for (const path of [root, agent, bin]) await mkdir(path, { recursive: true });
 	const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -93,8 +102,8 @@ export default function(pi) { pi.on('session_start', async (_event, ctx) => { aw
 				kinds.push("classify");
 				try { await access(confirmed); classifiedAfterYes = true; } catch { /* se espera clasificar antes del sí */ }
 				try { await access(created); } catch { classifiedBeforeIssue = true; }
-				const triage = { type: "feature", summary: "Mostrar el total", rationale: "Capacidad nueva", scope: [], acceptanceCriteria: [], questions: mode === "needs-info" ? ["¿Qué impuestos aplican?"] : [] };
-				const assessment = { scope: mode === "harness" ? "crosscutting" : "localized", impact: "local-behavior", reversible: mode === "needs-info" ? "unknown" : "yes", verification: "clear", risk: "low", riskAreas: [], rationale: "Alcance estimado desde el pedido." };
+				const triage = { type: "feature", summary: "Mostrar el total", rationale: "Capacidad nueva", scope: [], acceptanceCriteria: [], questions: undecided ? ["¿Qué impuestos aplican?"] : [] };
+				const assessment = { scope: mode === "harness" ? "crosscutting" : "localized", impact: "local-behavior", reversible: undecided ? "unknown" : "yes", verification: "clear", risk: "low", riskAreas: [], rationale: "Alcance estimado desde el pedido." };
 				response.end(chunk({ role: "assistant", content: JSON.stringify({ triage, assessment }) }, null) + chunk({}, "stop") + "data: [DONE]\n\n");
 			} else if (body.includes("Continuá el harness de desarrollo")) {
 				kinds.push("kickoff");
@@ -124,13 +133,14 @@ export default function(pi) { pi.on('session_start', async (_event, ctx) => { aw
 	});
 	const plain = plainTerminal(result.output);
 	assert.equal(result.code, 0, plain); assert.match(plain, /BEGIN_DRIVER_PHASE=4\b/, plain);
-	assert.deepEqual(kinds, ["turn", "classify", ...(mode === "harness" ? ["kickoff", ...Array<string>(MAX_IDLE_CONTINUATIONS).fill("continue")] : ["chat-return"])], "no duplica clasificación ni continúa sin resultado");
+	assert.deepEqual(kinds, ["turn", "classify", ...(harness ? ["kickoff", ...Array<string>(MAX_IDLE_CONTINUATIONS).fill("continue")] : ["chat-return"])], "no duplica clasificación ni continúa sin resultado");
 	assert.ok(toolNames(requests[0]!).includes("omi_work_begin"), "el chat normal ofrece empezar");
 	assert.equal(classifiedAfterYes, false, "clasifica antes del sí de creación");
 	assert.equal(classifiedBeforeIssue, true, "clasifica antes de gh issue create");
 	const observed = (await readFile(ready, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { cwd: string; session: string });
 	assert.equal(observed[0]!.cwd, root); assert.ok(observed[0]!.session);
-	if (mode !== "harness") {
+	if (undecided) for (const text of ["Para decidir entre el chat y el harness falta", "¿Se puede revertir sin perder datos ni efectos externos?", "¿Qué impuestos aplican?", "Seguir en el chat"]) assert.ok(plain.includes(text), `la pregunta muestra «${text}»`);
+	if (!harness) {
 		await assert.rejects(access(created)); await assert.rejects(access(confirmed));
 		assert.equal(observed.length, 1, "no abrió ninguna sesión adicional");
 		assert.equal(observed.at(-1)!.session, observed[0]!.session, "conserva la identidad original, no sólo el cwd");
@@ -140,7 +150,7 @@ export default function(pi) { pi.on('session_start', async (_event, ctx) => { aw
 		for (const name of ["read", "bash", "write", "edit", "omi_work_begin"]) assert.ok(returnedTools.includes(name), name);
 		assert.ok(!returnedTools.includes("omi_workflow")); assert.match(plain, /CHAT_RETURN_OK/); assert.doesNotMatch(plain, /PROGRESO ·|NO_DEBERIA_SEGUIR|Extension error|Stale extension/);
 		assert.ok(requests[2]!.includes("reglas y permisos"));
-		if (mode === "needs-info") assert.ok(requests[2]!.includes("Qué impuestos"));
+		if (undecided) for (const text of ["falta información", "¿Se puede revertir sin perder datos ni efectos externos?", "Qué impuestos"]) assert.ok(requests[2]!.includes(text), text);
 		return;
 	}
 	const issue = JSON.parse(await readFile(created, "utf8")) as { args: string[]; body: string; confirmed: boolean };
@@ -153,6 +163,10 @@ export default function(pi) { pi.on('session_start', async (_event, ctx) => { aw
 	assert.notEqual(observed.at(-1)!.session, observed[0]!.session);
 	assert.equal(execFileSync("git", ["branch", "--show-current"], { cwd: worktree, encoding: "utf8" }).trim(), "feat/issue-43-mostrar-el-total-del-carrito");
 	assert.equal(git("branch", "--show-current"), "main"); assert.equal(git("rev-parse", "main"), main);
-	for (const expected of [/Crear issue y empezar el trabajo/, /Motivo del agente: Cambio de código con criterio verificable/, /PROGRESO · #43/, /KICKOFF_OK/]) assert.match(plain, expected);
+	for (const expected of [undecided ? /Ir al harness/ : /Crear issue y empezar el trabajo/, /Motivo del agente: Cambio de código con criterio verificable/, /PROGRESO · #43/, /KICKOFF_OK/]) assert.match(plain, expected);
+	if (undecided) {
+		assert.doesNotMatch(plain, /Crear issue y empezar el trabajo/, "con arranque ask, elegir el harness ya es el sí: no se pregunta dos veces");
+		assert.ok(requests[2]!.includes("Qué impuestos"), "las dudas viajan al issue para Explorar");
+	}
 	assert.doesNotMatch(plain, /NO_DEBERIA_SEGUIR|Extension error|TypeError|exceeds terminal width|Stale extension/);
 });

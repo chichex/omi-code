@@ -12,7 +12,7 @@ Primer corte para **repos existentes con issues de GitHub**, sobre sesiones y to
    La tool no crea nada: deja un pedido de un solo uso, ligado a la sesión, y termina el turno. Si el agente la llamó junto con otras tools, Pi le da una respuesta más antes de terminar. Mientras el pedido se resuelve (la clasificación y, con `arranque: ask`, el sí), el resto de las tools del agente quedan bloqueadas. Un Esc en ese turno descarta el pedido sin preguntar.
 3. Para un pedido nuevo sin issue, OMI primero clasifica en una llamada aislada al modelo, sin tools. Estima alcance, impacto, reversibilidad, verificación y riesgo usando el pedido completo, no líneas medidas ni código inspeccionado. Una política determinista aplica los [criterios configurables](#criterios-de-clasificación-previa):
    - **Chat:** continúa en la misma sesión sin issue, rama, worktree, sesión nueva ni harness. La evaluación es orientativa: siguen las reglas y permisos normales, y descubrir mayor impacto o riesgo exige volver a proponer harness.
-   - **Falta información:** vuelve al chat con preguntas; hay que aclarar las ambigüedades antes de seguir. No se considera simple ni crea recursos.
+   - **Falta información:** sólo si un dato desconocido puede cambiar el destino: en su valor más favorable al chat da chat, y en el menos favorable, harness. Por ejemplo, todo simple con `reversible: unknown`. OMI te muestra lo que falta y las dudas, y te pregunta en la TUI: **Ir al harness** (cuenta como el sí de `arranque: ask`) o **Seguir en el chat** como cambio simple. Sin TUI interactiva, o con Esc, vuelve al chat con lo que falta. No se considera simple ni crea recursos sin tu elección. Las dudas del triage no deciden: viajan al issue como «Dudas» para Explorar.
    - **Harness:** reutiliza el triage obtenido y pasa a crear el issue.
 
    Esc, error, timeout o salida inválida detienen sin crear recursos, sin asumir trivialidad ni continuar automáticamente con cambios. Clasificar no concede permisos. Un issue existente siempre va por harness con su número; nunca se cierra, borra ni crea otro por esta decisión.
@@ -80,7 +80,7 @@ Los criterios viven en las **perillas del producto de la KB de Harness**, igual 
 - `enabled: false` exige harness para todo pedido nuevo suficientemente definido. Un issue existente siempre lo exige.
 - `maxScope`: `localized` (un punto, default) o `module` (un módulo). Trabajo transversal siempre requiere harness. Es una estimación motivada desde el pedido, no una cantidad verificada de archivos o líneas.
 - `allowedImpacts`: lista única de cero a tres valores `cosmetic`, `documentation`, `local-behavior`. Sólo esos impactos pueden seguir en chat. La lista vacía no habilita ninguno.
-- Reversibilidad y verificación clara son requisitos fijos. Seguridad, auth, permisos, secretos, pagos, datos personales, migraciones, infraestructura, contratos públicos y el propio harness siempre requieren seguimiento aunque cambie una línea. Incertidumbre, dimensiones desconocidas o preguntas pendientes primero vuelven para aclararse, sin recursos.
+- Reversibilidad y verificación clara son requisitos fijos. Seguridad, auth, permisos, secretos, pagos, datos personales, migraciones, infraestructura, contratos públicos y el propio harness siempre requieren seguimiento aunque cambie una línea. Las preguntas del triage no deciden. Una dimensión desconocida pide información sólo si puede cambiar el destino: `risk: high` con `reversible: unknown` va al harness, y todo simple con `reversible: unknown` se pregunta.
 - JSON estricto, todos los campos obligatorios y sin extras. Bloque duplicado, JSON inválido, repo no identificable o cerca sin cerrar detiene el pedido sin recursos. Un bloque identificable de otro repo no aplica.
 - La lectura reutiliza la conexión y las perillas ya leídas por el host, sin tools del modelo ni escrituras KB. Se fija en la sesión y sobrevive `/reload`. No acepta Foundations, escribe confianza ni cambia sus tres políticas, hashes o revisiones. Cambiar estas perillas se hace en la KB; este flujo sólo las lee, sin wizard ni guardado automático.
 - Sin bloque aplicable, sin producto, sin KB/login, MCP desactivado o KB caída, usa el **default conservador del ejemplo**, con aviso explícito. No usa un resultado de clasificación fallido como default: una evaluación inválida siempre detiene. No guarda un caché persistente nuevo de criterios; al abrir otra sesión vuelve a leerlos.
@@ -777,7 +777,7 @@ El [setup](#setup-de-lo-que-falta) ofrece el mismo wizard que `omi init --develo
 - `continuity` ausente: «Continuidad sin configurar: el trabajo para en el PR draft».
 - Un workflow `omi-review-v1` detectado mientras la Review es local (o no hay config): propone pasarla a GitHub Actions.
 
-No aparece en consultas simples ni en needs-info, que siguen en el chat. Se ofrece una vez por revisión de la configuración y sesión.
+No aparece en consultas simples ni en un needs-info que sigue en el chat; si la persona elige el harness, aparece al entrar. Se ofrece una vez por revisión de la configuración y sesión.
 
 `/omi-setup` no repregunta lo que el bloque de la KB ya resuelve: por ejemplo, con Ship y continuidad configurados sólo propone la Review GHA. Sin bloque no hay nada resuelto: recorre todas las etapas, como `omi init --development`, haya o no recomendaciones.
 
