@@ -31,12 +31,21 @@ test("development_begin simple conserva chat/tools sin issue, preparación, sesi
 	assert.equal(await f.emit("tool_call", { toolName: "read", input: { path: "value.cjs" } }), undefined);
 });
 
-test("development_begin needs-info devuelve preguntas al chat sin interpretar la duda como trivialidad", async (t) => {
+// Pedido del dueño (2026-11-28): una duda del triage es para Explorar. Antes este mismo pedido volvía como needs-info.
+test("development_begin las dudas del triage no frenan: un pedido simple con dudas sigue en el chat sin preguntar", async (t) => {
 	const f = await beginFixture(t); f.remote.requestClassify = JSON.stringify({ ...simple, triage: { ...simple.triage, questions: ["¿Qué texto querés corregir?"] } });
 	await f.ask(request);
 	assert.deepEqual(f.remote.created, []); assert.deepEqual(f.prompts, []); assert.deepEqual(f.switches, []);
 	assert.equal(await preparation(f.root, 43), undefined); assert.equal(f.continuations.length, 1);
-	assert.match(f.continuations[0]!.content, /Qué texto/); assert.match(f.continuations[0]!.content, /información|ambig/i);
+	assert.match(f.continuations[0]!.content, /cambio simple/); assert.doesNotMatch(f.continuations[0]!.content, /falta información/);
+});
+
+test("development_begin needs-info devuelve al chat lo que falta para decidir, sin interpretar la duda como trivialidad", async (t) => {
+	const f = await beginFixture(t); f.remote.requestClassify = JSON.stringify({ triage: { ...simple.triage, questions: ["¿Qué texto querés corregir?"] }, assessment: { ...simple.assessment, reversible: "unknown" } });
+	await f.ask(request);
+	assert.deepEqual(f.remote.created, []); assert.deepEqual(f.prompts, []); assert.deepEqual(f.switches, []);
+	assert.equal(await preparation(f.root, 43), undefined); assert.equal(f.continuations.length, 1);
+	assert.match(f.continuations[0]!.content, /falta información/); assert.match(f.continuations[0]!.content, /Se puede revertir/); assert.match(f.continuations[0]!.content, /Qué texto/);
 });
 
 for (const failure of ["cancel", "error", "length", "incomplete", "aborted-session"] as const) test(`development_begin clasificación previa ${failure} no deja recursos ni continuación simple`, async (t) => {

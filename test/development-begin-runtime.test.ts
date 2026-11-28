@@ -56,6 +56,7 @@ function chunk(delta: unknown, finish: string | null): string {
 const continuation = (request: string) => JSON.stringify((JSON.parse(request) as { messages?: unknown[] }).messages?.at(-1) ?? "").includes("nadie lo pausó");
 const toolNames = (request: string) => ((JSON.parse(request).tools ?? []) as { function: { name: string } }[]).map((tool) => tool.function.name);
 
+// needs-info: falta saber si es reversible y todo lo demás es simple. Una duda del triage sola ya no frena.
 for (const mode of ["harness", "chat", "needs-info"] as const) test(`development_begin real: clasificación previa y continuación ${mode}`,  { skip: process.platform === "win32", timeout: 60000 }, async (t) => {
 	const home = await tempDir(t); const root = join(home, "repo"); const agent = join(home, ".omi/agent"); const bin = join(home, "bin");
 	for (const path of [root, agent, bin]) await mkdir(path, { recursive: true });
@@ -93,7 +94,7 @@ export default function(pi) { pi.on('session_start', async (_event, ctx) => { aw
 				try { await access(confirmed); classifiedAfterYes = true; } catch { /* se espera clasificar antes del sí */ }
 				try { await access(created); } catch { classifiedBeforeIssue = true; }
 				const triage = { type: "feature", summary: "Mostrar el total", rationale: "Capacidad nueva", scope: [], acceptanceCriteria: [], questions: mode === "needs-info" ? ["¿Qué impuestos aplican?"] : [] };
-				const assessment = { scope: mode === "harness" ? "crosscutting" : "localized", impact: "local-behavior", reversible: "yes", verification: "clear", risk: "low", riskAreas: [], rationale: "Alcance estimado desde el pedido." };
+				const assessment = { scope: mode === "harness" ? "crosscutting" : "localized", impact: "local-behavior", reversible: mode === "needs-info" ? "unknown" : "yes", verification: "clear", risk: "low", riskAreas: [], rationale: "Alcance estimado desde el pedido." };
 				response.end(chunk({ role: "assistant", content: JSON.stringify({ triage, assessment }) }, null) + chunk({}, "stop") + "data: [DONE]\n\n");
 			} else if (body.includes("Continuá el harness de desarrollo")) {
 				kinds.push("kickoff");
