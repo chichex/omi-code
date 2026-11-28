@@ -34,7 +34,7 @@ const theme = { fg: (_role: string, value: string) => value, bold: (value: strin
 
 async function visualHarness(home: string, options: { env?: Record<string, string>; cwd?: string; trusted?: boolean; online?: boolean; paletteAction?: string; browserCode?: number; theme?: Theme; entries?: SessionEntry[]; detailKey?: string; sessionFile?: string; sessionDir?: string; sessionHeader?: SessionHeader; mode?: string; classic?: boolean; incompatibleLayout?: boolean; regular?: boolean; settingsKeys?: string[] } = {}) {
 	const activeTheme = options.theme ?? theme;
-	const modals: { lines: string[]; width: number; dispatchedBefore: number }[] = [];
+	const modals: { lines: readonly string[]; width: number; dispatchedBefore: number }[] = [];
 	const handlers = new Map<string, (event: unknown, ctx: ExtensionContext) => unknown>();
 	const bus = createEventBus(); let subscriptions = 0; let renders = 0;
 	const events = { emit: bus.emit, on: (name: string, listener: (data: unknown) => void) => { subscriptions++; const off = bus.on(name, listener); return () => { subscriptions--; off(); }; } };
@@ -67,7 +67,7 @@ async function visualHarness(home: string, options: { env?: Record<string, strin
 			setWidget: (key: string, factory: ((ui: TUI, theme: Theme) => Widget) | undefined) => {
 				widgets.get(key)?.dispose?.(); widgets.delete(key);
 				if (factory) widgets.set(key, factory(ui, activeTheme));
-				// Pi 1.5.1 renderWidgetContainer: leading spacer, then the registered components.
+				// Pi 1.7.0 renderWidgetContainer: leading spacer, then the registered components.
 				above.clear(); above.addChild(new Text("", 0, 0));
 				for (const component of widgets.values()) above.addChild(component);
 				ui.requestRender();

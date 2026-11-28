@@ -21,7 +21,7 @@ const progress = (overrides: Partial<WorkflowProgress> = {}): WorkflowProgress =
  passedChecks: 0, totalChecks: 3, blockedReason: "", details: ["Test rojo observado", "Implementación pendiente"], ...overrides,
 });
 const git = (overrides: Partial<GitSnapshot> = {}): GitSnapshot => ({ root: "/repo/issue-42", gitDir: "/git", commonDir: "/git", mainRoot: "/repo", linked: true, branch: "feat/issue-42", detached: false, changes: [], changeCount: 0, tracking: false, ahead: undefined, behind: undefined, ...overrides });
-const plain = (rows: string[]) => rows.map(stripTerminalSequences).join("\n");
+const plain = (rows: readonly string[]) => rows.map(stripTerminalSequences).join("\n");
 
 test("workflow bus: unknown envelopes, strict counters and identities; reset and defensive snapshots", () => {
  const monitor = new WorkflowProgressMonitor();
