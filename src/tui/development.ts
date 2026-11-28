@@ -34,6 +34,7 @@ import { configGuide } from "../harness/config-guide.ts";
 import { continueDevelopment } from "./development-continue.ts";
 import { acceptRisk } from "./development-accept-risk.ts";
 import { extraRound } from "./development-extra-round.ts";
+import { offerResumeOnInput, resumeWork } from "./development-resume.ts";
 
 const KICKOFF = "Continuá el harness de desarrollo activo desde su etapa persistida. Respetá sus bloqueos y pedí los permisos pendientes; no saltees etapas.";
 const USAGE = "Uso: /omi-work resume | approve | accept-risk | extra-round | pause | refresh | pr | stack | status | foundations | stop · después del PR draft: adopt | review | fix | land | ship";
@@ -164,12 +165,10 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 						} catch (error) { if (!(error instanceof LifecycleDeclined)) throw error; ctx.ui.notify(error.message, "info"); }
 						loadout(); if (continueWork || session.state?.phase === "implement") proceed(ctx); return;
 					}
-					if (["resume", "approve", "pr", "stack"].includes(command)) await session.foundations.pin(ctx);
-					if (command === "resume") {
-						await session.restore(ctx, true); session.current(ctx);
-						if (!session.offline && !(await session.fresh(ctx))) { loadout(); return; }
-						if (session.state?.status === "paused") await session.apply({ type: "resume" }, ctx);
-					} else if (command === "approve") { if (!(await session.approve(ctx))) { loadout(); ctx.ui.notify(session.status(), "info"); return; } }
+					if (["approve", "pr", "stack"].includes(command)) await session.foundations.pin(ctx);
+					// El mismo camino que Reanudar al escribir con el trabajo pausado (development-resume.ts).
+					if (command === "resume") { if (!(await resumeWork(session, ctx))) { loadout(); return; } }
+					else if (command === "approve") { if (!(await session.approve(ctx))) { loadout(); ctx.ui.notify(session.status(), "info"); return; } }
 					// Sólo la persona, en la TUI: ninguna tool los expone. Adoptan el estado guardado sin reanudarlo.
 					else if (command === "accept-risk") { if (!(await acceptRisk(session, ctx))) { loadout(); ctx.ui.notify(session.status(), "info"); return; } }
 					else if (command === "extra-round") { if (!(await extraRound(session, ctx))) { loadout(); ctx.ui.notify(session.status(), "info"); return; } }
@@ -277,5 +276,7 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 		});
 		observeDevelopment(pi, session);
 		continueDevelopment(pi, session);
+		// Con el trabajo pausado, un mensaje de la persona pregunta en la TUI si reanudar, con las comprobaciones de resume.
+		offerResumeOnInput(pi, session, loadout);
 	} };
 }

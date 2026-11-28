@@ -37,8 +37,11 @@ async function harnessRuntime(t: TestContext) {
 	const agentDir = join(f.home, ".omi/agent"); await mkdir(agentDir, { recursive: true });
 	await writeFile(join(agentDir, "models.json"), JSON.stringify({ providers: { mock: { baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, api: "openai-completions", apiKey: "x", models: [{ id: "m" }] } } }));
 	const notices: string[] = [];
+	// Los selectores que abrió OMI, con cuántos requests al modelo había al abrirse; choose responde por la persona.
+	const dialogs: { title: string; options: string[]; requests: number }[] = [];
+	const answers = { choose: (_title: string, _options: string[]): string | undefined => undefined };
 	const ui = {
-		select: async () => undefined, confirm: async () => true, input: async () => undefined, editor: async () => undefined, custom: async () => undefined, notify: (message: string) => { notices.push(message); },
+		select: async (title: string, options: string[]) => { dialogs.push({ title, options, requests: requests.length }); return answers.choose(title, options); }, confirm: async () => true, input: async () => undefined, editor: async () => undefined, custom: async () => undefined, notify: (message: string) => { notices.push(message); },
 		onTerminalInput: () => () => {}, setStatus: () => {}, setWorkingMessage: () => {}, setWorkingVisible: () => {}, setWorkingIndicator: () => {}, setHiddenThinkingLabel: () => {}, setWidget: () => {}, setFooter: () => {}, setHeader: () => {}, setTitle: () => {},
 		pasteToEditor: () => {}, setEditorText: () => {}, getEditorText: () => "", addAutocompleteProvider: () => {}, setEditorComponent: () => {}, getEditorComponent: () => undefined,
 		getAllThemes: () => [], getTheme: () => undefined, setTheme: () => ({ success: false }), getToolsExpanded: () => false, setToolsExpanded: () => {},
@@ -73,7 +76,7 @@ async function harnessRuntime(t: TestContext) {
 	};
 	const stop = async (session: AgentSession) => { await session.prompt("/omi-work stop"); assert.match(notices.at(-1) ?? "", /Sin harness activo/); };
 	const resume = () => open(SessionManager.open(f.manager.getSessionFile()!));
-	return { f, requests, bodies, notices, open, run, begin, stop, resume };
+	return { f, requests, bodies, notices, dialogs, answers, open, run, begin, stop, resume };
 }
 
 async function started(t: TestContext) {
@@ -208,4 +211,28 @@ test("harness real · si el modelo corta en Explorar, Pi vuelve a llamarlo con e
 	assert.ok(r.notices.some((notice) => /cortó dos veces sin avanzar el trabajo #42/.test(notice)));
 	// Un mensaje de la persona renueva el tope: otra respuesta y dos vueltas más.
 	await r.run(session, "seguí explorando", 1 + MAX_IDLE_CONTINUATIONS);
+});
+
+// Pedido del dueño (2026-11-28), tras #102. Pi espera al handler de input antes de llamar al modelo
+// (AgentSession._preparePrompt): el diálogo se responde antes del request y el mensaje llega con el estado ya decidido.
+test("harness real · con el trabajo pausado, el mensaje de la persona espera el diálogo; Reanudar llega al modelo con el trabajo reanudado", { timeout: 30000 }, async (t) => {
+	const r = await started(t);
+	await r.first.prompt("/omi-work pause"); assert.equal((await r.f.state()).status, "paused");
+	const before = r.requests.length; r.answers.choose = (_title, options) => options.find((option) => option === "Reanudar");
+	await r.run(r.first, "ya tenés el acceso, seguí");
+	assert.deepEqual(r.dialogs.map((d) => [d.title, d.options, d.requests]), [["El trabajo #42 está pausado: Pausado por la persona. ¿Reanudar?", ["Reanudar", "Seguir pausado"], before]], "ningún request antes de la respuesta");
+	assert.match(r.bodies[before]!, /ya tenés el acceso, seguí/);
+	// Como /omi-work resume: en Explorar sin exploración el reducer lo deja esperando eso, ya no pausado.
+	assert.match(r.bodies[before]!, /estado waiting/); assert.doesNotMatch(r.bodies[before]!, /estado paused/);
+	const state = await r.f.state(); assert.equal(state.status, "waiting"); assert.equal(state.blockedReason, "Falta explorar el repositorio");
+});
+
+test("harness real · con el trabajo pausado, Seguir pausado manda el mensaje igual y el trabajo no se reanuda", { timeout: 30000 }, async (t) => {
+	const r = await started(t);
+	await r.first.prompt("/omi-work pause");
+	const before = r.requests.length; r.answers.choose = (_title, options) => options.find((option) => option === "Seguir pausado");
+	await r.run(r.first, "¿qué te falta?");
+	assert.equal(r.dialogs.length, 1); assert.equal(r.dialogs[0]!.requests, before);
+	assert.match(r.bodies[before]!, /¿qué te falta\?/); assert.match(r.bodies[before]!, /estado paused/);
+	assert.equal((await r.f.state()).status, "paused");
 });
