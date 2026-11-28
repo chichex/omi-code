@@ -81,7 +81,8 @@ export type Review = Static<typeof ReviewSchema>;
 // Hallazgos blocker de security que una persona aceptó para un contenido exacto, con su motivo. Sin autor: lo decide la TUI.
 export const AcceptedRiskSchema = Type.Object({ fingerprint: text(128), findings: Type.Array(text(), { minItems: 1, maxItems: 100 }), reason: text(2000), at: text(100) }, { additionalProperties: false });
 export type AcceptedRisk = Static<typeof AcceptedRiskSchema>;
-// Un acuerdo de alcance dicho por la persona en el chat: su cita textual (verificada por el host) y lo acordado.
+// Un acuerdo de alcance de la persona y lo acordado: la cita textual de su mensaje del chat (verificada por el host), o
+// «Sí en la TUI» si lo confirmó en el diálogo de OMI (development-agreement.ts).
 export const AgreementSchema = Type.Object({ quote: text(2000), summary: text(2000), replan: Type.Boolean(), phase: PhaseSchema, at: text(100) }, { additionalProperties: false });
 export type Agreement = Static<typeof AgreementSchema>;
 // Un PR del stack: su rama, la base sobre la que se abre y el commit del último paso de su grupo.
