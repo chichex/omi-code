@@ -110,7 +110,10 @@ export async function developmentFixture(t: TestContext, options: { kb?: KbClien
 		if (name === "omi:workflow") progress.push(event);
 		await Promise.all([...(busHandlers.get(name) ?? [])].map(handler => handler(event)));
 	};
-	const pi = { registerTool: (tool: ToolDefinition) => tools.set(tool.name, tool), registerCommand: (name: string, command: { handler: (args: string, ctx: ExtensionContext) => Promise<void> }) => commands.set(name, command),
+	const virtual = new Map<string, { provider: string; id: string; api: string }>();
+	const pi = { registerVirtualModel: (model: { provider: string; id: string }) => virtual.set(`${model.provider}/${model.id}`, { ...model, api: "pi-virtual" }),
+		unregisterVirtualModel: (provider: string, id: string) => virtual.delete(`${provider}/${id}`),
+		setModel: async (model: unknown) => Reflect.set(context, "model", model), setThinkingLevel: () => {}, registerTool: (tool: ToolDefinition) => tools.set(tool.name, tool), registerCommand: (name: string, command: { handler: (args: string, ctx: ExtensionContext) => Promise<void> }) => commands.set(name, command),
 		on: (name: string, handler: (event: unknown, context: ExtensionContext) => unknown) => { const list = events.get(name) ?? []; list.push(handler); events.set(name, list); },
 		events: { emit: emitBus, on: (name: string, handler: (event: unknown) => unknown) => { const list = busHandlers.get(name) ?? new Set(); list.add(handler); busHandlers.set(name, list); return () => list.delete(handler); } },
 		getActiveTools: () => activeTools, setActiveTools: (names: string[]) => { activeTools = names; }, getAllTools: () => [],
@@ -185,7 +188,7 @@ export async function developmentFixture(t: TestContext, options: { kb?: KbClien
 				component.dispose?.();
 				return uiControl.undefinedResult ? undefined : decision;
 			} },
-		modelRegistry: { hasConfiguredAuth: () => true, streamSimple: lensModel },
+		modelRegistry: { find: (provider: string, id: string) => virtual.get(`${provider}/${id}`), hasConfiguredAuth: () => true, streamSimple: lensModel },
 	} as unknown as ExtensionContext;
 	const emit = (name: string, event: unknown = {}) => emitLikePi(events.get(name) ?? [], name, event, context);
 	if (options.foundations) await acceptFoundations(foundationsDir(home), options.foundations, { ...(options.kb ? { kbUrl: options.kb.url } : {}), ...(options.confirmar ? { confirmar: options.confirmar } : {}), ...(options.repo ? { repo: options.repo } : {}) });

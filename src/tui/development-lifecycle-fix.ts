@@ -6,7 +6,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { WorkflowV2 } from "../harness/model.ts";
 import { recipeApprovalHash } from "../harness/state.ts";
 import { fixedReviewMaterial } from "../harness/review-material.ts";
-import { createLocalReviewCall } from "./development-local-review.ts";
+import { createLocalReviewCall, localReviewModel } from "./development-local-review.ts";
 import { assessCorrectionScope, correctionScopeMatches, type CorrectionScopeAssessment } from "./development-correction-scope.ts";
 import { inspectCheckout } from "../harness/git.ts";
 import { currentCorrection } from "../harness/execution-scope.ts";
@@ -136,8 +136,10 @@ async function assertNoForeignHead(client: ReturnType<typeof githubClient>, subj
 }
 /** Usa sólo el modelo seleccionado y un diff fijo; sin tools/settings/conversación del implementador. */
 export async function assessLifecycleCorrectionScope(session: DevelopmentSession, ctx: ExtensionContext): Promise<CorrectionScopeAssessment> {
-	const { state, s } = enabledWork(session, ctx), subject = currentSubject(s), model = ctx.model;
-	if (!model) return { status: "paused", reason: "Alcance automático: falta modelo seleccionado compatible; requiere persona." };
+	const { state, s } = enabledWork(session, ctx), subject = currentSubject(s);
+	let model;
+	try { model = localReviewModel(session, ctx); }
+	catch (error) { return { status: "paused", reason: `Alcance automático: ${error instanceof Error ? error.message : "falta modelo compatible"} Requiere persona.` }; }
 	try {
 		return await assessCorrectionScope(state, { model: { provider: model.provider, id: model.id, contextWindow: model.contextWindow },
 			signal: AbortSignal.any([session.lifecycle.signal, ...(ctx.signal ? [ctx.signal] : [])]), timeoutSeconds: currentLifecyclePin(s).accepted.block.review.timeoutSeconds,
