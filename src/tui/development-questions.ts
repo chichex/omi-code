@@ -35,5 +35,7 @@ export async function askInference(ctx: ExtensionContext, inference: Inference, 
  if (result.status === "cancelled") return undefined;
  const answer = result.answers[0];
  if (!answer) return undefined;
+ // «Ninguna» sola no dice qué se quiere: la inferencia sigue pendiente en vez de quedar «decidida».
+ if (!answer.text && answer.options.length === 1 && answer.options[0] === NONE) return undefined;
  return combinedAnswer(answer) || undefined;
 }

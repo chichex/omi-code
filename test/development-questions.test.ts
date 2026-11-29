@@ -56,7 +56,7 @@ test("inferencias: selección múltiple explícita y respuesta libre opcional", 
  assert.equal((await f.state()).inferences[0]?.answer, "Sólo el bug\nBug y refactor");
 });
 
-test("inferencias: Enter vacío sigue pendiente hasta elegir Ninguna explícitamente", async t => {
+test("inferencias: Enter vacío y Ninguna sola siguen pendientes, sin registrar una decisión vacía", async t => {
  const f = await pending(t, { ...choices, multiSelect: true, freeText: false });
  const before = await f.state();
  f.uiControl.questions = () => [KEYS.enter];
@@ -65,8 +65,7 @@ test("inferencias: Enter vacío sigue pendiente hasta elegir Ninguna explícitam
  assert.match(f.asked[0]!.join("\n"), /Elegí.*Ninguna/);
  f.uiControl.questions = screen => { assert.match(screen, /Ninguna de las opciones/); return ["3", KEYS.enter]; };
  await f.action({ action: "ask", id: "Q1" });
- assert.equal((await f.state()).inferences[0]?.answer, "Ninguna de las opciones");
- assert.equal((await f.state()).inferences[0]?.resolution, "answered");
+ assert.deepEqual(await f.state(), before);
 });
 
 test("inferencias: valida opciones al registrar sin escribir estado inválido", async t => {
