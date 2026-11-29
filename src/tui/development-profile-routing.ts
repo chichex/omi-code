@@ -26,6 +26,12 @@ function savedBase(ctx: ExtensionContext): BaseSelection | undefined {
 	if (model !== undefined && thinking && (!model || !isRouter(model))) return { model, thinking };
 }
 
+/** Modelo físico de la sesión, para copiarlo a otra: con el enrutador activo, el base guardado; el virtual no existe fuera de esta sesión. */
+export function sessionBaseModel(ctx: ExtensionContext): ProfileModelId | undefined {
+	if (!isRouter(ctx.model)) return ctx.model ? { provider: ctx.model.provider, id: ctx.model.id } : undefined;
+	return savedBase(ctx)?.model ?? undefined;
+}
+
 // Los subagentes tienen su propio loop: fijar el destino físico al delegar, no leer una fase posterior desde su stream.
 const delegatedModels = new Map<string, (ctx: ExtensionContext) => ExtensionContext["model"]>();
 export function withDevelopmentDelegationModel(ctx: ExtensionToolContext): ExtensionToolContext {

@@ -3,6 +3,7 @@ import { isAbsolute, resolve } from "node:path";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import { sessionBaseModel } from "../development-profile-routing.ts";
 import { safeText, type GithubItem } from "./data.ts";
 import { ISSUE_TYPES, type IssueWorktree } from "./issue-worktree.ts";
 import { publishSessionSnapshot } from "./session-files.ts";
@@ -115,7 +116,8 @@ export async function createIssueSession(state: IssueTriageState, issue: GithubI
 	const session = SessionManager.inMemory(state.worktree, parentSession ? { parentSession } : {});
 	const sessionFile = options.sessionFile ?? SessionManager.create(state.worktree, sessionDir, { id: session.getSessionId() }).getSessionFile()!;
 	await options.onPlanned?.(sessionFile);
-	if (ctx.model) session.appendModelChange(ctx.model.provider, ctx.model.id);
+	const base = sessionBaseModel(ctx);
+	if (base) session.appendModelChange(base.provider, base.id);
 	if (ctx.thinkingLevel) session.appendThinkingLevelChange(ctx.thinkingLevel);
 	session.appendSessionInfo(`#${issue.number} · ${safeText(issue.title)}`);
 	session.appendCustomEntry(ISSUE_TRIAGE_ENTRY, state);

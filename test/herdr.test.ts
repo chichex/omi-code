@@ -219,3 +219,15 @@ test("Herdr_transporte real abandona un servidor que no responde", async (t) => 
 	await sendHerdrReport(path, report);
 	assert.ok(Date.now() - start < 2500, "el timeout debe ser corto");
 });
+
+test("Herdr_con el enrutador del harness activo reanuda con el modelo base, nunca con el virtual", async () => {
+	const { calls, send } = recorder();
+	const fire = await bind(herdrExtension(testIo(env), [], send));
+	const base = { type: "custom", customType: "omi-development-profile-base", data: { model: { provider: "anthropic", id: "claude-test" }, thinking: "low" } };
+	const router = { provider: "omi-development", id: "work-profile" };
+	await fire("session_start");
+	await fire("model_select", {}, context({ model: router, sessionManager: { getSessionFile: () => sessionFile, getBranch: () => [base] } }));
+	assert.equal(flag(calls.at(-1)!.params.resume_argv!, "--model"), "anthropic/claude-test");
+	await fire("model_select", {}, context({ model: router, sessionManager: { getSessionFile: () => sessionFile, getBranch: () => [] } }));
+	assert.equal(flag(calls.at(-1)!.params.resume_argv!, "--model"), undefined);
+});
