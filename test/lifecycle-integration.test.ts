@@ -40,11 +40,12 @@ function releasePorts() {
 }
 let ghaReviewHook: LifecyclePorts["ghaReview"];
 const git = (root: string, ...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-async function setup(t: TestContext, repo = "acme/app", change?: Parameters<typeof lifecycleConfig>[1], work: { plan?: Plan; lenses?: (fingerprint: string) => Review[] } = {}) {
+async function setup(t: TestContext, repo = "acme/app", change?: Parameters<typeof lifecycleConfig>[1], work: { plan?: Plan; lenses?: (fingerprint: string) => Review[]; files?: Record<string, string> } = {}) {
  const kb = memoryKb({ products: [] }); let gh: FakeGitHub | undefined;
  const f = await developmentFixture(t, { kb, repo, github: (args, input) => gh?.handle(args, input), deps: { lifecycle: { ghaShip: () => releasePorts(), pushReadDelays: [0, 0, 0, 0], ghaReview: (state, id) => ghaReviewHook?.(state, id) } } });
  const root = f.checkout.root;
  await f.write("value.cjs", "module.exports = 2;\n"); await f.write("test.cjs", 'require("node:assert/strict").equal(require("./value.cjs"), 2);\n');
+ for (const [name, content] of Object.entries(work.files ?? {})) await f.write(name, content);
  git(root, "add", "."); git(root, "commit", "-q", "-m", "fix: devolver 2");
  const snapshot = await inspectCheckout(f.checkout, processRunner, AbortSignal.timeout(5000)); const head = snapshot.head;
  const evidence = (kind: Evidence["kind"]): Evidence => ({ id: kind, kind, stepId: ["red", "green"].includes(kind) ? "C1" : null, caseId: "D1", command: "node test.cjs", exitCode: kind === "red" ? 1 : 0, outcome: kind === "red" ? "failed" : "passed", output: "observado", head, fingerprint: snapshot.fingerprint, startedAt: AT, finishedAt: AT });
@@ -464,4 +465,10 @@ test("hueco b · Ready incierto cuyo PR ya salió de draft: se confirma por lect
  const { f, gh, op } = await readyToLand(t); gh.drop.ready = true; await f.command("land"); assert.equal((await op("ready"))[0]?.status, "unknown");
  const readies = () => effects(gh).filter(e => e.startsWith("pr ready")).length; const before = readies(); gh.drop.ready = false; gh.pull.draft = false; await f.command("land");
  const first = (await op("ready"))[0]; assert.equal(first?.status === "confirmed" && first.receipt.outcome, "succeeded"); assert.equal(readies(), before, "no repite el paso a listo");
+});
+test("R7/R8: Review GHA con un diff real que supera el tope: se dice el motivo antes de reservar, sin intento ni dispatch", async t => {
+ const { f } = await setup(t, "acme/app", GHA_REVIEW, { files: { "grande.txt": "x".repeat(310_000) } }); t.after(() => { ghaReviewHook = undefined; });
+ await f.command("adopt"); const dispatches: string[][] = []; ghaReviewHook = ghaReviewPorts(f, { dispatches }); await f.command("review");
+ assert.match(last(f.messages), /No se despachó la Review GHA: .*supera el tope/); const s = enabled(await f.state());
+ assert.equal(s.operations.length, 0); assert.equal(s.budget.attemptsUsed, 0); assert.equal(dispatches.length, 0);
 });
