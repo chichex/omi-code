@@ -84,9 +84,17 @@ export function assertCanBegin(ctx: ExtensionContext, offline: boolean): void {
 	if (!ctx.sessionManager.getSessionFile()) throw new Error("El worktree del trabajo requiere una sesión persistente. Volvé a abrir OMI sin --no-session.");
 	if (offline) throw new Error("Empezar o retomar un trabajo necesita GitHub: quitá --offline o PI_OFFLINE.");
 }
-async function assertBeginModel(ctx: ExtensionContext, profiles: DevelopmentProfiles): Promise<void> {
+async function assertBeginModel(ctx: ExtensionContext, issue: number | undefined, options: Pick<BeginOptions, "profiles" | "sessionDir" | "signal">): Promise<void> {
 	if (ctx.model && ctx.modelRegistry.hasConfiguredAuth(ctx.model)) return;
-	classifier(ctx, (await profiles.forNewWork(ctx.sessionManager.getSessionFile()!)).selection);
+	if (issue !== undefined) {
+		// Retomar no llama al clasificador. Reconocer preparaciones localmente antes de mirar el próximo perfil;
+		// el comando vuelve a comprobar su identidad con la URL real antes de confirmar o cambiar de sesión.
+		if (restoreIssueTriage(ctx.sessionManager.getBranch(), ctx.cwd)?.issue.number === issue) return;
+		const git = await readGit(ctx.cwd, options.signal);
+		if (git && (await readIssuePreparation(git, issue) ||
+			(await discoverLegacyPreparations(git, new Map(), options.sessionDir, options.signal, issue)).has(issue))) return;
+	}
+	classifier(ctx, (await options.profiles.forNewWork(ctx.sessionManager.getSessionFile()!)).selection);
 }
 const placeholder = (git: GitSnapshot): Workflow["checkout"] => ({ root: git.root, commonDir: git.commonDir, branch: "main", baseCommit: "preview" });
 // El pedido se cita en el PR draft: si no entra, nunca se podrá publicar.
@@ -171,7 +179,7 @@ async function chooseDestination(ctx: ExtensionContext, missing: readonly string
 export async function beginDevelopment(ctx: ExtensionCommandContext, ticket: BeginTicket, options: BeginOptions): Promise<BeginChatResult | undefined> {
 	const { request } = ticket;
 	assertBeginRequest(request); assertCanBegin(ctx, options.offline);
-	await assertBeginModel(ctx, options.profiles);
+	await assertBeginModel(ctx, request.issue, options);
 	const git = await readGit(ctx.cwd, options.signal);
 	if (!git) throw new Error("Empezar un trabajo necesita un repositorio Git");
 	const origin = ctx.sessionManager.getSessionFile()!;
@@ -270,7 +278,7 @@ const BeginToolSchema = Type.Object({
 	body: Type.Optional(Type.String({ minLength: 1, maxLength: 60000, pattern: "\\S", description: "Pedido completo para clasificar: qué, por qué, contexto y criterios del chat; será el cuerpo del issue sólo si amerita harness" })),
 	reason: Type.String({ minLength: 1, maxLength: 600, pattern: "\\S", description: "Por qué este pedido vale la pena evaluar para el harness" }),
 }, { additionalProperties: false });
-export interface BeginToolHost { offline: boolean; profiles: DevelopmentProfiles; busy: () => boolean; onRequest: (token: string) => void }
+export interface BeginToolHost { offline: boolean; profiles: DevelopmentProfiles; sessionDir: string | undefined; busy: () => boolean; onRequest: (token: string) => void }
 export function registerBeginTool(pi: ExtensionAPI, host: BeginToolHost): void {
 	pi.registerTool({
 		name: "omi_work_begin", label: "Desarrollo: empezar trabajo", executionMode: "sequential", parameters: BeginToolSchema,
@@ -280,10 +288,10 @@ export function registerBeginTool(pi: ExtensionAPI, host: BeginToolHost): void {
 			"Cuando la persona pide un cambio de código que vale la pena seguir, llamá a omi_work_begin en lugar de editar directo. Si nombra un issue (#N), pasá issue (siempre harness); si no, title y body para clasificar ANTES de crear un issue. OMI puede devolver un cambio simple al chat; si falta información, le pregunta a la persona en la TUI. Si igual vuelve con preguntas, no repitas el mismo pedido sin información nueva. Clasificar no autoriza acciones ni sustituye las reglas y permisos del proyecto.",
 			"No llames a omi_work_begin para preguntas, explicaciones, operaciones de OMI ni un cambio trivial que la persona pidió hacer directo: eso sigue en el chat.",
 		],
-		async execute(_id, input, _signal, _update, ctx) {
+		async execute(_id, input, signal, _update, ctx) {
 			assertBeginRequest(input); assertCanBegin(ctx, host.offline);
 			if (host.busy()) throw new Error("Esta sesión ya tiene un trabajo de desarrollo activo; seguí con ese o salí con /omi-work stop.");
-			await assertBeginModel(ctx, host.profiles);
+			await assertBeginModel(ctx, input.issue, { ...host, signal: signal ?? ctx.signal ?? new AbortController().signal });
 			host.onRequest(issueDevelopmentTicket({ kind: "request", origin: "agent", sessionFile: ctx.sessionManager.getSessionFile()!, request: input }));
 			return { content: [{ type: "text", text: "Pedido registrado. Al terminar el turno OMI clasifica los pedidos nuevos antes de crear recursos. Puede devolver un cambio simple a este chat, sin activar harness; si falta información, le pregunta a la persona en la TUI; si lo requiere, crea el issue (con el sí de la persona sólo si Foundations dice arranque: ask) y reutiliza el triage. Un issue existente siempre sigue por harness. No llames otras tools: quedan bloqueadas hasta resolver el pedido. La clasificación no concede permisos. Si hace falta, respondé sólo con un resumen breve." }], details: { request: input }, terminate: true };
 		},

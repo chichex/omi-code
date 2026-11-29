@@ -82,7 +82,7 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 		// El arranque del harness también queda guardado como mensaje "user": no es una cita de la persona.
 		trackExtensionMessages(pi, session, [KICKOFF]);
 		let pendingBegin: string | undefined;
-		registerBeginTool(pi, { offline: session.offline, profiles, busy: () => !!session.state || !!session.lockedReason, onRequest: (token) => { pendingBegin = token; } });
+		registerBeginTool(pi, { offline: session.offline, profiles, sessionDir: cli.sessionDir, busy: () => !!session.state || !!session.lockedReason, onRequest: (token) => { pendingBegin = token; } });
 		// Sin arrancar no se llama al modelo: un trabajo pausado o terminado sólo informa su estado.
 		const proceed = async (ctx: ExtensionContext) => {
 			if (!await router.sync(ctx)) return;

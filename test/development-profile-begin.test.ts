@@ -93,6 +93,19 @@ test("un arranque interrumpido conserva la selección sin reclasificar al recupe
 	assert.deepEqual(await modelProfileStore(agentDir(f.home)).readSelection(await identity(f, 42)), normal);
 });
 
+test("retomar por chat no valida la elección pendiente aunque el modelo base no tenga auth", async t => {
+	const f = await beginFixture(t, { profileModels: [fast], unauthenticatedProvider: "mock" });
+	await catalog(f);
+	await panel(f, 42);
+	assert.notEqual(f.current().ctx.cwd, f.root);
+	await f.openMain();
+	await catalog(f, [another], another.name);
+	await f.ask({ issue: 42, reason: "Retomar el trabajo" });
+	assert.notEqual(f.current().ctx.cwd, f.root);
+	assert.deepEqual(f.classifiers, [fast]);
+	assert.deepEqual(await modelProfileStore(agentDir(f.home)).readSelection(await identity(f, 42)), normal);
+});
+
 for (const problem of ["missing", "auth"] as const) test(`una asignación explícita ${problem} no envía a otro proveedor ni crea recursos`, async t => {
 	const f = await beginFixture(t, { profileModels: problem === "auth" ? [fast] : [], unauthenticatedProvider: "fast" });
 	await catalog(f);

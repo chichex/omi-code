@@ -48,10 +48,15 @@ test("status y progreso muestran modelo efectivo base en trabajos legados y asig
 	const state = await f.state();
 	await modelProfileStore(agentDir(f.home)).pinSelection({ commonDir: f.checkout.commonDir, issue: state.source.number, url: state.source.url }, { name: "Fijo", models: { explore: { provider: "two", id: "target" } } });
 	const find = f.context.modelRegistry.find;
-	Reflect.set(f.context.modelRegistry, "find", (provider: string, id: string) => provider === "two" ? { provider, id } : find(provider, id));
+	const base = f.context.model;
+	Reflect.set(f.context.modelRegistry, "find", (provider: string, id: string) => provider === "two" ? { provider, id } : provider === base?.provider && id === base.id ? base : find(provider, id));
 	await f.attach();
 	await f.command("status"); assert.match(f.messages.at(-1) ?? "", /Perfil Fijo · Explorar: two\/target/);
 	assert.match(JSON.stringify(f.progress.at(-1)), /Perfil Fijo · Explorar: two\/target/);
 	Reflect.set(f.context.modelRegistry, "hasConfiguredAuth", (m: { provider: string }) => m.provider !== "two");
 	await f.command("status"); assert.match(f.messages.at(-1) ?? "", /Explorar · two\/target.*autenticación/);
+	Reflect.set(f.context.modelRegistry, "hasConfiguredAuth", (m: { provider: string }) => m.provider !== "mock");
+	await f.explore();
+	await f.command("status"); assert.match(f.messages.at(-1) ?? "", /Planificar.*mock\/mock.*autenticado/);
+	assert.match(JSON.stringify(f.progress.at(-1)), /Planificar.*mock\/mock.*autenticado/);
 });

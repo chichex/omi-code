@@ -38,7 +38,7 @@ export function withDevelopmentDelegationModel(ctx: ExtensionToolContext): Exten
 }
 
 /** Las llamadas aisladas nunca deben mandar su material al enrutador del loop. */
-export function isolatedProfileModel(ctx: ExtensionContext, profile: ProfileSelection | undefined, stage: ProfileStage): ExtensionContext["model"] {
+export function isolatedProfileModel(ctx: ExtensionContext, profile: ProfileSelection | undefined, stage: ProfileStage | undefined): ExtensionContext["model"] {
 	const saved = isRouter(ctx.model) ? savedBase(ctx)?.model : undefined;
 	const base = isRouter(ctx.model) ? (saved ? ctx.modelRegistry.find(saved.provider, saved.id) : undefined) : ctx.model;
 	return resolveProfileModel(ctx.modelRegistry, base, profile, stage);
@@ -57,18 +57,22 @@ export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentS
 		pi.appendEntry(BASE_ENTRY, base);
 	};
 	const baseModel = (ctx: ExtensionContext, base = savedBase(ctx)) => base?.model ? ctx.modelRegistry.find(base.model.provider, base.model.id) : undefined;
+	const loopModel = (ctx: ExtensionContext, stage: ProfileStage | undefined) => {
+		const explicit = resolveProfileModel(ctx.modelRegistry, undefined, profile, stage);
+		if (explicit) return explicit;
+		// Pi instala la rama nueva antes de session_tree. Resolver su base desde el registro activo, nunca de memoria.
+		const base = savedBase(ctx), model = baseModel(ctx, base);
+		if (!model || model.api === "pi-virtual" || !ctx.modelRegistry.hasConfiguredAuth(model)) {
+			const description = base?.model ? ` (${profileModelKey(base.model)})` : "";
+			throw new Error(`${stage ? PROFILE_STAGE_LABELS[stage] : "Etapa sin asignación"}: el modelo base${description} no es un modelo físico disponible y autenticado. Elegí uno con /omi-model.`);
+		}
+		return model;
+	};
 	const physical = (ctx: ExtensionContext) => {
 		if (blocked) throw new Error(blocked);
 		const state = session.current(ctx);
 		if (state.id !== identity) throw new Error(routeFailure);
-		// Pi instala la rama nueva antes de session_tree. Resolver su base desde el registro activo, nunca de memoria.
-		const base = savedBase(ctx);
-		const model = resolveProfileModel(ctx.modelRegistry, undefined, profile, profileStage(state.phase)) ?? baseModel(ctx, base);
-		if (!model || model.api === "pi-virtual" || !ctx.modelRegistry.hasConfiguredAuth(model)) {
-			const description = base?.model ? ` (${profileModelKey(base.model)})` : "";
-			throw new Error(`Etapa sin asignación: el modelo base${description} no es un modelo físico disponible y autenticado. Elegí uno con /omi-model.`);
-		}
-		return model;
+		return loopModel(ctx, profileStage(state.phase));
 	};
 	const set = async (model: NonNullable<ExtensionContext["model"]>): Promise<void> => {
 		changing = true;
@@ -168,8 +172,7 @@ export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentS
 			const stage = review === "local" ? "reviewLocal" : profileStage(state.phase);
 			const target = stage && profile?.models[stage];
 			const prefix = profile ? `Perfil ${profile.name} · ` : "";
-			const fallback = required ? baseModel(ctx) : ctx.model;
-			const model = resolveProfileModel(ctx.modelRegistry, fallback, profile, stage);
+			const model = required && stage !== "reviewLocal" ? loopModel(ctx, stage) : isolatedProfileModel(ctx, profile, stage);
 			const detail = model ? profileModelKey(model) : "no disponible";
 			const label = stage && PROFILE_STAGE_LABELS[stage];
 			if (stage === "reviewLocal") {
