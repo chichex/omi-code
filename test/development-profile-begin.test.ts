@@ -106,6 +106,14 @@ test("retomar por chat no valida la elección pendiente aunque el modelo base no
 	assert.deepEqual(await modelProfileStore(agentDir(f.home)).readSelection(await identity(f, 42)), normal);
 });
 
+test("retomar un issue con perfil fijado y arranque cortado valida el perfil fijado, no el del próximo trabajo", async t => {
+	const f = await beginFixture(t, { profileModels: [fast], unauthenticatedProvider: "mock" });
+	await catalog(f, [], null);
+	await modelProfileStore(agentDir(f.home)).pinSelection(await identity(f, 42), normal);
+	await f.ask({ issue: 42, reason: "Retomar el trabajo" });
+	assert.deepEqual(f.classifiers, [fast]);
+});
+
 for (const problem of ["missing", "auth"] as const) test(`una asignación explícita ${problem} no envía a otro proveedor ni crea recursos`, async t => {
 	const f = await beginFixture(t, { profileModels: problem === "auth" ? [fast] : [], unauthenticatedProvider: "fast" });
 	await catalog(f);

@@ -13,7 +13,7 @@ import { createWorkflow } from "../harness/state.ts";
 import { readWorkflow } from "../harness/store.ts";
 import type { Workflow } from "../harness/model.ts";
 import { beginCommand, issueDevelopmentTicket, revokeDevelopmentTicket, type BeginOrigin, type BeginRequest } from "./development-tickets.ts";
-import { readGit, safeText, type GitSnapshot, type GithubItem } from "./workspace/data.ts";
+import { readCommand, readGit, safeText, type GitSnapshot, type GithubItem } from "./workspace/data.ts";
 import { classifyDevelopmentRequest, decideDevelopmentRequest, classifyIssue, restoreIssueTriage } from "./workspace/issue-triage.ts";
 import type { RequestDecision, TriagePolicyPin } from "../harness/triage-policy.ts";
 import { prepareIssue, type IssueClassification } from "./workspace/issue-preparation.ts";
@@ -84,6 +84,12 @@ export function assertCanBegin(ctx: ExtensionContext, offline: boolean): void {
 	if (!ctx.sessionManager.getSessionFile()) throw new Error("El worktree del trabajo requiere una sesión persistente. Volvé a abrir OMI sin --no-session.");
 	if (offline) throw new Error("Empezar o retomar un trabajo necesita GitHub: quitá --offline o PI_OFFLINE.");
 }
+/** Sólo para reconocer un perfil ya fijado: si el remoto no es de GitHub o difiere, no se encuentra y vale el próximo perfil. */
+async function issueUrlFromOrigin(git: GitSnapshot, issue: number, signal: AbortSignal): Promise<string | undefined> {
+	const { code, stdout } = await readCommand("git", ["remote", "get-url", "origin"], git.root, signal);
+	const match = code === 0 ? /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?\s*$/.exec(stdout) : null;
+	return match ? `https://github.com/${match[1]}/issues/${issue}` : undefined;
+}
 async function assertBeginModel(ctx: ExtensionContext, issue: number | undefined, options: Pick<BeginOptions, "profiles" | "sessionDir" | "signal">): Promise<void> {
 	if (ctx.model && ctx.modelRegistry.hasConfiguredAuth(ctx.model)) return;
 	if (issue !== undefined) {
@@ -93,6 +99,10 @@ async function assertBeginModel(ctx: ExtensionContext, issue: number | undefined
 		const git = await readGit(ctx.cwd, options.signal);
 		if (git && (await readIssuePreparation(git, issue) ||
 			(await discoverLegacyPreparations(git, new Map(), options.sessionDir, options.signal, issue)).has(issue))) return;
+		// Un arranque cortado tras fijar el perfil: retomar usa ese perfil, no el del próximo trabajo.
+		const url = git && await issueUrlFromOrigin(git, issue, options.signal);
+		const pinned = git && url ? await options.profiles.readSelection(await profileWork(git.commonDir, { number: issue, url })) : undefined;
+		if (pinned !== undefined) { classifier(ctx, pinned); return; }
 	}
 	classifier(ctx, (await options.profiles.forNewWork(ctx.sessionManager.getSessionFile()!)).selection);
 }
