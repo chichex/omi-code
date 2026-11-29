@@ -44,8 +44,9 @@ while time.monotonic() - start < 22:
         mark = len(output); send(b'/probe-review\r'); phase, phase_at = 9, elapsed
     elif phase == 9 and b'1/9 Resumen' in reopened:
         send(b'\t\r'); phase, phase_at = 10, elapsed
-    elif phase == 10 and b'PROBE_TRUE' in reopened:
+    elif phase == 10 and b'PROBE_TRUE_2' in reopened:
         send(b'\x04'); phase = 11
+    # PROBE_TRUE (sin número) puede reaparecer al redibujar la pantalla con la revisión abierta: el último sí lleva su propio marcador (_2).
     # La implementación anterior abre confirm genérico: salir y fallar sin esperar todo el timeout.
     elif phase == 1 and elapsed - phase_at > 3:
         send(b'\x1b'); phase, phase_at = -1, elapsed
@@ -112,7 +113,7 @@ export default function(pi) {
   session.state=await updateWorkflow(session.state.checkout,44,session.state.revision,(current)=>({...current,revision:current.revision+1,phase:'approve',approval:null,recipe:{...current.recipe,objective:edits?'Revisar una segunda receta':'Entender antes de autorizar'}}));
   const approved=await session.approve({...ctx,ui});
   appendFileSync(${JSON.stringify(resultsPath)},JSON.stringify({approved,edits,phase:session.state.phase})+'\\n');
-  ctx.ui.notify(approved?'PROBE_TRUE':'PROBE_FALSE','info');
+  ctx.ui.notify(approved?'PROBE_TRUE_'+edits:'PROBE_FALSE','info');
  }});
  pi.on('session_shutdown',()=>session?.shutdown());
 }
