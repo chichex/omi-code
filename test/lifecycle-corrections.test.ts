@@ -4,7 +4,7 @@ import { mkdtemp, rm, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
-import { fixedGitPush } from "../src/harness/fixed-git-push.ts";
+import { fixedGitPush, readRemoteBranchHead, type RemoteBranch } from "../src/harness/fixed-git-push.ts";
 import type { Runner } from "../src/core/exec.ts";
 import { createWorkflow, transition, recipeApprovalHash, isApproved } from "../src/harness/state.ts";
 import { sourceHash, type WorkflowV2, type Plan, type Evidence } from "../src/harness/model.ts";
@@ -13,7 +13,8 @@ import * as life from "../src/harness/lifecycle-state.ts";
 import { fakeRunner } from "./helpers/runner.ts";
 import { Value } from "typebox/value";
 import { CorrectionPushRequestSchema } from "../src/harness/correction-schema.ts";
-import { pushPostPrCorrection, acceptCorrectionPush, reconcileCorrectionPush } from "../src/harness/correction-push.ts";
+import { pushPostPrCorrection, acceptCorrectionPush, reconcileCorrectionPush, closeUnclaimedPush } from "../src/harness/correction-push.ts";
+import { reconcilePushByRemote } from "../src/harness/push-reconcile.ts";
 import { adoptPostPrWorkflow, preparePostPrCorrection, activatePostPrCorrection, verifyPostPrCorrection, retryPostPrCorrection } from "../src/harness/lifecycle-corrections.ts";
 import { SECURITY_ACCEPTED_REPEAT } from "../src/harness/security-convergence.ts";
 const at = "2026-01-01T00:00:00Z", repo = "acme/app", base = "a".repeat(40), head = "b".repeat(40), nextHead = "d".repeat(40), fingerprint = "c".repeat(64), nextFingerprint = "e".repeat(64);
@@ -268,18 +269,79 @@ test("push cuyo HEAD aparece en la tercera lectura se confirma", async () => {
 });
 test("reconciliar un push pendiente: el HEAD nuevo en el PR lo confirma y pasa a Review", async () => {
  const { r } = await pushedButUnseen(); const op = r.lifecycle.status === "enabled" ? r.lifecycle.operations.find(o => o.id === "push1") : undefined; assert.equal(op?.status, "pending"); assert.ok(op?.pushRequest);
- const out = reconcileCorrectionPush(r, "push1", prAt(nextHead), at); assert.equal(out.status, "accepted");
+ const out = reconcileCorrectionPush(r, "push1", prAt(nextHead), at, onRemote(nextHead)); assert.equal(out.status, "accepted");
  if (out.status === "accepted" && out.state.lifecycle.status === "enabled") { assert.equal(out.state.phase, "review"); assert.equal(out.state.lifecycle.stage, "review"); const done = out.state.lifecycle.operations.find(o => o.id === "push1"); assert.equal(done?.status === "confirmed" && done.receipt.outcome, "succeeded"); }
 });
 test("reconciliar un push pendiente: HEAD anterior con el PR abierto lo confirma como fallido y habilita el retry normal", async () => {
- const { r } = await pushedButUnseen(); const out = reconcileCorrectionPush(r, "push1", prAt(head), at); assert.equal(out.status, "failed");
+ const { r } = await pushedButUnseen(); const out = reconcileCorrectionPush(r, "push1", prAt(head), at, onRemote(head)); assert.equal(out.status, "failed");
  assert.ok(out.status === "failed" && out.state.lifecycle.status === "enabled"); if (out.status !== "failed" || out.state.lifecycle.status !== "enabled") return;
  const failed = out.state.lifecycle.operations.find(o => o.id === "push1"); assert.equal(failed?.status === "confirmed" && failed.receipt.outcome, "failed"); assert.equal(out.state.lifecycle.stage, "corrections");
  const retry = life.reserveLifecycleOperation(out.state.lifecycle, { id: "push2", key: "push2", kind: "push", subjectId: "subject2", targetId: null, correlationId: "push-correlation-2", retryOf: "push1" }, { id: "push-decision-2", kind: "push", subjectId: "subject2", targetId: null, configHash: pin().accepted.blockHash, source: "person", at }, "process", at);
  assert.equal(retry.operations.at(-1)?.status, "pending");
 });
-test("reconciliar un push pendiente: otro HEAD sigue incierto, dice cuál vio y no cambia el estado", async () => {
- const { r } = await pushedButUnseen(); const other = "c".repeat(40); const out = reconcileCorrectionPush(r, "push1", prAt(other), at);
- assert.equal(out.status, "uncertain"); assert.ok(out.status === "uncertain" && out.reason.includes(other) && out.reason.includes("no se repite el push"));
- assert.equal(reconcileCorrectionPush(r, "push1", prAt(head, "closed"), at).status, "uncertain");
+test("reconciliar un push pendiente: un PR cerrado con el HEAD anterior sigue incierto y no cambia el estado", async () => {
+ const { r } = await pushedButUnseen(); const before = JSON.stringify(r);
+ const out = reconcileCorrectionPush(r, "push1", prAt(head, "closed"), at, onRemote(head)); assert.equal(out.status, "uncertain"); assert.ok(out.status === "uncertain" && out.reason.includes("no se repite el push")); assert.equal(JSON.stringify(r), before);
+});
+
+// R1: «HEAD viejo» en la API REST (eventualmente consistente) no prueba que el push no llegó: manda el ref remoto.
+const onRemote = (sha: string): RemoteBranch => ({ kind: "sha", sha });
+test("R1: el PR muestra el HEAD viejo pero el ref remoto ya tiene el push: no se cierra como fallido, se espera a la API", async () => {
+ const { r } = await pushedButUnseen(); const out = reconcileCorrectionPush(r, "push1", prAt(head), at, onRemote(nextHead));
+ assert.equal(out.status, "uncertain"); assert.ok(out.status === "uncertain" && out.retry === "api" && out.reason.includes("/omi-work fix") && out.reason.includes(nextHead.slice(0, 12)));
+});
+test("R1: sin poder leer el ref remoto o con la rama ausente nunca es failed y el motivo dice cómo reintentar la lectura", async () => {
+ const { r } = await pushedButUnseen();
+ for (const remote of [{ kind: "unreadable", reason: "sin red" }, { kind: "absent" }] satisfies RemoteBranch[]) {
+  const out = reconcileCorrectionPush(r, "push1", prAt(head), at, remote); assert.equal(out.status, "uncertain"); assert.ok(out.status === "uncertain" && out.reason.includes("/omi-work fix") && out.reason.includes("no se repite el push"));
+ }
+});
+test("R3: otro HEAD en el remoto (push humano) cierra el push como fallido con el motivo, sin sobrescribir", async () => {
+ const { r } = await pushedButUnseen(); const other = "c".repeat(40);
+ for (const seen of [prAt(other), prAt(head)]) {
+  const out = reconcileCorrectionPush(r, "push1", seen, at, onRemote(other));
+  assert.equal(out.status, "failed"); assert.ok(out.status === "failed" && out.cause === "foreign-head" && out.head === other && out.state.lifecycle.status === "enabled"); if (out.status !== "failed" || out.state.lifecycle.status !== "enabled") return;
+  assert.match(out.state.activity, new RegExp(`El PR avanzó a ${other.slice(0, 12)} fuera de OMI`));
+  const closed = out.state.lifecycle.operations.find(o => o.id === "push1"); assert.equal(closed?.status === "confirmed" && closed.receipt.outcome, "failed"); assert.equal(out.state.lifecycle.stage, "corrections");
+ }
+});
+test("R1: la lectura del remoto manda aunque la API muestre cualquier cosa: con el HEAD nuevo en el PR se acepta sin mirar el remoto", async () => {
+ const { r } = await pushedButUnseen(); assert.equal(reconcileCorrectionPush(r, "push1", prAt(nextHead), at, { kind: "unreadable", reason: "x" }).status, "accepted");
+});
+
+function reconcileDeps(r: WorkflowV2, reads: unknown[], remote: RemoteBranch | (() => RemoteBranch)) {
+ const waits: number[] = []; let prReads = 0, remoteReads = 0;
+ return { waits, counts: () => ({ prReads, remoteReads }), deps: { signal: AbortSignal.timeout(5000), delays: [1, 2, 3], wait: async (ms: number) => { waits.push(ms); }, at: () => at,
+  readPr: async () => { const value = reads[Math.min(prReads, reads.length - 1)]; prReads++; return value; },
+  readRemote: async () => { remoteReads++; return typeof remote === "function" ? remote() : remote; } } };
+}
+test("R1: reconciliar espera a que la API refleje el push que el ref remoto ya tiene y lo acepta", async () => {
+ const { r } = await pushedButUnseen(); const t = reconcileDeps(r, [prAt(head), prAt(head), prAt(nextHead)], onRemote(nextHead));
+ const out = await reconcilePushByRemote(r, "push1", t.deps); assert.equal(out.status, "accepted"); assert.deepEqual(t.waits, [1, 2]); assert.equal(t.counts().remoteReads, 1);
+});
+test("R1: si la API sigue vieja tras todas las lecturas queda incierto (nunca failed) y no hay ningún push", async () => {
+ const { r } = await pushedButUnseen(); const t = reconcileDeps(r, [prAt(head)], onRemote(nextHead));
+ const out = await reconcilePushByRemote(r, "push1", t.deps); assert.equal(out.status, "uncertain"); assert.deepEqual(t.waits, [1, 2, 3]);
+});
+test("R1: lectura stale del PR + ref remoto en el HEAD anterior = el push no llegó (failed); sin ref legible no", async () => {
+ const { r } = await pushedButUnseen();
+ assert.equal((await reconcilePushByRemote(r, "push1", reconcileDeps(r, [prAt(head)], onRemote(head)).deps)).status, "failed");
+ assert.equal((await reconcilePushByRemote(r, "push1", reconcileDeps(r, [prAt(head)], { kind: "unreadable", reason: "timeout" }).deps)).status, "uncertain");
+});
+test("R1: failed por lectura stale, retry con la API ya fresca: el PR ya tiene el HEAD pedido y el push se confirma sin empujar", async () => {
+ const r = pushing(), p = pushPorts(r); const result = await pushPostPrCorrection(r, "push1", { ...p, currentPr: async () => prAt(nextHead) });
+ assert.equal(result.status, "confirmed"); assert.equal(p.runner.commands.filter(c => c.args.includes("push")).length, 0, "no empuja"); assert.equal(p.claims(), 1, "reclama para poder cerrar");
+});
+test("R2/hueco a: un push pending sin pushRequest se cierra como failed; con request no se toca", async () => {
+ const r = pushing(); const out = closeUnclaimedPush(r, "push1", "HEAD remoto ajeno", at); assert.equal(out.lifecycle.status, "enabled");
+ const closed = out.lifecycle.status === "enabled" ? out.lifecycle.operations.find(o => o.id === "push1") : undefined; assert.equal(closed?.status === "confirmed" && closed.receipt.outcome, "failed");
+ assert.match(out.activity, /HEAD remoto ajeno/); const claimed = await pushedButUnseen(); assert.throws(() => closeUnclaimedPush(claimed.r, "push1", "x", at), /pushRequest|reclamó/i);
+});
+test("ref remoto: ls-remote con el mismo transporte privado y destino fijo; una sola línea exacta, ausente o ilegible", async () => {
+ const request = { branch: "feat/work", head: nextHead }; const checkout = { root: "/fixture", commonDir: "/fixture/.git", branch: "feat/work", baseCommit: base }, destination = `https://github.com/${repo}.git`;
+ const run = (stdout: string, code = 0) => { const runner = fakeRunner((_c, args) => args.includes("ls-remote") ? { code, stdout } : {}); return { runner, read: () => readRemoteBranchHead(checkout, destination, request, runner, AbortSignal.timeout(5000)) }; };
+ const ok = run(`${head}\trefs/heads/feat/work\n${nextHead}\trefs/heads/other/refs/heads/feat/work\n`); assert.deepEqual(await ok.read(), { kind: "sha", sha: head });
+ const call = ok.runner.commands.find(c => c.args.includes("ls-remote")); assert.ok(call); assert.ok(call.args.includes(destination) && call.args.includes("refs/heads/feat/work")); assert.ok(!call.args.some(a => a.startsWith("+") || a === "--force" || a === "push"));
+ assert.equal(call.env?.GIT_CONFIG_NOSYSTEM, "1"); assert.ok(call.args.includes("credential.helper=!gh auth git-credential"));
+ assert.deepEqual(await run("").read(), { kind: "absent" }); assert.equal((await run("", 128).read()).kind, "unreadable"); assert.equal((await run("basura\n").read()).kind, "unreadable");
 });

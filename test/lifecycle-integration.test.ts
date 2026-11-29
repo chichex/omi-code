@@ -11,6 +11,7 @@ import { inspectCheckout } from "../src/harness/git.ts";
 import { createWorkflow, transition } from "../src/harness/state.ts";
 import { sourceHash, type Evidence, type Plan, type Review, type Workflow, type WorkflowV2 } from "../src/harness/model.ts";
 import { updateWorkflow } from "../src/harness/store.ts";
+import { reserveLifecycleOperation } from "../src/harness/lifecycle-state.ts";
 import type { LifecycleConfig } from "../src/harness/lifecycle-config.ts";
 import type { LifecyclePorts } from "../src/tui/development-lifecycle.ts";
 import { persistGhaReviewRequest } from "../src/harness/gha-review-io.ts";
@@ -295,4 +296,73 @@ test("Review GHA incierta con request fijado: /omi-work review lee el run por co
  assert.equal(closed[0]?.status === "confirmed" && closed[0].receipt.outcome, "succeeded"); assert.equal(dispatches.length, 1, "reconciliar no despacha");
  assert.equal(f.prompts.filter(p => /Review del PR #42/.test(p)).length, prompts, "no pregunta otra vez: sólo lee");
  assert.ok(s.approvals.some(a => a.subjectId === s.currentSubject && a.state === "approved")); assert.equal(s.budget.attemptsUsed, 1);
+});
+
+// Reconciliación del push (R1-R3): el ref remoto manda sobre una lectura vieja de la API del PR; un HEAD ajeno nunca se pisa.
+async function verifiedCorrection(t: TestContext) {
+ const { f, gh, head, branch } = await setup(t);
+ await f.command("adopt"); gh.inline.push({ id: 501, body: "Falta cubrir el valor 3", commit_id: head, path: "value.cjs", line: 1 });
+ await f.command("review"); await f.command("fix"); await f.action({ action: "step", id: "C2" });
+ await f.write("test.cjs", 'require("node:assert/strict").equal(require("./value.cjs"), 3);\n');
+ await f.invoke("omi_workflow_check", { kind: "red", command: "node test.cjs", stepId: "C2" });
+ await f.write("value.cjs", "module.exports = 3;\n");
+ await f.invoke("omi_workflow_check", { kind: "green", command: "node test.cjs", stepId: "C2" });
+ await f.invoke("omi_workflow_commit", { stepId: "C2", message: "fix: cubrir el valor 3", paths: ["value.cjs", "test.cjs"] });
+ await f.invoke("omi_workflow_check", { kind: "verification", command: "node test.cjs", caseId: "D1" });
+ await f.action({ action: "verified" });
+ return { f, gh, head, branch, pushDialogs: () => f.prompts.filter(p => /Push de la corrección al PR #42/.test(p)).length, push: () => enabled(f.state() as never) };
+}
+const lastPush = (s: ReturnType<typeof enabled>) => s.operations.findLast(o => o.kind === "push");
+async function stuckPush(t: TestContext) {
+ const c = await verifiedCorrection(t); c.gh.pull.head = () => c.head; await c.f.command("fix");
+ const newHead = git(c.f.checkout.root, "rev-parse", "HEAD"); assert.equal(c.f.remote.pushed.get(c.branch), newHead);
+ assert.equal(lastPush(enabled(await c.f.state()))?.status, "pending"); return { ...c, newHead };
+}
+test("R1: el PR sigue mostrando el HEAD viejo pero el ref remoto ya tiene el push: /omi-work fix no lo cierra como fallido ni empuja", async t => {
+ const { f, gh, branch, newHead, pushDialogs } = await stuckPush(t); const pushes = f.calls.filter(c => c.command === "git" && c.args.includes("push")).length;
+ await f.command("fix"); let op = lastPush(enabled(await f.state()));
+ assert.equal(op?.status, "pending", "una lectura vieja de la API no cierra nada"); assert.match(last(f.messages), /ya tiene el push/); assert.match(last(f.messages), /\/omi-work fix/);
+ assert.equal(f.calls.filter(c => c.command === "git" && c.args.includes("push")).length, pushes, "no empuja"); assert.equal(pushDialogs(), 1);
+ gh.pull.head = () => newHead; await f.command("fix"); const state = await f.state(); op = lastPush(enabled(state));
+ assert.equal(op?.status === "confirmed" && op.receipt.outcome, "succeeded"); assert.equal(state.phase, "review"); assert.equal(f.remote.pushed.get(branch), newHead);
+});
+test("R1: el ref remoto sigue en el HEAD anterior = el push no llegó: se cierra como fallido y el retry pide otra vez el sí y empuja", async t => {
+ const { f, gh, head, branch, newHead, pushDialogs } = await stuckPush(t);
+ f.remote.pushed.delete(branch); f.remote.refs.set(branch, head); await f.command("fix");
+ let s = enabled(await f.state()); const failed = lastPush(s); assert.equal(failed?.status === "confirmed" && failed.receipt.outcome, "failed"); assert.match(last(f.messages), /no llegó/);
+ f.remote.refs.delete(branch); gh.pull.head = () => f.remote.pushed.get(branch) ?? head;
+ await f.command("fix"); s = enabled(await f.state()); const retry = lastPush(s);
+ assert.equal(pushDialogs(), 2, "el retry vuelve a pedir el sí"); assert.equal(retry?.retryOf, failed?.id); assert.equal(retry?.status, "confirmed"); assert.equal(f.remote.pushed.get(branch), newHead);
+});
+test("R1: sin poder leer el ref remoto queda incierto con el comando para releer, nunca fallido", async t => {
+ const { f } = await stuckPush(t); f.remote.lsRemoteFails = true; await f.command("fix");
+ assert.equal(lastPush(enabled(await f.state()))?.status, "pending"); assert.match(last(f.messages), /No pude leer el ref remoto/); assert.match(last(f.messages), /\/omi-work fix/);
+});
+test("R3: otro HEAD en el PR (push humano): el push se cierra como fallido con el motivo y fix no vuelve a gastar ni pisa", async t => {
+ const { f, gh, branch, pushDialogs } = await stuckPush(t); const human = "9".repeat(40);
+ f.remote.refs.set(branch, human); gh.pull.head = () => human; await f.command("fix");
+ let s = enabled(await f.state()); const closed = lastPush(s); assert.equal(closed?.status === "confirmed" && closed.receipt.outcome, "failed");
+ assert.match(last(f.messages), /fuera de OMI/); assert.match(last(f.messages), /\/omi-work stop/);
+ const attempts = s.budget.attemptsUsed, pushes = f.calls.filter(c => c.command === "git" && c.args.includes("push")).length;
+ await f.command("fix"); s = enabled(await f.state());
+ assert.match(last(f.messages), /avanzó a 999999999999 fuera de OMI/); assert.equal(s.budget.attemptsUsed, attempts, "no gasta otro intento"); assert.equal(pushDialogs(), 1, "ni vuelve a preguntar");
+ assert.equal(f.calls.filter(c => c.command === "git" && c.args.includes("push")).length, pushes, "nunca pisa");
+});
+test("R2: una comprobación previa al envío que falla cierra el push como fallido en el momento, sin dejar un pending sin salida", async t => {
+ const { f, gh, branch } = await verifiedCorrection(t);
+ gh.pull.merged = true; await f.command("fix"); // el PR figura mergeado: la comprobación previa al reclamo tira
+ let s = enabled(await f.state()); const op = lastPush(s); assert.equal(op?.status === "confirmed" && op.receipt.outcome, "failed"); assert.ok(!op?.pushRequest); assert.match(last(f.messages), /no salió y quedó cerrado como fallido/);
+ assert.equal(f.remote.pushed.get(branch), undefined);
+ gh.pull.merged = false; await f.command("fix"); s = enabled(await f.state()); const retry = lastPush(s);
+ assert.equal(retry?.status, "confirmed"); assert.equal(retry?.retryOf, op?.id); assert.equal(s.stage, "review");
+});
+test("R2/hueco a: un push pending sin pushRequest de un estado viejo se cierra como fallido al reconciliar, sin mandar a /omi-work stop", async t => {
+ const { f, branch } = await verifiedCorrection(t); const w = await f.state(); const s0 = enabled(w); const subjectId = s0.currentSubject!;
+ await updateWorkflow(f.checkout, 42, w.revision, saved => { const wf = saved as WorkflowV2;
+  const lifecycle = reserveLifecycleOperation(enabled(wf), { id: "push:viejo", key: "push:viejo", kind: "push", subjectId, targetId: null, correlationId: "corr-viejo", retryOf: null },
+   { id: "decision:viejo", kind: "push", subjectId, targetId: null, configHash: s0.pinHash, source: "person", at: AT }, "sesion-muerta", AT);
+  return { ...wf, lifecycle, revision: wf.revision + 1 }; });
+ await f.command("resume"); await f.command("fix");
+ const op = enabled(await f.state()).operations.find(o => o.id === "push:viejo"); assert.equal(op?.status === "confirmed" && op.receipt.outcome, "failed");
+ assert.doesNotMatch(last(f.messages), /\/omi-work stop/); assert.match(last(f.messages), /no salió nada/); assert.equal(f.remote.pushed.get(branch), undefined, "cerrar no empuja");
 });
