@@ -5,11 +5,20 @@ import type { Runner } from "../core/exec.ts";
 import { parseWorkflow } from "./model.ts";
 import { lifecycleAssert } from "./lifecycle-invariants.ts";
 import type { LifecycleReviewProvider } from "./lifecycle-schema.ts";
+import { MAX_REVIEW_MATERIAL_BYTES } from "./review-material.ts";
 import { boundedGitHubRunner } from "./lifecycle-github-read.ts";
 import { GhaReviewArtifactSchema, GhaRunSchema, MAX_REVIEW_ARTIFACT_BYTES, checkedGhaRequest, reviewRunName, uniqueReviewFindings, type GhaReviewRequest, type GhaReviewArtifact, type GhaRun } from "./gha-review-contract.ts";
 export { parseReviewDispatchInputs, buildReviewArtifact, reviewRunName } from "./gha-review-contract.ts";
-export interface GhaReviewResult { status: "pass" | "findings" | "unknown"; receipt: GhaReviewArtifact | null; reason: string }
+/** failed: resultado conocido y determinista del mismo run/HEAD (material demasiado grande, error del reviewer). No es incierto: se puede reintentar. */
+export interface GhaReviewResult { status: "pass" | "findings" | "failed" | "unknown"; receipt: GhaReviewArtifact | null; reason: string }
 const unknown = (reason: string, receipt: GhaReviewArtifact | null = null): GhaReviewResult => ({ status: "unknown", receipt, reason });
+/** Sólo los artefactos que el productor host arma: material no revisable (incomplete) o ejecución fallida (error), sin veredicto ni hallazgos. */
+function knownFailure(receipt: GhaReviewArtifact): string | null {
+ if (receipt.verdict !== "unknown" || receipt.findings.length) return null;
+ if (receipt.state === "incomplete" && !receipt.materialComplete) return `El diff supera el tope de material de review (${MAX_REVIEW_MATERIAL_BYTES} bytes) o incluye archivos binarios/sensibles o más de 1000 archivos (${receipt.fileCount} en el diff): el reviewer no lo vio completo. Achicá el PR o revisalo a mano`;
+ if (receipt.state === "error" && receipt.materialComplete) return "El reviewer terminó con error en el run de GitHub: no hay veredicto";
+ return null;
+}
 function runIdentity(request: GhaReviewRequest, run: GhaRun): boolean {
  const normalize = (ref: string) => ref.replace(/^refs\/(?:heads|tags)\//, "");
  const [path, ref] = run.path.split("@");
@@ -32,7 +41,7 @@ const CurrentSubjectSchema = Type.Object({ repo: Type.String(), pr: Type.Integer
 export function validateGhaReview(input: unknown, observedRun: unknown, raw: unknown, current: unknown): GhaReviewResult {
  try {
   const request = checkedGhaRequest(input);
-  if (!Value.Check(GhaRunSchema, observedRun) || !runIdentity(request, observedRun) || observedRun.status !== "completed" || observedRun.conclusion !== "success") return unknown("Run/workflow/ref no confirmado o no exitoso");
+  if (!Value.Check(GhaRunSchema, observedRun) || !runIdentity(request, observedRun) || observedRun.status !== "completed") return unknown("Run/workflow/ref no confirmado o no exitoso");
   if (!Value.Check(CurrentSubjectSchema, current) || current.repo !== request.repo || current.pr !== request.pr || current.headSha !== request.headSha || current.baseSha !== request.baseSha) return unknown("HEAD/base/PR cambiaron; el recibo no acredita contenido actual");
   if (typeof raw !== "string" && !Buffer.isBuffer(raw)) return unknown("Falta el artefacto de review");
   if (Buffer.byteLength(raw) > MAX_REVIEW_ARTIFACT_BYTES) return unknown("Artefacto demasiado grande/incompleto");
@@ -40,7 +49,10 @@ export function validateGhaReview(input: unknown, observedRun: unknown, raw: unk
   if (!Value.Check(GhaReviewArtifactSchema, value)) return unknown("Contrato omi-review-v1 incompleto/futuro");
   if (value.repo !== request.repo || value.pr !== request.pr || value.headSha !== request.headSha || value.baseSha !== request.baseSha || value.correlationId !== request.correlationId
    || value.workflowSha !== request.workflow.sha || value.runId !== observedRun.id || value.runAttempt !== observedRun.run_attempt) return unknown("Identidad del artefacto ajena al run/attempt/PR/SHA/correlación");
-  const receipt = structuredClone(value); const findings = uniqueReviewFindings(receipt.findings);
+  const receipt = structuredClone(value); const failure = knownFailure(receipt);
+  if (failure) return { status: "failed", receipt, reason: failure };
+  if (observedRun.conclusion !== "success") return unknown("Run/workflow/ref no confirmado o no exitoso");
+  const findings = uniqueReviewFindings(receipt.findings);
   if (!findings.valid || !receipt.materialComplete || receipt.state !== "complete" || receipt.verdict === "unknown" || receipt.verdict === "findings" && !receipt.findings.length) return unknown("Review incompleta/error/desconocida; no hay fallback local", receipt);
   receipt.findings = findings.findings;
   return { status: receipt.findings.length ? "findings" : "pass", receipt, reason: "" };

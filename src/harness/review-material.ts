@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { Value } from "typebox/value";
 import { ReviewMetadataSchema } from "./gha-review-contract.ts";
-export const MAX_REVIEW_MATERIAL_BYTES = 120000;
+export const MAX_REVIEW_MATERIAL_BYTES = 300000;
 export interface ReviewMaterial { prompt: string; materialHash: string; diffBaseSha: string; fileCount: number; complete: boolean }
 export async function readReviewGit(root: string, args: string[], signal?: AbortSignal): Promise<string> {
  signal?.throwIfAborted();
