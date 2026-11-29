@@ -112,6 +112,35 @@ test("Pi real: retry se queda en el modelo asignado y una etapa sin asignación 
 	assert.deepEqual(r.requests.slice(0, 5), ["scout", "scout", "scout", "scout", "base"], r.notices.join(" | "));
 });
 
+test("Pi real: navegar el árbol conserva el modelo base autorizado en cada rama", async t => {
+	const r = await runtime(t, { ...normal, models: { plan: model("planner") } });
+	const session = await r.open(r.manager);
+	await r.begin(session);
+	const first = r.manager.getLeafId();
+	assert.ok(first);
+	assert.equal(r.requests.at(-1), "base");
+	const other = session.modelRuntime.getModel("scout", "m");
+	assert.ok(other);
+	await session.setModel(other);
+	await session.prompt("Continuar en la otra rama con otro modelo base");
+	await session.waitForIdle();
+	const second = r.manager.getLeafId();
+	assert.ok(second && second !== first);
+	assert.equal(r.requests.at(-1), "scout");
+	const before = r.requests.length;
+	assert.equal((await session.navigateTree(first)).cancelled, false);
+	await session.prompt("Retomar la rama del modelo base original");
+	await session.waitForIdle();
+	const restored = r.requests.slice(before);
+	assert.ok(restored.length && restored.every(provider => provider === "base"), `${restored}: ${r.notices.join(" | ")}`);
+	const beforeSecond = r.requests.length;
+	assert.equal((await session.navigateTree(second)).cancelled, false);
+	await session.prompt("Retomar la otra rama");
+	await session.waitForIdle();
+	const secondRestored = r.requests.slice(beforeSecond);
+	assert.ok(secondRestored.length && secondRestored.every(provider => provider === "scout"), `${secondRestored}: ${r.notices.join(" | ")}`);
+});
+
 test("Pi real: sin perfil no se cambia la selección de sesión", async t => {
 	const r = await runtime(t);
 	const session = await r.open(r.manager);

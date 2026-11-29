@@ -46,7 +46,6 @@ export function isolatedProfileModel(ctx: ExtensionContext, profile: ProfileSele
 
 export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentSession, store: DevelopmentProfiles) {
 	let profile: ProfileSelection | undefined;
-	let base: BaseSelection | undefined;
 	let identity: string | undefined;
 	let delegatedFile: string | undefined;
 	let registered = false;
@@ -54,15 +53,17 @@ export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentS
 	let blocked: string | undefined;
 	let required = false;
 	const remember = (ctx: ExtensionContext, model = ctx.model) => {
-		base = { model: model ? { provider: model.provider, id: model.id } : null, thinking: ctx.thinkingLevel ?? "off" };
+		const base: BaseSelection = { model: model ? { provider: model.provider, id: model.id } : null, thinking: ctx.thinkingLevel ?? "off" };
 		pi.appendEntry(BASE_ENTRY, base);
 	};
-	const baseModel = (ctx: ExtensionContext) => base?.model ? ctx.modelRegistry.find(base.model.provider, base.model.id) : undefined;
+	const baseModel = (ctx: ExtensionContext, base = savedBase(ctx)) => base?.model ? ctx.modelRegistry.find(base.model.provider, base.model.id) : undefined;
 	const physical = (ctx: ExtensionContext) => {
 		if (blocked) throw new Error(blocked);
 		const state = session.current(ctx);
 		if (state.id !== identity) throw new Error(routeFailure);
-		const model = resolveProfileModel(ctx.modelRegistry, undefined, profile, profileStage(state.phase)) ?? baseModel(ctx);
+		// Pi instala la rama nueva antes de session_tree. Resolver su base desde el registro activo, nunca de memoria.
+		const base = savedBase(ctx);
+		const model = resolveProfileModel(ctx.modelRegistry, undefined, profile, profileStage(state.phase)) ?? baseModel(ctx, base);
 		if (!model || model.api === "pi-virtual" || !ctx.modelRegistry.hasConfiguredAuth(model)) {
 			const description = base?.model ? ` (${profileModelKey(base.model)})` : "";
 			throw new Error(`Etapa sin asignación: el modelo base${description} no es un modelo físico disponible y autenticado. Elegí uno con /omi-model.`);
@@ -84,6 +85,7 @@ export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentS
 		if (isRouter(ctx.model)) return;
 		const model = ctx.modelRegistry.find(ROUTER.provider, ROUTER.id);
 		if (!model || model.api !== "pi-virtual") throw new Error(routeFailure);
+		const base = savedBase(ctx);
 		await set(model);
 		if (base) pi.setThinkingLevel(base.thinking);
 	};
@@ -93,7 +95,7 @@ export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentS
 		delegatedFile = file;
 		if (file) delegatedModels.set(file, resolveDelegation);
 	};
-	const sync = async (ctx: ExtensionContext): Promise<boolean> => {
+	const sync = async (ctx: ExtensionContext, fromTree = false): Promise<boolean> => {
 		const state = session.state;
 		const refresh = !!state && (state.id !== identity || !!blocked);
 		try {
@@ -109,20 +111,16 @@ export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentS
 			blocked = undefined;
 			bindDelegation(required ? ctx.sessionManager.getSessionFile() : undefined);
 			if (required) {
-				if (!base) {
-					base = savedBase(ctx);
-					if (!base && !isRouter(ctx.model)) remember(ctx);
-				}
+				if (!fromTree && !registered && !savedBase(ctx) && !isRouter(ctx.model)) remember(ctx);
 				await useRouter(ctx);
 			} else if (registered || isRouter(ctx.model)) {
-				base = savedBase(ctx) ?? base;
 				if (isRouter(ctx.model)) {
-					const model = baseModel(ctx);
+					const base = savedBase(ctx), model = baseModel(ctx, base);
 					if (model && ctx.modelRegistry.hasConfiguredAuth(model)) { await set(model); if (base) pi.setThinkingLevel(base.thinking); }
 					else { ctx.ui.notify("Elegí un modelo para volver al chat con /omi-model.", "warning"); return true; }
 				}
 				if (registered) pi.unregisterVirtualModel(ROUTER.provider, ROUTER.id);
-				registered = false; base = undefined;
+				registered = false;
 			}
 			return true;
 		} catch (error) {
@@ -131,7 +129,7 @@ export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentS
 			if (state || session.lockedReason) {
 				bindDelegation(ctx.sessionManager.getSessionFile());
 				try {
-					if (!base && !isRouter(ctx.model)) remember(ctx);
+					if (!fromTree && !registered && !savedBase(ctx) && !isRouter(ctx.model)) remember(ctx);
 					await useRouter(ctx);
 				} catch { /* El input y el arranque igualmente quedan bloqueados. */ }
 			}
