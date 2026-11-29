@@ -19,6 +19,7 @@ import { fakeRunner } from "./helpers/runner.ts";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import { runReadonlyGhaReview } from "../scripts/review-runner.ts";
 import { inspectReviewSubject, prepareReviewMaterial } from "../scripts/review-workflow.ts";
+import { MAX_REVIEW_MATERIAL_BYTES } from "../src/harness/review-material.ts";
 import { parseReviewDispatchInputs, buildReviewArtifact, validateGhaReview, selectCorrelatedReviewRun, reviewRunName, observeGhaReview, startGhaReview, type GhaReviewPorts } from "../src/harness/lifecycle-gha-review.ts";
 
 const repo = "acme/app", head = "b".repeat(40), base = "a".repeat(40), workflowSha = "e".repeat(40), correlationId = "12345678-1234-4234-8234-123456789abc";
@@ -184,7 +185,7 @@ test("material incompleto o demasiado grande nunca se ofrece al modelo ni acredi
  assert.equal(buildReviewArtifact(incomplete, JSON.stringify({ verdict: "pass", findings: [] }), "success").state, "incomplete");
  assert.equal(validateGhaReview(request(), run(), JSON.stringify({ ...artifact(), materialComplete: false }), current()).status, "unknown");
  let calls = 0; const query = () => { calls++; return (async function* () {})(); };
- assert.equal((await runReadonlyGhaReview({ material: "x".repeat(120001), cwd: "/trusted", model: "claude-opus-5-5", effort: "xhigh", signal: AbortSignal.timeout(1000), env: {}, query })).conclusion, "failure"); assert.equal(calls, 0);
+ assert.equal((await runReadonlyGhaReview({ material: "x".repeat(MAX_REVIEW_MATERIAL_BYTES + 1), cwd: "/trusted", model: "claude-opus-5-5", effort: "xhigh", signal: AbortSignal.timeout(1000), env: {}, query })).conclusion, "failure"); assert.equal(calls, 0);
 });
 
 function receiptZip(data: Buffer, path = "review.json", method = 8): Buffer {
@@ -231,7 +232,8 @@ test("puertos GHA reales con transporte falso resuelven ref, paginan runs y desc
  const p = createGhaReviewPorts(req, { client, timeoutSeconds: 60, signal: AbortSignal.timeout(1000), downloadArtifact: async (ownerRepo, artifactId) => { assert.equal(ownerRepo, repo); assert.equal(artifactId, 999); downloads++; return bytes; } });
  assert.equal((await observeGhaReview(req, p)).status, "pass"); assert.equal(downloads, 1);
  duplicate = true; assert.equal((await observeGhaReview(req, p)).status, "unknown"); assert.equal(downloads, 1);
- duplicate = false; expired = true; assert.equal((await observeGhaReview(req, p)).status, "unknown"); assert.equal(downloads, 1);
+ // Un artefacto expirado nunca se va a poder leer: con el run terminado es un fallo conocido, no un incierto eterno.
+ duplicate = false; expired = true; const expiredResult = await observeGhaReview(req, createGhaReviewPorts(req, { client, timeoutSeconds: 60, signal: AbortSignal.timeout(1000), wait: async () => {} })); assert.equal(expiredResult.status, "failed"); assert.match(expiredResult.reason, /artefacto/); assert.equal(downloads, 1);
  tagExists = true; await assert.rejects(resolveGhaReviewRequest(reserved(), "review-op", client, AbortSignal.timeout(1000)), /ambiguo/);
  assert.ok(runner.commands.every(c => c.args[c.args.indexOf("--method") + 1] === "GET"));
 });
@@ -286,4 +288,63 @@ test("workflow: una expresión sin comillas no lleva ' #': YAML lo toma como com
   return [...value.matchAll(/\$\{\{(.*?)(?:\}\}|$)/g)].some((match) => match[1]!.includes(" #"));
  }).map((line) => line.trim().slice(0, 40));
  assert.deepEqual(offending, []);
+});
+
+// Un resultado conocido y determinista no es incierto: la operación se cierra como fallida y /omi-work review puede reintentar.
+test("artefacto incomplete por material demasiado grande o run con state error, de la misma correlación/HEAD, es failed con motivo", () => {
+ const tooBig = { ...artifact(), materialComplete: false, state: "incomplete", verdict: "unknown", fileCount: 24 };
+ const result = validateGhaReview(request(), run(), JSON.stringify(tooBig), current());
+ assert.equal(result.status, "failed"); assert.match(result.reason, /tope de material de review/); assert.ok(result.receipt);
+ const errored = { ...artifact(), state: "error", verdict: "unknown" };
+ assert.equal(validateGhaReview(request(), { ...run(), conclusion: "failure" }, JSON.stringify(errored), current()).status, "failed");
+ assert.equal(validateGhaReview(request(), run(), JSON.stringify(errored), current()).status, "failed");
+});
+test("failed exige identidad: otra correlación/HEAD o un run fallido sin artefacto de error siguen inciertos", () => {
+ const tooBig = { ...artifact(), materialComplete: false, state: "incomplete", verdict: "unknown" };
+ assert.equal(validateGhaReview(request(), run(), JSON.stringify({ ...tooBig, correlationId: "12345678-1234-4234-8234-aaaaaaaaaaaa" }), current()).status, "unknown");
+ assert.equal(validateGhaReview(request(), run(), JSON.stringify(tooBig), { ...current(), headSha: "c".repeat(40) }).status, "unknown");
+ assert.equal(validateGhaReview(request(), { ...run(), conclusion: "failure" }, JSON.stringify(artifact()), current()).status, "unknown");
+ assert.equal(validateGhaReview(request(), { ...run(), status: "in_progress", conclusion: null }, JSON.stringify(tooBig), current()).status, "unknown");
+});
+test("observeGhaReview devuelve failed para el material demasiado grande sin redispatch", async () => {
+ const p = ports(); const tooBig = { ...artifact(), materialComplete: false, state: "incomplete", verdict: "unknown" };
+ const result = await observeGhaReview(request(), { ...p, loadArtifact: async () => JSON.stringify(tooBig) });
+ assert.equal(result.status, "failed"); assert.equal(p.runner.commands.length, 0);
+});
+test("el tope del material de review es 300000 bytes y el runner lo comparte", async () => {
+ assert.equal(MAX_REVIEW_MATERIAL_BYTES, 300000);
+ let calls = 0; const query = () => { calls++; return (async function* () {})(); };
+ await runReadonlyGhaReview({ material: "x".repeat(MAX_REVIEW_MATERIAL_BYTES + 1), cwd: "/trusted", model: "claude-opus-5-5", effort: "xhigh", signal: AbortSignal.timeout(1000), env: {}, query }); assert.equal(calls, 0);
+ await runReadonlyGhaReview({ material: "x".repeat(150000), cwd: "/trusted", model: "claude-opus-5-5", effort: "xhigh", signal: AbortSignal.timeout(1000), env: {}, query }); assert.equal(calls, 1, "130 KB ya no se rechaza");
+});
+
+// R6: un run terminado nunca deja la operación incierta para siempre.
+const failureOf = async (p: ReturnType<typeof ports>, options?: Parameters<typeof observeGhaReview>[2]) => observeGhaReview(request(), p, options);
+test("R6b: salida inválida del modelo (incomplete con material completo) es un fallo conocido", async () => {
+ const invalid = { ...artifact(), state: "incomplete", verdict: "unknown", materialComplete: true };
+ const result = validateGhaReview(request(), run(), JSON.stringify(invalid), current()); assert.equal(result.status, "failed"); assert.match(result.reason, /salida válida/);
+ assert.equal(buildReviewArtifact(metadata(), "no es json", "success").state, "incomplete", "así lo arma el productor cuando el modelo contesta mal");
+ assert.equal(validateGhaReview(request(), run(), JSON.stringify({ ...invalid, findings: [finding()] }), current()).status, "unknown", "con hallazgos no es el artefacto del productor");
+});
+for (const conclusion of ["failure", "cancelled", "timed_out", "success"]) test(`R6a: run completed (${conclusion}) sin artefacto: falla con motivo, tras releer por si la lista se demora`, async () => {
+ const p = ports(); let loads = 0; p.listRuns = async () => [{ ...run(), conclusion }]; p.loadArtifact = async () => { loads++; return null; };
+ const result = await failureOf(p); assert.equal(result.status, "failed"); assert.match(result.reason, new RegExp(`${conclusion}.*artefacto|artefacto.*${conclusion}`)); assert.equal(loads, 4, "1 lectura + 3 relecturas"); assert.deepEqual(result.run, { id: 1001, attempt: 1 });
+ assert.equal(p.runner.commands.length, 0, "no despacha");
+});
+test("R6a: el artefacto que aparece en una relectura se valida normalmente", async () => {
+ const p = ports(); let loads = 0; p.loadArtifact = async () => ++loads < 3 ? null : JSON.stringify(artifact()); assert.equal((await failureOf(p)).status, "pass");
+});
+test("R6a: un error al LEER el artefacto (red, duplicado) sigue siendo incierto, nunca failed", async () => {
+ const p = ports(); p.loadArtifact = async () => { throw new Error("GitHub no responde"); }; assert.equal((await failureOf(p)).status, "unknown");
+});
+test("R6: un run que sigue corriendo espera y, si no termina, lo dice sin cerrar nada", async () => {
+ const p = ports(); p.listRuns = async () => [{ ...run(), status: "in_progress", conclusion: null }]; const result = await failureOf(p);
+ assert.equal(result.status, "unknown"); assert.match(result.reason, /1001/); assert.match(result.reason, /sigue/); assert.match(result.reason, /\/omi-work review/);
+});
+test("R6c: sin ningún run pasada la ventana de creación, al reconciliar es failed «no se despachó»; dentro de la ventana espera poco", async () => {
+ const created = Date.parse(request().createdAfter); const old = ports(); old.listRuns = async () => []; let waited = 0; old.wait = async ms => { waited += ms; };
+ const result = await failureOf(old, { reconcile: { clock: () => created + 11 * 60_000 } }); assert.equal(result.status, "failed"); assert.match(result.reason, /no se despachó/); assert.equal(old.runner.commands.length, 0); assert.equal(waited, 0);
+ const recent = ports(); let clock = Date.parse(at); recent.now = () => clock; recent.wait = async ms => { clock += ms; }; recent.timeoutSeconds = 1200; recent.listRuns = async () => [];
+ const soon = await failureOf(recent, { reconcile: { clock: () => created + 2 * 60_000 } }); assert.equal(soon.status, "unknown"); assert.match(soon.reason, /todavía no aparece/); assert.ok(clock - Date.parse(at) <= 61_000, "no cuelga los 20 minutos del pin");
+ const dispatch = ports(); dispatch.listRuns = async () => []; assert.equal((await failureOf(dispatch)).status, "unknown", "recién despachada: sigue la espera de siempre");
 });

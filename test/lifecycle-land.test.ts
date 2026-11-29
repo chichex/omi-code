@@ -286,3 +286,67 @@ test("con algo bajado a aviso, una decisión por política no mergea", async () 
  r.lifecycle = life.reserveLifecycleOperation(r.lifecycle, { id: "land1", key: "land1", kind: "land", subjectId: "subject", targetId: null, correlationId: "land1", retryOf: null }, { id: "land-decision", kind: "land", subjectId: "subject", targetId: null, configHash: r.lifecycle.pinHash, source: "policy", effectHash: r.lifecycle.ready.hash, at }, "process", at);
  const p = ports(r); await assert.rejects(landPullRequest(r, "land1", p), /auto-Land no habilitado/); assert.equal(p.runner.commands.length, 0); assert.equal(p.claims(), 0);
 });
+
+// Hueco b: un Land o un Ready incierto se cierra leyendo el PR. Jamás merguea ni repite nada; el retry pide el sí otra vez.
+import { reconcileLandOperation, reconcileReadyOperation } from "../src/harness/land-reconcile.ts";
+const mergedPr = () => ({ ...pull(), state: "closed", merged: true, merge_commit_sha: merge });
+async function landLost() {
+ const r = reserved(), p = ports(r, true); const lost = { ...p, readPull: async () => { throw new Error("sin lectura"); }, recordRequest: async (request: unknown) => { const op = r.lifecycle.status === "enabled" ? r.lifecycle.operations.find(o => o.id === "land1") : undefined; assert.ok(op && request && typeof request === "object"); Object.assign(op, { landRequest: request }); if (r.lifecycle.status === "enabled") r.lifecycle.stage = "land"; } };
+ assert.equal((await landPullRequest(r, "land1", lost)).status, "unknown"); return r;
+}
+test("hueco b · land incierto: el PR mergeado con el SHA pedido lo confirma y registra el merge como obra de la operación", async () => {
+ const r = await landLost(), out = reconcileLandOperation(r, "land1", mergedPr(), at); assert.equal(out.status, "merged"); if (out.status !== "merged" || out.state.lifecycle.status !== "enabled") return;
+ const op = out.state.lifecycle.operations.find(o => o.id === "land1"); assert.equal(op?.status === "confirmed" && op.receipt.outcome, "succeeded"); assert.equal(out.state.phase, "ship"); assert.equal(out.state.lifecycle.stage, "ship");
+ assert.ok(out.state.lifecycle.merges?.some(m => m.source === "operation" && m.operationId === "land1" && m.mergeSha === merge));
+});
+test("hueco b · land incierto: PR abierto o cerrado sin merge = el merge no ocurrió: fallido, sin decisión reusable y el retry exige otra", async () => {
+ const r = await landLost();
+ for (const observed of [pull(), { ...pull(), state: "closed" }]) {
+  const out = reconcileLandOperation(r, "land1", observed, at); assert.equal(out.status, "failed"); if (out.status !== "failed" || out.state.lifecycle.status !== "enabled") return;
+  const op = out.state.lifecycle.operations.find(o => o.id === "land1"); assert.equal(op?.status === "confirmed" && op.receipt.outcome, "failed"); assert.equal(out.state.lifecycle.merges?.length ?? 0, 0);
+  const retry = { id: "land2", key: "land2", kind: "land" as const, subjectId: "subject", targetId: null, correlationId: "land2", retryOf: "land1" };
+  const lc = out.state.lifecycle; assert.throws(() => life.reserveLifecycleOperation(lc, retry, { ...lc.decisions.find(d => d.id === "land-decision")!, at }, "process", at), /decisión/, "la decisión vieja no se reusa");
+ }
+});
+test("hueco b · land incierto: otra PR o una lectura inválida siguen inciertos y no cambian nada", async () => {
+ const r = await landLost(), before = JSON.stringify(r);
+ for (const observed of [{ ...pull(), number: 7 }, { nope: true }]) { const out = reconcileLandOperation(r, "land1", observed, at); assert.equal(out.status, "uncertain"); }
+ assert.equal(JSON.stringify(r), before);
+});
+test("R2-1 · land: merge de otro SHA o PR cerrado sin mergear se cierran como fallidos con lo que se vio, nunca como éxito", async () => {
+ const r = await landLost(), other = "d".repeat(40);
+ for (const [observed, text] of [[{ ...mergedPr(), head: { ...pull().head, sha: other } }, `se mergeó en ${other.slice(0, 12)}`], [{ ...pull(), state: "closed", merged: false }, "se cerró sin mergear"]] as const) {
+  const out = reconcileLandOperation(r, "land1", observed, at); assert.equal(out.status, "failed");
+  if (out.status !== "failed" || out.state.lifecycle.status !== "enabled") return;
+  const op = out.state.lifecycle.operations.find(o => o.id === "land1"); assert.equal(op?.status === "confirmed" && op.receipt.outcome, "failed"); assert.equal(out.state.lifecycle.merges?.length ?? 0, 0); assert.ok(out.state.activity.includes(text), out.state.activity);
+ }
+});
+test("hueco b · land reservado que nunca reclamó el merge: nunca salió, se cierra como fallido sin leer nada", () => {
+ const r = reserved(); const out = reconcileLandOperation(r, "land1", undefined, at); assert.equal(out.status, "failed");
+});
+async function readyLost() {
+ const r = workflow(); assert.ok(r.lifecycle.status === "enabled");
+ r.lifecycle = life.reserveLifecycleOperation(r.lifecycle, { id: "ready1", key: "ready1", kind: "ready", subjectId: "subject", targetId: null, correlationId: "ready1", retryOf: null }, { id: "ready-decision", kind: "ready", subjectId: "subject", targetId: null, configHash: r.lifecycle.pinHash, source: "person", at }, "process", at);
+ const record = async (request: unknown) => { const op = r.lifecycle.status === "enabled" ? r.lifecycle.operations.find(o => o.id === "ready1") : undefined; assert.ok(op); Object.assign(op, { readyRequest: request }); };
+ const result = await markDraftReady(r, "ready1", { runner: fakeRunner(() => { throw new Error("lost"); }), signal: AbortSignal.timeout(5000), beforeReady: async () => {}, recordRequest: record, readPull: (() => { let n = 0; return async () => { if (++n <= 2) return { ...pull(), draft: true }; throw new Error("sin lectura"); }; })() });
+ assert.equal(result.status, "unknown"); return r;
+}
+test("hueco b · ready incierto: draft=false lo confirma; draft=true es fallido; otra PR o lectura inválida queda incierto", async () => {
+ const r = await readyLost();
+ const done = reconcileReadyOperation(r, "ready1", { ...pull(), draft: false }, at); assert.equal(done.status, "ready"); if (done.status === "ready" && done.state.lifecycle.status === "enabled") { const op = done.state.lifecycle.operations.find(o => o.id === "ready1"); assert.equal(op?.status === "confirmed" && op.receipt.outcome, "succeeded"); }
+ const still = reconcileReadyOperation(r, "ready1", { ...pull(), draft: true }, at); assert.equal(still.status, "failed");
+ for (const observed of [{ ...pull(), number: 7 }, { nope: 1 }]) assert.equal(reconcileReadyOperation(r, "ready1", observed, at).status, "uncertain");
+});
+test("R2-1 · ready: HEAD cambiado, PR cerrado o mergeado se cierran como fallidos con lo que se vio", async () => {
+ const r = await readyLost(), other = "d".repeat(40);
+ for (const [observed, text] of [[{ ...pull(), head: { ...pull().head, sha: other } }, `cambió a ${other.slice(0, 12)}`], [{ ...pull(), state: "closed", merged: false }, "se cerró sin mergear"], [mergedPr(), "se mergeó"]] as const) {
+  const out = reconcileReadyOperation(r, "ready1", observed, at); assert.equal(out.status, "failed");
+  if (out.status !== "failed" || out.state.lifecycle.status !== "enabled") return;
+  const op = out.state.lifecycle.operations.find(o => o.id === "ready1"); assert.equal(op?.status === "confirmed" && op.receipt.outcome, "failed"); assert.ok(out.state.activity.includes(text), out.state.activity);
+ }
+});
+test("hueco b · ready reservado sin reclamar: nunca salió, se cierra como fallido", () => {
+ const r = workflow(); assert.ok(r.lifecycle.status === "enabled");
+ r.lifecycle = life.reserveLifecycleOperation(r.lifecycle, { id: "ready1", key: "ready1", kind: "ready", subjectId: "subject", targetId: null, correlationId: "ready1", retryOf: null }, { id: "ready-decision", kind: "ready", subjectId: "subject", targetId: null, configHash: r.lifecycle.pinHash, source: "person", at }, "process", at);
+ assert.equal(reconcileReadyOperation(r, "ready1", undefined, at).status, "failed");
+});

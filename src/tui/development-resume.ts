@@ -3,6 +3,7 @@
 // persona tenía que saber que existía /omi-work resume.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Workflow } from "../harness/model.ts";
+import { unsettledHint } from "../harness/lifecycle-unsettled.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 
 export const RESUME_CHOICE = "Reanudar";
@@ -18,6 +19,9 @@ export async function resumeWork(session: DevelopmentSession, ctx: ExtensionCont
 	await session.restore(ctx, true); session.current(ctx);
 	if (!session.offline && !(await session.fresh(ctx))) return false;
 	if (session.state?.status === "paused") await session.apply({ type: "resume" }, ctx);
+	// Reanudar no toca el lifecycle: lo que quedó sin cerrar lo reconcilia el comando de su etapa, y se dice cuál.
+	const hint = session.state?.version === 2 ? unsettledHint(session.state.lifecycle) : null;
+	if (hint) ctx.ui.notify(hint, "info");
 	return true;
 }
 
@@ -41,7 +45,8 @@ export function offerResumeOnInput(pi: ExtensionAPI, session: DevelopmentSession
 		const signal = session.lifecycle.signal;
 		session.emit(`Esperando respuesta · reanudar #${issue}`, true);
 		let choice: string | undefined;
-		try { choice = await ctx.ui.select(`El trabajo #${issue} está pausado: ${pauseReason(state)}. ¿Reanudar?`, [RESUME_CHOICE, KEEP_PAUSED_CHOICE], { signal }); }
+		const hint = state.version === 2 ? unsettledHint(state.lifecycle) : null;
+		try { choice = await ctx.ui.select(`El trabajo #${issue} está pausado: ${pauseReason(state)}. ${hint ? `${hint} ` : ""}¿Reanudar?`, [RESUME_CHOICE, KEEP_PAUSED_CHOICE], { signal }); }
 		finally { session.emit(); }
 		if (choice !== RESUME_CHOICE || signal.aborted) return;
 		try { await resumeWork(session, ctx); }

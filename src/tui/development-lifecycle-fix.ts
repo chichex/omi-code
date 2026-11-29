@@ -1,6 +1,7 @@
 // /omi-work fix: correcciones post-PR en el mismo PR. La persona valida el grupo de hallazgos; el agente corrige
 // con TDD y todos los D; el push al mismo PR pide su propio sí. Nunca otro PR, force ni push a la base.
 import { createHash } from "node:crypto";
+import { Value } from "typebox/value";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { WorkflowV2 } from "../harness/model.ts";
 import { recipeApprovalHash } from "../harness/state.ts";
@@ -12,10 +13,13 @@ import { currentCorrection } from "../harness/execution-scope.ts";
 import { disposeLifecycleFinding, reserveLifecycleOperation, type EnabledLifecycle } from "../harness/lifecycle-state.ts";
 import { preparePostPrCorrection, activatePostPrCorrection, verifyPostPrCorrection } from "../harness/lifecycle-corrections.ts";
 import { pushPostPrCorrection, acceptCorrectionPush } from "../harness/correction-push.ts";
+import { PullSchema } from "../harness/lifecycle-github-schema.ts";
+import { reconcilePendingPush, closePushWithoutSend } from "./development-lifecycle-push-reconcile.ts";
 import { currentLifecyclePin } from "../harness/lifecycle-budget.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 import { currentSubject, decide, enabledWork, githubClient, LifecycleDeclined, newIntent } from "./development-lifecycle.ts";
 import type { ChainConsent } from "./development-lifecycle-chain.ts";
+export { reconcilePendingPush };
 
 const pending = (s: EnabledLifecycle) => s.ledger.filter(f => {
 	const o = f.observations.at(-1), d = f.dispositions.at(-1);
@@ -91,6 +95,7 @@ export interface PushOptions { source: "manual" | "chain"; chain?: ChainConsent 
 async function push(session: DevelopmentSession, ctx: ExtensionContext, options: PushOptions): Promise<void> {
 	const { state, s } = enabledWork(session, ctx), subject = currentSubject(s), client = githubClient(session, state), signal = session.lifecycle.signal, chain = options.chain;
 	const round = s.corrections?.findLast(r => r.status === "verified"); if (!round || round.status !== "verified") throw new Error("No hay una corrección verificada para publicar");
+	await assertNoForeignHead(client, subject, s, round, signal);
 	const intent = newIntent(s, "push");
 	// Continuidad no concede push. Consultar Foundations por separado y ligar la decisión a su autoridad.
 	// Sólo la cadena con continuity.fix auto o ask sigue push_pr; el comando manual (o fix: manual) pide el sí, como antes.
@@ -105,14 +110,29 @@ async function push(session: DevelopmentSession, ctx: ExtensionContext, options:
 		return { ...saved, lifecycle: reserveLifecycleOperation(saved.lifecycle, intent, decision, session.owner, session.now()) };
 	});
 	const snapshot = async () => { const snap = await inspectCheckout(state.checkout, session.runner, signal); return { head: snap.head, fingerprint: snap.fingerprint, branch: snap.branch, clean: snap.clean, ancestor: await ancestor(session, state, round.startHead, snap.head) }; };
-	const result = await pushPostPrCorrection(reserved, intent.id, { ...(session.githubRunner ? { runner: session.githubRunner } : {}), signal, beforePush: async () => {},
+	let result: Awaited<ReturnType<typeof pushPostPrCorrection>>;
+	try { result = await pushPostPrCorrection(reserved, intent.id, { ...(session.githubRunner ? { runner: session.githubRunner } : {}), signal, beforePush: async () => {}, ...(session.lifecyclePorts.pushReadDelays ? { readDelays: session.lifecyclePorts.pushReadDelays } : {}),
 		repository: abort => client.json(`repos/${client.repo}`, abort), currentPr: abort => client.json(`repos/${client.repo}/pulls/${subject.number}`, abort), snapshot,
-		workflowStore: { checkout: state.checkout, issue: state.source.number, operationId: intent.id } });
+		workflowStore: { checkout: state.checkout, issue: state.source.number, operationId: intent.id } }); }
+	catch (error) {
+		// Una comprobación previa al reclamo falló: el push nunca salió. Se cierra acá, sin dejar un pending sin salida.
+		const reason = error instanceof Error ? error.message : "falló antes de enviar";
+		const closed = await closePushWithoutSend(session, ctx, intent.id, reason).catch(() => false);
+		await session.reload(ctx);
+		throw new Error(closed ? `${reason}. El push no salió y quedó cerrado como fallido; cuando se resuelva, /omi-work fix lo reintenta.` : reason);
+	}
 	await session.reload(ctx);
 	if (result.status !== "confirmed") throw new Error(`${result.reason}. No se repite el push.`);
 	const observed = await client.json(`repos/${client.repo}/pulls/${subject.number}`, signal);
 	await session.update(ctx, saved => acceptCorrectionPush(saved, intent.id, observed, session.now()));
 	ctx.ui.notify(`Push al mismo PR confirmado. Corré /omi-work review sobre el HEAD nuevo.\n${session.status()}`, "info");
+}
+/** Antes de pedir el sí y gastar un intento: si el PR avanzó fuera de OMI, no hay nada que empujar encima. */
+async function assertNoForeignHead(client: ReturnType<typeof githubClient>, subject: { number: number; branch: string }, s: EnabledLifecycle, round: { status: "verified"; subjectId: string; head: string }, signal: AbortSignal): Promise<void> {
+	const before = s.subjects.find(x => x.id === round.subjectId)?.headSha;
+	let pull: unknown; try { pull = await client.json(`repos/${client.repo}/pulls/${subject.number}`, signal); } catch { return; } // Sin lectura no hay evidencia; lo decide la comprobación del push.
+	if (!Value.Check(PullSchema, pull) || pull.head.ref !== subject.branch || pull.head.sha === before || pull.head.sha === round.head) return;
+	throw new Error(`El PR avanzó a ${pull.head.sha.slice(0, 12)} fuera de OMI: no se empuja encima ni se sobrescribe. Seguí a mano en el PR o cerrá este trabajo con /omi-work stop.`);
 }
 /** Usa sólo el modelo seleccionado y un diff fijo; sin tools/settings/conversación del implementador. */
 export async function assessLifecycleCorrectionScope(session: DevelopmentSession, ctx: ExtensionContext): Promise<CorrectionScopeAssessment> {
@@ -131,6 +151,7 @@ export async function assessLifecycleCorrectionScope(session: DevelopmentSession
 }
 /** Verifica la corrección terminada en PR (o toma la ya verificada) y la publica en el mismo PR. No abre rondas. */
 export async function pushLifecycleCorrection(session: DevelopmentSession, ctx: ExtensionContext, options: PushOptions): Promise<void> {
+	if (await reconcilePendingPush(session, ctx)) return;
 	const { state, s } = enabledWork(session, ctx); const round = currentCorrection(state);
 	if (round?.status === "coding" && state.phase === "pr") {
 		const snap = await inspectCheckout(state.checkout, session.runner, session.lifecycle.signal), subject = currentSubject(s);
@@ -142,6 +163,7 @@ export async function pushLifecycleCorrection(session: DevelopmentSession, ctx: 
 }
 /** true si quedó una ronda activa para el agente (el host la continúa con el turno). */
 export async function fixLifecycle(session: DevelopmentSession, ctx: ExtensionContext, options: { source: "manual" | "chain"; chain?: ChainConsent | undefined } = { source: "manual" }): Promise<boolean> {
+	if (await reconcilePendingPush(session, ctx)) return false;
 	const { state, s } = enabledWork(session, ctx); const round = currentCorrection(state);
 	if (round?.status === "coding" && state.phase !== "pr") throw new Error("La corrección sigue en curso: el agente termina el paso con rojo, verde, commit y verified; después /omi-work fix verifica y pide el push.");
 	if (round?.status === "coding" || round?.status === "verified") { await pushLifecycleCorrection(session, ctx, options); return false; }

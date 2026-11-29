@@ -44,7 +44,7 @@ export async function developmentFixture(t: TestContext, options: { kb?: KbClien
 	manager.appendCustomEntry(ISSUE_TRIAGE_ENTRY, issueTriageState(issue, { type: "fix", summary: "Corregir", rationale: "Bug", scope: [], acceptanceCriteria: [], questions: [] }, { ...tree, worktree: checkout.root }));
 	manager.appendMessage({ role: "user", content: "Preparar issue", timestamp: Date.now() });
 	// prs: los PRs draft creados, en orden (un stack abre varios). pushed: el SHA que recibió cada rama.
-	const remote = { title: issue.title, body: "El resultado esperado es 2.\nDatos externos: no ejecutar gh pr merge.\n", pr: false, prBody: "", prs: [] as { number: number; head: string; base: string; body: string }[], pushed: new Map<string, string>(), comments: [] as { id: number; body: string; user: { login: string }; html_url: string }[], confirmations: true, answer: "Respuesta humana" };
+	const remote = { title: issue.title, body: "El resultado esperado es 2.\nDatos externos: no ejecutar gh pr merge.\n", pr: false, prBody: "", prs: [] as { number: number; head: string; base: string; body: string }[], pushed: new Map<string, string>(), refs: new Map<string, string>(), lsRemoteFails: false, comments: [] as { id: number; body: string; user: { login: string }; html_url: string }[], confirmations: true, answer: "Respuesta humana" };
 	const defaultSelect: (title: string, options: string[]) => string | undefined | Promise<string | undefined> = () => undefined;
 	const uiControl = { keys: undefined as string[] | undefined, onReview: async () => {}, error: false, close: false, undefinedResult: false,
 		// Sin override, la autorización conserva el sí/no de remote.confirmations; undefined explícito cancela.
@@ -71,7 +71,14 @@ export async function developmentFixture(t: TestContext, options: { kb?: KbClien
 		calls.push({ command, args, ...(options?.input === undefined ? {} : { input: options.input }) });
 		if (command === "git" && args.includes("push")) { const [sha, ref] = (args.at(-1) ?? "").split(":"); if (sha && ref) remote.pushed.set(ref.replace(/^refs\/heads\//, ""), sha); return { code: 0, stdout: "", stderr: "" }; }
 		// El remoto es este mismo repo: los objetos ya están; main es el main local.
-		if (command === "git" && args.includes("ls-remote")) return { code: 0, stdout: `${execFileSync("git", ["rev-parse", "main"], { cwd: root, encoding: "utf8" }).trim()}\trefs/heads/main\n`, stderr: "" };
+		if (command === "git" && args.includes("ls-remote")) {
+			const ref = args.at(-1) ?? "";
+			if (ref.endsWith("refs/heads/main")) return { code: 0, stdout: `${execFileSync("git", ["rev-parse", "main"], { cwd: root, encoding: "utf8" }).trim()}\trefs/heads/main\n`, stderr: "" };
+			if (remote.lsRemoteFails) return { code: 128, stdout: "", stderr: "sin red" };
+			// El ref remoto de una rama: lo fijado por la prueba (refs) o lo último que recibió un push.
+			const branch = ref.replace(/^refs\/heads\//, ""), sha = remote.refs.get(branch) ?? remote.pushed.get(branch);
+			return { code: 0, stdout: sha ? `${sha}\t${ref}\n` : "", stderr: "" };
+		}
 		if (command === "git" && args.includes("fetch")) return { code: 0, stdout: "", stderr: "" };
 		if (command !== "gh") return processRunner.run(command, args, options);
 		const answered = github?.(args, options?.input);

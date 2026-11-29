@@ -3,6 +3,7 @@ import type { Workflow } from "./model.ts";
 import type { LifecycleConfig, LifecycleContinuity, ContinuityMode } from "./lifecycle-schema.ts";
 import type { EnabledLifecycle, LifecycleState } from "./lifecycle-state-schema.ts";
 import type { SelectedPause } from "./continuity-pause.ts";
+import { stageOfOperation, unsettledOperation } from "./lifecycle-unsettled.ts";
 
 export type ContinuityStage = keyof LifecycleContinuity;
 /** push publica la corrección ya verificada en el mismo PR; fix abre o confirma una ronda. Ambas son de la etapa fix. */
@@ -112,8 +113,9 @@ export function selectLifecycleContinuation(input: ContinuityInput): ContinuityS
  // coding guarda una reserva pending durante todo el TDD. Continuar su modelo o verificarla
  // en PR no repite el efecto; cualquier OTRA reserva, o unknown incluso propio, sí bloquea.
  const coding = round?.status === "coding" || round?.status === "planned";
- if (s.operations.some(op => op.status !== "confirmed" && !(coding && op.id === round.operationId
-  && op.kind === "correction" && op.status === "pending"))) return pause("operation-unsettled");
+ const unsettled = unsettledOperation(s);
+ // La etapa del efecto sin cerrar: así la pausa nombra el comando que lo reconcilia.
+ if (unsettled) return { kind: "pause", reason: "operation-unsettled", stage: stageOfOperation(unsettled.kind) };
  // Un fallo confirmado no es incierto, pero no concede un retry automático sin diagnóstico.
  const latest = s.operations.at(-1);
  if (latest?.status === "confirmed" && latest.receipt.outcome === "failed") return pause("operation-failed");

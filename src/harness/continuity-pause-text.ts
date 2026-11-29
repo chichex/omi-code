@@ -23,6 +23,13 @@ function unobservedReviewGuide(stage?: Stage): PauseGuide {
  if (stage === "fix") return { message, next: "corré /omi-work fix; usa los hallazgos ya registrados" };
  return { message: "Falta la Review observada del HEAD actual", next: "corré /omi-work review" };
 }
+/** Fix, Review y Land reconcilian solos: releen GitHub y cierran la operación sin repetir el efecto. */
+function reconcileCommand(stage?: Stage): string | null {
+ if (stage === "fix") return "corré /omi-work fix: relee GitHub y no repite el push";
+ if (stage === "review") return "corré /omi-work review: cierra la operación sin repetirla; lee el run de GitHub por su correlación y no despacha otro";
+ if (stage === "land") return "corré /omi-work land: relee el PR y no repite el merge ni el paso a listo";
+ return null;
+}
 
 /** `stackPulls`: sólo lo usa stack-unsupported. */
 export function continuityPauseGuide(reason: ContinuityPause, stage?: Stage, stackPulls?: number): PauseGuide {
@@ -37,7 +44,7 @@ export function continuityPauseGuide(reason: ContinuityPause, stage?: Stage, sta
   case "config-required": return { message: "Falta configurar el lifecycle", next: "/omi-setup" };
   case "subject-required": return { message: "Falta el PR adoptado vigente", next: "revisá el estado con /omi-work status" };
   case "lifecycle-paused": return { message: "El lifecycle quedó en pausa", next: "la recuperación la decide una persona; el motivo está en /omi-progress" };
-  case "operation-unsettled": return { message: "Hay una operación con resultado incierto", next: "no se repite sola; revisá en GitHub" };
+  case "operation-unsettled": return { message: "Hay una operación con resultado incierto", next: reconcileCommand(stage) ?? `no se repite sola; mirá /omi-progress y GitHub antes de repetir${stage ? ` con ${command}` : ""}` };
   case "operation-failed": return { message: "La última operación falló", next: "no se reintenta sola; mirá el motivo en /omi-progress y repetí el comando de esa etapa" };
   case "budget-exhausted": return { message: "Se agotó el presupuesto del lifecycle (intentos o tiempo activo)", next: "la cadena no gasta más; seguí a mano con los comandos /omi-work" };
   case "review-facts-required": return unobservedReviewGuide(stage);
@@ -54,7 +61,7 @@ export function continuityPauseGuide(reason: ContinuityPause, stage?: Stage, sta
   case "not-adopted": return { message: "No se adoptó el PR", next: "adoptalo con /omi-work adopt" };
   case "no-progress": return { message: `La cadena no confirmó progreso en ${name} y no repite el efecto`, next: `mirá /omi-progress y seguí con ${command}` };
   case "continuity-disabled": return { message: "La configuración vigente ya no tiene continuidad", next: `seguí a mano con ${command}` };
-  case "error": return { message: "La cadena se cortó por un error y puede haber un efecto incierto", next: "no se reintenta sola; revisá /omi-progress y GitHub antes de repetir" };
+  case "error": return { message: "La cadena se cortó por un error y puede haber un efecto incierto", next: reconcileCommand(stage) ?? `no se reintenta sola; revisá /omi-progress y GitHub antes de repetir${stage ? ` con ${command}` : ""}` };
   default: { const unhandled: never = reason; throw new Error(`Motivo de pausa desconocido: ${String(unhandled)}`); }
  }
 }

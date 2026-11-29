@@ -11,7 +11,7 @@ import { defaultLifecycleConfig, lifecycleHash } from "../src/harness/lifecycle-
 import * as life from "../src/harness/lifecycle-state.ts";
 import { reviewLocalChange } from "../src/harness/lifecycle-local-review.ts";
 import { createLocalReviewCall } from "../src/tui/development-local-review.ts";
-import { fixedReviewMaterial } from "../src/harness/review-material.ts";
+import { fixedReviewMaterial, MAX_REVIEW_MATERIAL_BYTES } from "../src/harness/review-material.ts";
 import { readWorkflow, updateWorkflow } from "../src/harness/store.ts";
 import { GitHubReadClient } from "../src/harness/lifecycle-github-read.ts";
 
@@ -59,7 +59,7 @@ for (const provider of ["gha", "github"] as const) test(`fallo de integración $
 
 test("material incompleto, muy grande o sin ventana conocida no consume modelo ni acredita fragmentos", async () => {
  for (const problem of ["incomplete", "oversize", "context", "hash"]) {
-  const p = ports(); p.material = async () => ({ prompt: problem === "oversize" ? "x".repeat(120001) : "FULL_DIFF_FIXTURE", materialHash: problem === "hash" ? "bad" : materialHash, diffBaseSha: "a".repeat(40), fileCount: 1, complete: problem !== "incomplete" });
+  const p = ports(); p.material = async () => ({ prompt: problem === "oversize" ? "x".repeat(MAX_REVIEW_MATERIAL_BYTES + 1) : "FULL_DIFF_FIXTURE", materialHash: problem === "hash" ? "bad" : materialHash, diffBaseSha: "a".repeat(40), fileCount: 1, complete: problem !== "incomplete" });
   if (problem === "context") p.model = { ...model, contextWindow: 0 };
   assert.equal((await reviewLocalChange(root(), "review-op", p)).status, "unknown"); assert.equal(p.calls(), 0); assert.equal(p.claims(), 0);
  }
