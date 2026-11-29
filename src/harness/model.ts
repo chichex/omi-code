@@ -35,7 +35,7 @@ export const InferenceInputSchema = Type.Object({
 export type InferenceInput = Static<typeof InferenceInputSchema>;
 /** Sólo al registrar: los estados legacy siguen siendo legibles sin reinterpretarlos. */
 export function inferenceOptionsProblem(inference: InferenceInput): string | undefined {
- if (!inference.options) return undefined;
+ if (!inference.options) return inference.multiSelect !== undefined || inference.freeText !== undefined ? "multiSelect y freeText requieren options en la inferencia" : undefined;
  const labels = inference.options.map(option => option.label.trim());
  if (new Set(labels).size !== labels.length) return "Las opciones de la inferencia deben tener etiquetas únicas";
  if (labels.includes("Escribir otra respuesta") || labels.includes("Ninguna de las opciones")) return "Las opciones usan una etiqueta reservada por OMI";

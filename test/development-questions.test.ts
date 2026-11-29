@@ -5,6 +5,7 @@ import { Value } from "typebox/value";
 import { InferenceInputSchema, parseWorkflow } from "../src/harness/model.ts";
 import { developmentFixture } from "./helpers/development.ts";
 import { DevelopmentSession } from "../src/tui/development-session.ts";
+import { developmentInstructions } from "../src/tui/development-view.ts";
 import { KEYS, typed } from "./helpers/questions.ts";
 
 const legacy = { id: "Q1", kind: "what", question: "¿Qué alcance cubrimos?", recommended: "Sólo el bug", confidence: 20, irreversible: false, references: [] };
@@ -132,4 +133,21 @@ test("inferencias: RPC conserva input y el límite durable de 4000 caracteres", 
  const long = await pending(t); Reflect.set(long.context, "mode", "rpc"); long.remote.answer = "x".repeat(4001);
  await assert.rejects(long.action({ action: "ask", id: "Q1" }), /4.000/);
  assert.equal((await long.state()).inferences[0]?.resolution, "pending");
+});
+
+test("inferencias: multiSelect o freeText sin options se rechazan al registrar", async t => {
+ for (const invalid of [{ ...legacy, multiSelect: true }, { ...legacy, freeText: false }]) {
+  await assert.rejects(pending(t, invalid), /options|opciones/i);
+ }
+});
+
+test("guía: decide enseña options, multiSelect y freeText y approve pregunta con omi_ask", async t => {
+ const f = await developmentFixture(t); await f.start();
+ const state = await f.state();
+ const decide = developmentInstructions({ ...state, phase: "decide" } as typeof state);
+ for (const field of ["options", "multiSelect", "freeText"]) assert.match(decide, new RegExp(field));
+ for (const field of Object.keys(InferenceInputSchema.properties).filter(key => ["options", "multiSelect", "freeText"].includes(key))) assert.match(decide, new RegExp(field));
+ const approve = developmentInstructions({ ...state, phase: "approve" } as typeof state);
+ assert.doesNotMatch(approve, /preguntá qué ajustar(?! con omi_ask)/);
+ assert.match(approve, /omi_ask/);
 });
