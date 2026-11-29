@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
-import { PROFILE_STAGE_LABELS, profileModelKey, profileStage, resolveProfileModel, type ProfileModelId, type ProfileSelection, type ProfileStage } from "../harness/model-profiles.ts";
+import { PROFILE_STAGE_LABELS, profileModelKey, workStage, resolveProfileModel, type ProfileModelId, type ProfileSelection, type ProfileStage } from "../harness/model-profiles.ts";
 import { localReviewModelBlock } from "../harness/lifecycle-local-review.ts";
 import { currentLifecyclePin } from "../harness/lifecycle-budget.ts";
 import type { DevelopmentSession } from "./development-session.ts";
@@ -72,7 +72,7 @@ export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentS
 		if (blocked) throw new Error(blocked);
 		const state = session.current(ctx);
 		if (state.id !== identity) throw new Error(routeFailure);
-		return loopModel(ctx, profileStage(state.phase));
+		return loopModel(ctx, workStage(state));
 	};
 	const set = async (model: NonNullable<ExtensionContext["model"]>): Promise<void> => {
 		changing = true;
@@ -169,7 +169,7 @@ export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentS
 			const review = state.phase === "review" && state.version === 2 && state.lifecycle.status === "enabled"
 				? currentLifecyclePin(state.lifecycle).accepted.block.review.provider.kind : undefined;
 			if (review && review !== "local") return profile ? `Perfil ${profile.name} · Review ${review === "gha" ? "GitHub Actions" : "GitHub"} no usa el perfil` : undefined;
-			const stage = review === "local" ? "reviewLocal" : profileStage(state.phase);
+			const stage = review === "local" ? "reviewLocal" : workStage(state);
 			const target = stage && profile?.models[stage];
 			const prefix = profile ? `Perfil ${profile.name} · ` : "";
 			const model = required && stage !== "reviewLocal" ? loopModel(ctx, stage) : isolatedProfileModel(ctx, profile, stage);

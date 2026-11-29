@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { PHASES } from "../src/harness/phases.ts";
-import { profileStage, resolveProfileModel, type ModelProfile } from "../src/harness/model-profiles.ts";
+import { profileStage, resolveProfileModel, workStage, type ModelProfile } from "../src/harness/model-profiles.ts";
 import { modelProfileStore } from "../src/tui/development-profile-store.ts";
 
 const fast = { provider: "fake-fast", id: "same/model" };
@@ -23,6 +23,16 @@ test("proyecta todas las fases; Verificar no es Review local", () => {
 		["spec", "plan"], ["approve", "plan"], ["implement", "implement"], ["verify", "verify"], ["pr", undefined],
 		["review", undefined], ["land", undefined], ["ship", undefined], ["delivered", undefined], ["done", undefined], ["closed", undefined],
 	]);
+});
+
+test("una ronda de corrección post-PR en curso usa Implementar", () => {
+	const at = (phase: string, status?: string) => ({ phase, version: 2, lifecycle: { status: "enabled", corrections: status ? [{ status }] : [] } }) as never;
+	assert.equal(workStage(at("pr", "coding")), "implement");
+	assert.equal(workStage(at("review", "coding")), "implement");
+	assert.equal(workStage(at("pr", "verified")), undefined);
+	assert.equal(workStage(at("pr", "pushed")), undefined);
+	assert.equal(workStage(at("pr")), undefined);
+	assert.equal(workStage(at("verify")), "verify");
 });
 
 test("resuelve identidad exacta y distingue ausencia, catálogo y autenticación", () => {
