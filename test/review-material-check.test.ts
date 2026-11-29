@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { MAX_REVIEW_MATERIAL_BYTES, explainIncompleteMaterial } from "../src/harness/review-material.ts";
 import { assertReviewMaterialReady } from "../src/tui/development-lifecycle-review-gha.ts";
+import { localReviewFits, LOCAL_REVIEW_SYSTEM } from "../src/harness/lifecycle-local-review.ts";
 import type { DevelopmentSession } from "../src/tui/development-session.ts";
 import type { WorkflowV2 } from "../src/harness/model.ts";
 
@@ -39,4 +40,15 @@ test("explainIncompleteMaterial distingue archivos de más, tamaño y sensibles"
  assert.match(explainIncompleteMaterial({ ...base, prompt: "x", fileCount: 1001 }), /1001 archivos.*1000/);
  assert.match(explainIncompleteMaterial({ ...base, prompt: "x".repeat(MAX_REVIEW_MATERIAL_BYTES + 1), fileCount: 3 }), /> 300000/);
  assert.match(explainIncompleteMaterial({ ...base, prompt: "corto", fileCount: 2 }), /binarios o sensibles/);
+});
+// R8: el tope de bytes (300000) y la ventana del modelo local (tokens) se comprueban antes de reservar, no después de gastar un intento.
+test("R8: un diff que entra en el tope pero no en la ventana del modelo local se rechaza antes de reservar y dice las cifras", async t => {
+ const { state, session, subject } = await repoWith(t, { "mid.txt": "x".repeat(150_000) });
+ await assert.rejects(assertReviewMaterialReady(session, state, subject, { contextWindow: 100_000 }), (error: Error) => /No se revisó/.test(error.message) && /ventana del modelo \(100000 tokens\)/.test(error.message) && /ningún intento/.test(error.message));
+ await assertReviewMaterialReady(session, state, subject, { contextWindow: 200_000 });
+ await assertReviewMaterialReady(session, state, subject);
+});
+test("R8: localReviewFits es la misma cuenta que la comprobación de la review local", () => {
+ assert.equal(localReviewFits(100_000, 200_000), true); assert.equal(localReviewFits(195_000, 200_000), false);
+ assert.equal(localReviewFits(0, 8192 + 256 + Buffer.byteLength(LOCAL_REVIEW_SYSTEM)), true); assert.equal(localReviewFits(1, 8192 + 256 + Buffer.byteLength(LOCAL_REVIEW_SYSTEM)), false);
 });

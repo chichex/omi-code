@@ -39,7 +39,7 @@ async function claim(store: LandOperationStore, request: LandRequest): Promise<v
   c.op.landRequest = request; c.s.stage = "land"; return { ...c.state, revision: c.state.revision + 1 };
  });
 }
-function mergedPull(input: unknown, request: LandRequest): boolean {
+export function mergedPull(input: unknown, request: LandRequest): boolean {
  return Value.Check(PullSchema, input) && input.merged && input.state === "closed" && input.merge_commit_sha !== null && input.number === request.pr && input.head.sha === request.headSha && input.head.ref === request.branch && input.base.ref === request.base && input.base.repo.full_name.toLowerCase() === request.repo && input.head.repo?.full_name.toLowerCase() === request.repo;
 }
 export async function landPullRequest(original: unknown, operationId: string, deps: LandOperationDeps): Promise<{ status: "merged" | "unknown"; pull: unknown; reason: string }> {

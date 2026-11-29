@@ -17,6 +17,7 @@ import type { LifecyclePorts } from "../src/tui/development-lifecycle.ts";
 import { persistGhaReviewRequest } from "../src/harness/gha-review-io.ts";
 import { fakeRunner } from "./helpers/runner.ts";
 import { DEVELOPMENT_ANCHOR } from "../src/tui/development-session.ts";
+import { landIsHuman } from "../src/tui/development-lifecycle.ts";
 import { lifecycleTrustDir, readLifecycleTrust } from "../src/harness/lifecycle-trust.ts";
 import { developmentFixture } from "./helpers/development.ts";
 import { memoryKb } from "./helpers/mock-kb.ts";
@@ -430,4 +431,37 @@ test("hueco c: una actividad de un proceso muerto cuya operación ya está cerra
  await f.command("resume"); assert.ok(enabled(await f.state()).segments.some(x => x.mode !== "closed"));
  await f.command("review"); const s = enabled(await f.state());
  assert.ok(s.segments.every(x => x.mode === "closed")); assert.equal(s.operations.findLast(o => o.kind === "review")?.status, "confirmed"); assert.equal(s.operations.findLast(o => o.kind === "review")?.retryOf, id);
+});
+
+// Hueco b: Land y Ready inciertos se cierran leyendo el PR; el merge SIEMPRE vuelve a pedir el sí de la persona.
+async function readyToLand(t: TestContext) {
+ const c = await setup(t); await c.f.command("adopt"); c.gh.reviews.push({ id: 601, login: "ada", state: "APPROVED", commit_id: c.head, body: "" }); await c.f.command("review");
+ return { ...c, puts: () => effects(c.gh).filter(e => e.includes("PUT")).length, mergePrompts: () => c.f.prompts.filter(p => /Mergear el PR #42/.test(p)).length, op: async (kind: string) => enabled(await c.f.state()).operations.filter(o => o.kind === kind) };
+}
+test("hueco b · Land incierto y el PR ya está mergeado con el SHA pedido: se confirma por lectura, sin otro PUT, y sigue a Ship", async t => {
+ const { f, gh, puts, op } = await readyToLand(t); gh.drop.merge = true; await f.command("land");
+ assert.equal((await op("land"))[0]?.status, "unknown"); assert.equal(puts(), 1);
+ gh.drop.merge = false; gh.pull.merged = true; gh.pull.mergeSha = "f".repeat(40); await f.command("land");
+ const state = await f.state(), s = enabled(state), done = (await op("land"))[0];
+ assert.equal(done?.status === "confirmed" && done.receipt.outcome, "succeeded"); assert.equal(puts(), 1, "reconciliar no mergea"); assert.equal(state.phase, "ship"); assert.ok(s.merges?.some(m => m.source === "operation" && m.operationId === done?.id));
+});
+test("hueco b · Land incierto con el PR abierto: se cierra como fallido y el retry vuelve a pedir el sí de la persona, sin reusar el anterior", async t => {
+ const { f, gh, puts, mergePrompts, op } = await readyToLand(t); gh.drop.merge = true; await f.command("land");
+ assert.equal(mergePrompts(), 1); gh.drop.merge = false; await f.command("land");
+ const [first, second] = await op("land"); assert.equal(first?.status === "confirmed" && first.receipt.outcome, "failed"); assert.equal(second?.retryOf, first?.id); assert.equal(second?.status === "confirmed" && second.receipt.outcome, "succeeded");
+ assert.equal(mergePrompts(), 2, "el merge pidió otra vez el sí"); assert.equal(puts(), 2); assert.equal(enabled(await f.state()).decisions.filter(d => d.kind === "land").length, 2);
+});
+test("hueco b · el merge de un retry siempre es de la persona, aunque Land diga auto; sin retry, la regla de siempre", () => {
+ assert.equal(landIsHuman(true, "acme/app", null), false); assert.equal(landIsHuman(true, "acme/app", "land:previo"), true);
+ assert.equal(landIsHuman(false, "acme/app", null), true); assert.equal(landIsHuman(true, "chichex/omi-code", null), true);
+});
+test("hueco b · Ready incierto con el PR todavía en draft: se cierra como fallido y vuelve a marcarse listo con su sí", async t => {
+ const { f, gh, op } = await readyToLand(t); gh.drop.ready = true; await f.command("land");
+ assert.equal((await op("ready"))[0]?.status, "unknown"); gh.drop.ready = false; await f.command("land");
+ const [first, second] = await op("ready"); assert.equal(first?.status === "confirmed" && first.receipt.outcome, "failed"); assert.equal(second?.retryOf, first?.id); assert.equal(second?.status === "confirmed" && second.receipt.outcome, "succeeded"); assert.equal(gh.pull.merged, true);
+});
+test("hueco b · Ready incierto cuyo PR ya salió de draft: se confirma por lectura sin repetir `gh pr ready`", async t => {
+ const { f, gh, op } = await readyToLand(t); gh.drop.ready = true; await f.command("land"); assert.equal((await op("ready"))[0]?.status, "unknown");
+ const readies = () => effects(gh).filter(e => e.startsWith("pr ready")).length; const before = readies(); gh.drop.ready = false; gh.pull.draft = false; await f.command("land");
+ const first = (await op("ready"))[0]; assert.equal(first?.status === "confirmed" && first.receipt.outcome, "succeeded"); assert.equal(readies(), before, "no repite el paso a listo");
 });

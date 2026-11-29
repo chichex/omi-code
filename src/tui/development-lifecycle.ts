@@ -31,6 +31,7 @@ import { HARNESS_KB_URL } from "./defaults.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 import type { ChainConsent } from "./development-lifecycle-chain.ts";
 import { settleAbandonedActivities } from "./development-lifecycle-settle.ts";
+import { reconcileLandOrReady } from "./development-lifecycle-land-reconcile.ts";
 import { assertReviewMaterialReady, ghaReviewOutcome, reconcileGhaReview } from "./development-lifecycle-review-gha.ts";
 import type { GhaReviewPorts } from "../harness/lifecycle-gha-review.ts";
 import type { GhaReviewRequest } from "../harness/gha-review-contract.ts";
@@ -105,6 +106,8 @@ function retryOf(s: EnabledLifecycle, kind: OperationKind, targetId: string | nu
 export function newIntent(s: EnabledLifecycle, kind: OperationKind, targetId: string | null = null): LifecycleIntent {
 	const id = randomUUID(); return { id: `${kind}:${id}`, key: `${kind}:${id}`, kind, subjectId: currentSubject(s).id, targetId, correlationId: id, retryOf: retryOf(s, kind, targetId) };
 }
+/** El merge es de la persona si Land no es auto, en este repo, o si es el retry de un merge fallido: nunca se reusa ni se automatiza la decisión vieja. */
+export const landIsHuman = (auto: boolean, repo: string, retryOf: string | null): boolean => !auto || repo === OWN_REPO || retryOf !== null;
 /** `chain`: el sí de continuidad ask pendiente de la etapa. Lo resuelve este diálogo si pregunta; si no, se pregunta aparte. */
 export interface DecideOptions { mode: "ask" | "auto" | undefined; human?: boolean; effectHash?: string; activity?: LifecycleActivityControls; chain?: ChainConsent | undefined }
 /** ask (o un efecto que siempre es humano) pregunta; auto sólo avisa. Esperar a la persona no gasta tiempo activo. */
@@ -224,6 +227,7 @@ export async function reviewLifecycle(session: DevelopmentSession, ctx: Extensio
 		ctx.ui.notify(`Review reconciliada leyendo su estado.\n${session.status()}`, "info"); return closed;
 	}
 	if (provider.kind === "gha") await assertReviewMaterialReady(session, enabledWork(session, ctx).state, subject);
+	else if (provider.kind === "local" && ctx.model) await assertReviewMaterialReady(session, enabledWork(session, ctx).state, subject, { contextWindow: ctx.model.contextWindow });
 	const intent = newIntent(s, "review"); let observed: Omit<ReviewFacts, "operationId" | "at"> | undefined; let failure: string | undefined;
 	const dispatch = provider.kind === "gha";
 	await operate(session, ctx, intent,
@@ -252,6 +256,13 @@ export async function landLifecycle(session: DevelopmentSession, ctx: ExtensionC
 	if (!["review", "ready", "land"].includes(s.stage)) throw new Error(s.merges?.length ? "El merge ya se observó: seguí con /omi-work ship." : `Land no corresponde en la etapa ${s.stage}.`);
 	const subject = currentSubject(s);
 	const pull = await readPull(client, subject.number, signal);
+	// Un Land o un Ready sin cerrar se cierra leyendo este PR: jamás se repite el efecto ni se reusa su decisión.
+	const unsettled = s.operations.findLast(o => (o.kind === "land" || o.kind === "ready") && o.subjectId === subject.id && o.status !== "confirmed");
+	if (unsettled) {
+		await chain?.ensure(); // Releer no pregunta: si la cadena llegó con ask pendiente, se pide antes de avanzar.
+		if (await reconcileLandOrReady(session, ctx, unsettled, pull) === "merged") return true;
+		({ state, s } = enabledWork(session, ctx));
+	}
 	if (pull.merged) {
 		await chain?.ensure(); // Registrar un merge externo no pregunta, pero la cadena no pasa de Land sin el sí de continuidad.
 		await session.update(ctx, saved => acceptObservedMerge(saved, pull, { source: "external", at: session.now() }));
@@ -279,7 +290,7 @@ export async function landLifecycle(session: DevelopmentSession, ctx: ExtensionC
 	const intent = newIntent(s, "land"); let merged: unknown;
 	const description = [...readiness.attention.flatMap(reason => [`${reason}.`, ""]), `${client.repo} PR #${subject.number} · ${config.land.method} · HEAD ${subject.headSha.slice(0, 12)} → ${subject.base}`, `Checks: ${observed.facts.checks.map(c => `${c.context} ${c.state}`).join(", ") || "ninguno"}`, `Reviews: ${observed.facts.reviews.map(r => `${r.user?.login ?? "?"} ${r.state}`).join(", ") || "ninguna"}`, "", "Mergear integra el cambio; no lo entrega. Ship se verifica después."].join("\n");
 	try {
-		await operate(session, ctx, intent, activity => decide(session, ctx, intent, s, `Mergear el PR #${subject.number}`, description, { mode: config.land.mode, human: !readiness.auto || s.root.repo === OWN_REPO, effectHash: readiness.hash, activity, chain }),
+		await operate(session, ctx, intent, activity => decide(session, ctx, intent, s, `Mergear el PR #${subject.number}`, description, { mode: config.land.mode, human: landIsHuman(readiness.auto, s.root.repo, intent.retryOf), effectHash: readiness.hash, activity, chain }),
 			async reserved => {
 				const result = await landPullRequest(reserved, intent.id, { ...(session.githubRunner ? { runner: session.githubRunner } : {}), signal, beforeLand: async () => {},
 					readFacts: async () => { const again = await readGitHubLand(client, reserved, { signal, ...(session.githubRunner ? { runner: session.githubRunner } : {}) }); return again.status === "observed" ? again.facts : undefined; },

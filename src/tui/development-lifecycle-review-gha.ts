@@ -11,6 +11,7 @@ import { unclaimedWait } from "../harness/lifecycle-unclaimed.ts";
 import { resolveGhaReviewRequest, createGhaReviewPorts } from "../harness/gha-review-io.ts";
 import { startGhaReview, observeGhaReview, type GhaReviewResult } from "../harness/lifecycle-gha-review.ts";
 import { explainIncompleteMaterial, fixedReviewMaterial } from "../harness/review-material.ts";
+import { localReviewFits } from "../harness/lifecycle-local-review.ts";
 import type { GitHubReadClient } from "../harness/lifecycle-github-read.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 
@@ -32,14 +33,16 @@ export async function ghaReviewOutcome(session: DevelopmentSession, reserved: Wo
 	return { kind: "observed", externalId: `run:${gha.runId}:${gha.runAttempt}`, facts: { provider: "gha", checks: [], findings: gha.findings.map(f => ({ externalId: f.id, text: f.message, severity: f.severity, resolved: false, outdated: false })),
 		approval: { reviewer: request.workflow.path, state: gha.verdict === "pass" ? "approved" : "changes-requested", externalId: `run:${gha.runId}:${gha.runAttempt}` } } };
 }
-/** Antes de reservar nada: el mismo material que armaría el workflow. Si no es completo, no se despacha ni queda una operación incierta. */
-export async function assertReviewMaterialReady(session: DevelopmentSession, state: WorkflowV2, subject: { repo: string; number: number; headSha: string; baseSha: string }): Promise<void> {
+/** Antes de reservar nada: el mismo material que armaría el workflow. Si no es completo, o (proveedor local) no entra entero en la ventana del modelo,
+ * no se despacha ni queda una operación incierta ni se gasta un intento. */
+export async function assertReviewMaterialReady(session: DevelopmentSession, state: WorkflowV2, subject: { repo: string; number: number; headSha: string; baseSha: string }, local?: { contextWindow: number }): Promise<void> {
 	let problem: string | null;
 	try {
 		const material = await fixedReviewMaterial(state.checkout.root, { repo: subject.repo, pr: subject.number, headSha: subject.headSha, baseSha: subject.baseSha, correlationId: "local-material-check" }, session.lifecycle.signal);
-		problem = material.complete ? null : explainIncompleteMaterial(material);
-	} catch { return; } // El checkout no está en el HEAD del PR o Git no pudo leerlo: no es evidencia; lo decide el workflow.
-	if (problem) throw new Error(`No se despachó la Review GHA: ${problem}. No se reservó ni gastó ningún intento.`);
+		const bytes = Buffer.byteLength(material.prompt);
+		problem = !material.complete ? explainIncompleteMaterial(material) : local && !localReviewFits(bytes, local.contextWindow) ? `el diff (${bytes} bytes) no entra entero en la ventana del modelo (${local.contextWindow} tokens); no se trunca. Elegí un modelo con más ventana` : null;
+	} catch { return; } // El checkout no está en el HEAD del PR o Git no pudo leerlo: no es evidencia; lo decide el proveedor.
+	if (problem) throw new Error(`${local ? "No se revisó" : "No se despachó la Review GHA"}: ${problem}. No se reservó ni gastó ningún intento.`);
 }
 /** Cierra una Review pending/unknown del sujeto actual leyendo, nunca repitiendo. GHA: su run por correlación (éxito o fallo). Sin request fijado
  * o con otro proveedor (github/local no tienen efecto remoto que leer) se cierra como fallida: el retry pide su sí otra vez. Siempre termina con un error si quedó fallida. */
