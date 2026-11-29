@@ -146,6 +146,9 @@ test("omi_ask: es una tool interactiva del modelo, que ni codemode ni un subagen
 	const guidance = [tool.description, tool.promptSnippet, ...(tool.promptGuidelines ?? [])].join("\n");
 	assert.match(guidance, /recomendada/); assert.match(guidance, /alternativas/);
 	assert.match(guidance, /no autoriza/); assert.match(guidance, /confirmaci/);
+	assert.match(guidance, /toda pregunta.*TUI.*opciones/i);
+	assert.match(guidance, /no.*(?:respuesta|responder).*chat/i);
+	assert.doesNotMatch(guidance, /y haya alternativas razonables/);
 });
 
 test("omi_ask: el harness la deja activa en toda etapa y una respuesta no vale como acuerdo del chat", async (t) => {

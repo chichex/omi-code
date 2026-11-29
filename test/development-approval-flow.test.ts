@@ -36,6 +36,7 @@ test("approval_flow: volver conserva exploración/respuestas y exige otro sí tr
 	const f = await developmentFixture(t, { foundations: ASK_ALL }); await f.start(); await f.readReference();
 	await f.action({ action: "explored", exploration: { references: [{ path: "value.cjs", line: 1, detail: "Valor" }], findings: [], approach: "Corregir", missingFoundation: [], dependencies: [], disposition: "continue", reason: "Listo" } });
 	await f.action({ action: "inferences", inferences: [{ id: "I1", kind: "what", question: "¿Qué valor?", recommended: "2", confidence: 10, irreversible: false, references: [] }] });
+	f.uiControl.questions = () => ["1"]; // La persona elige la recomendada en la TUI.
 	await f.action({ action: "ask", id: "I1" }); await f.action({ action: "planned", plan: f.plan() });
 	const before = await f.state(); f.remote.confirmations = false; await f.action({ action: "approve" });
 	await f.action({ action: "planned", plan: { ...f.plan(), objective: "Ajuste de revisión" } });

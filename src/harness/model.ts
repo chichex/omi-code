@@ -28,6 +28,9 @@ export type Exploration = Static<typeof ExplorationSchema>;
 export const InferenceInputSchema = Type.Object({
 	id: text(32), kind: Type.Union([Type.Literal("what"), Type.Literal("how")]), question: text(), recommended: text(),
 	confidence: Type.Integer({ minimum: 0, maximum: 100 }), irreversible: Type.Boolean(), references: Type.Array(ReferenceSchema, { maxItems: 30 }),
+	// Opcionales: los estados anteriores ofrecen recommended y respuesta libre, sin deducir alternativas de la prosa.
+	options: Type.Optional(Type.Array(Type.Object({ label: text(80), description: text(300) }, { additionalProperties: false }), { minItems: 2, maxItems: 4 })),
+	multiSelect: Type.Optional(Type.Boolean()), freeText: Type.Optional(Type.Boolean()),
 }, { additionalProperties: false });
 export type InferenceInput = Static<typeof InferenceInputSchema>;
 export const InferenceSchema = Type.Union([
