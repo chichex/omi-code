@@ -1,7 +1,7 @@
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import type { Phase, Workflow } from "./model.ts";
-import { currentCorrection } from "./execution-scope.ts";
+import { correctionInProgress } from "./execution-scope.ts";
 
 export const PROFILE_STAGE_LABELS = {
 	classify: "Clasificar", explore: "Explorar", plan: "Planificar", implement: "Implementar",
@@ -14,8 +14,8 @@ const PHASE_STAGES: Record<Phase, ProfileStage | undefined> = {
 	ship: undefined, delivered: undefined, done: undefined, closed: undefined,
 };
 export const profileStage = (phase: Phase): ProfileStage | undefined => PHASE_STAGES[phase];
-/** Etapa del trabajo: una ronda de corrección post-PR que codea es «Implementar», aunque la fase sea pr o review. */
-export const workStage = (state: Workflow): ProfileStage | undefined => currentCorrection(state)?.status === "coding" ? "implement" : profileStage(state.phase);
+/** Etapa del trabajo: la fase manda; sólo una fase sin etapa (pr, review) con una corrección en curso es «Implementar». */
+export const workStage = (state: Workflow): ProfileStage | undefined => profileStage(state.phase) ?? (correctionInProgress(state) ? "implement" : undefined);
 
 const Name = Type.String({ minLength: 1, maxLength: 80 });
 // Los IDs de catálogo son opacos; por ejemplo, el ID de un modelo de OpenRouter trae barras.

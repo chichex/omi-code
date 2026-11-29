@@ -35,6 +35,15 @@ test("una ronda de corrección post-PR en curso usa Implementar", () => {
 	assert.equal(workStage(at("verify")), "verify");
 });
 
+test("una corrección post-PR respeta la fase: verify usa Verificar; pr con ronda o fix-forward en coding usa Implementar", () => {
+	const round = (phase: string, status: string) => ({ phase, version: 2, lifecycle: { status: "enabled", corrections: [{ status }] }, steps: [] }) as never;
+	assert.equal(workStage(round("verify", "coding")), "verify");
+	assert.equal(workStage(round("implement", "coding")), "implement");
+	assert.equal(workStage(round("pr", "coding")), "implement");
+	const forward = { phase: "pr", version: 2, lifecycle: { status: "enabled", corrections: [], activeRecoveryId: "w", recoveryWorkspaces: [{ id: "w", status: "coding" }] } } as never;
+	assert.equal(workStage(forward), "implement");
+});
+
 test("resuelve identidad exacta y distingue ausencia, catálogo y autenticación", () => {
 	const base = { ...fast, contextWindow: 50 };
 	const selected = { ...deep, contextWindow: 100 };
