@@ -40,9 +40,11 @@ test("los ejemplos del dueño: manual nombra el comando de su etapa; config, inc
  assert.equal(line("operation-unsettled"), "Hay una operación con resultado incierto: no se repite sola; mirá /omi-progress y GitHub antes de repetir");
  // Fix y Review reconcilian: el texto nombra el comando que relee GitHub y cierra la operación, sin repetir el efecto.
  assert.equal(line("operation-unsettled", "fix"), "Hay una operación con resultado incierto: corré /omi-work fix: relee GitHub y no repite el push");
- assert.match(line("operation-unsettled", "review"), /corré \/omi-work review: lee el run de GitHub por su correlación y no despacha otro/);
+ assert.match(line("operation-unsettled", "review"), /corré \/omi-work review: .*lee el run de GitHub por su correlación y no despacha otro/);
+ // Land también reconcilia: relee el PR y cierra la operación sin repetir el merge.
+ assert.match(line("operation-unsettled", "land"), /corré \/omi-work land: relee el PR y no repite el merge/);
+ assert.match(line("error", "land"), /corré \/omi-work land: relee el PR y no repite el merge/);
  assert.match(line("error", "fix"), /corré \/omi-work fix: relee GitHub y no repite el push/);
- assert.match(line("error", "land"), /con \/omi-work land/);
  assert.match(line("review-facts-required"), /\/omi-work review/);
  assert.match(line("budget-exhausted"), /presupuesto/i);
  assert.match(line("rounds-exhausted"), /rondas/i);

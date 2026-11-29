@@ -5,6 +5,7 @@ import { initializeLifecycle, bindLifecycleSubject, reserveLifecycleOperation, c
 import { createWorkflow } from "../src/harness/state.ts";
 import { sourceHash } from "../src/harness/model.ts";
 import type { ContinuityInput } from "../src/harness/lifecycle-continuity.ts";
+import { unsettledHint } from "../src/harness/lifecycle-unsettled.ts";
 
 const modulePath = "../src/harness/lifecycle-continuity.ts";
 const module = await import(modulePath).catch((error: NodeJS.ErrnoException) => {
@@ -270,4 +271,30 @@ test("Ship sin configurar y Ship manual pausan con motivos distintos: uno se con
  const i = input(), s = enabled(i);
  s.stage = "ship"; pause(i, "ship-unconfigured");
  s.pins[0]!.accepted.block.ship = { status: "manual", targets: [] }; pause(i, "ship-manual");
+});
+
+// R5: la pausa por una operación sin cerrar lleva la etapa del efecto, así el texto nombra el comando que la reconcilia.
+test("operation-unsettled lleva la etapa de la operación sin cerrar: push y corrección = fix, review = review, land y ready = land", () => {
+ const expected = { review: "review", push: "fix", correction: "fix", land: "land", ready: "land", ship: "ship" } as const;
+ for (const [kind, stage] of Object.entries(expected)) for (const status of ["pending", "unknown"] as const) {
+  const i = reviewed(), s = enabled(i), op = s.operations[0]!; s.operations = [{ ...op, kind: kind as typeof op.kind, status, ...(status === "unknown" ? { reason: "perdida" } : {}) } as typeof op];
+  if (kind === "correction") continue; // una corrección pending propia sigue su turno (cubierto arriba); sólo unknown pausa.
+  assert.deepEqual(select(i), { kind: "pause", reason: "operation-unsettled", stage }, `${kind} ${status}`);
+ }
+ const i = reviewed(), s = enabled(i), op = s.operations[0]!; s.operations = [{ ...op, kind: "correction", status: "unknown", reason: "x" } as typeof op];
+ assert.deepEqual(select(i), { kind: "pause", reason: "operation-unsettled", stage: "fix" });
+});
+
+// Hueco c: /omi-work resume y el diálogo ¿Reanudar? dicen qué comando cierra lo que quedó sin cerrar.
+test("unsettledHint nombra el comando que reconcilia cada operación sin cerrar, y nada si no hay", () => {
+ const i = reviewed(), s = enabled(i), op = s.operations[0]!;
+ assert.equal(unsettledHint(s), null); assert.equal(unsettledHint(undefined), null);
+ for (const [kind, command] of [["push", "/omi-work fix"], ["review", "/omi-work review"], ["land", "/omi-work land"], ["ready", "/omi-work land"], ["ship", "/omi-work ship"]] as const) {
+  s.operations = [{ ...op, kind, status: "pending" } as typeof op];
+  const hint = unsettledHint(s); assert.ok(hint?.includes(command), `${kind}: ${hint}`); assert.match(hint ?? "", /sin repetir/);
+ }
+ s.corrections = [{ ...round(), status: "coding" }]; s.operations = [{ ...op, id: round().operationId, kind: "correction", status: "pending" } as typeof op]; assert.equal(unsettledHint(s), null, "una corrección en curso no es una operación para reconciliar");
+ s.corrections = [];
+ s.operations = [op]; s.segments = [{ id: "operation:review1", owner: "muerta", mode: "active", elapsedMilliseconds: 5, chargedMilliseconds: 5 }];
+ assert.match(unsettledHint(s) ?? "", /actividad/i);
 });

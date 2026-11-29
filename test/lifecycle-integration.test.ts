@@ -366,3 +366,11 @@ test("R2/hueco a: un push pending sin pushRequest de un estado viejo se cierra c
  const op = enabled(await f.state()).operations.find(o => o.id === "push:viejo"); assert.equal(op?.status === "confirmed" && op.receipt.outcome, "failed");
  assert.doesNotMatch(last(f.messages), /\/omi-work stop/); assert.match(last(f.messages), /no salió nada/); assert.equal(f.remote.pushed.get(branch), undefined, "cerrar no empuja");
 });
+test("hueco c: con un push sin cerrar, ¿Reanudar? y /omi-work resume nombran /omi-work fix, que es el que reconcilia", async t => {
+ const { f } = await stuckPush(t); await f.command("pause");
+ f.uiControl.select = (_title, options) => options.find(o => o === "Seguir pausado");
+ await f.emit("input", { type: "input", text: "¿qué falta?", source: "interactive" });
+ const dialog = f.selects.find(s => /está pausado/.test(s.title)); assert.ok(dialog); assert.match(dialog.title, /operación sin cerrar \(push .*\/omi-work fix/s);
+ const before = f.messages.length; await f.command("resume");
+ assert.ok(f.messages.slice(before).some(m => /operación sin cerrar \(push .*\/omi-work fix/s.test(m)), "resume dice qué comando reconcilia");
+});

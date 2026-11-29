@@ -23,10 +23,11 @@ function unobservedReviewGuide(stage?: Stage): PauseGuide {
  if (stage === "fix") return { message, next: "corré /omi-work fix; usa los hallazgos ya registrados" };
  return { message: "Falta la Review observada del HEAD actual", next: "corré /omi-work review" };
 }
-/** Fix y Review reconcilian solos: releen GitHub y cierran la operación sin repetir el efecto. */
+/** Fix, Review y Land reconcilian solos: releen GitHub y cierran la operación sin repetir el efecto. */
 function reconcileCommand(stage?: Stage): string | null {
  if (stage === "fix") return "corré /omi-work fix: relee GitHub y no repite el push";
- if (stage === "review") return "corré /omi-work review: lee el run de GitHub por su correlación y no despacha otro";
+ if (stage === "review") return "corré /omi-work review: cierra la operación sin repetirla; lee el run de GitHub por su correlación y no despacha otro";
+ if (stage === "land") return "corré /omi-work land: relee el PR y no repite el merge ni el paso a listo";
  return null;
 }
 
