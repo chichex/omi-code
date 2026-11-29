@@ -227,8 +227,8 @@ export async function reviewLifecycle(session: DevelopmentSession, ctx: Extensio
 		ctx.ui.notify(`Review reconciliada leyendo su estado.\n${session.status()}`, "info"); return closed;
 	}
 	if (provider.kind === "gha") await assertReviewMaterialReady(session, enabledWork(session, ctx).state, subject);
-	else if (provider.kind === "local" && ctx.model) await assertReviewMaterialReady(session, enabledWork(session, ctx).state, subject, { contextWindow: ctx.model.contextWindow });
 	const model = provider.kind === "local" ? localReviewModel(session, ctx) : undefined;
+	if (model) await assertReviewMaterialReady(session, enabledWork(session, ctx).state, subject, { contextWindow: model.contextWindow });
 	const intent = newIntent(s, "review"); let observed: Omit<ReviewFacts, "operationId" | "at"> | undefined; let failure: string | undefined;
 	const dispatch = provider.kind === "gha";
 	await operate(session, ctx, intent,
