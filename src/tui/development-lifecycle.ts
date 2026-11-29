@@ -20,8 +20,6 @@ import { subjectIdentity } from "../harness/lifecycle-invariants.ts";
 import { performLifecycleOperation, type LifecycleActivityControls } from "../harness/lifecycle-operations.ts";
 import { recordLifecycleReview, type ReviewFacts } from "../harness/lifecycle-review-facts.ts";
 import { reviewLocalChange } from "../harness/lifecycle-local-review.ts";
-import { resolveGhaReviewRequest, createGhaReviewPorts } from "../harness/gha-review-io.ts";
-import { startGhaReview } from "../harness/lifecycle-gha-review.ts";
 import { landReadiness, prepareLand, landPullRequest, acceptObservedMerge } from "../harness/lifecycle-land.ts";
 import { markDraftReady } from "../harness/draft-ready.ts";
 import { lifecycleBlocks } from "../harness/lifecycle-progress.ts";
@@ -32,6 +30,9 @@ import { createLocalReviewCall } from "./development-local-review.ts";
 import { HARNESS_KB_URL } from "./defaults.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 import type { ChainConsent } from "./development-lifecycle-chain.ts";
+import { assertReviewMaterialReady, ghaReviewOutcome, reconcileGhaReview } from "./development-lifecycle-review-gha.ts";
+import type { GhaReviewPorts } from "../harness/lifecycle-gha-review.ts";
+import type { GhaReviewRequest } from "../harness/gha-review-contract.ts";
 
 /** Puertos de prueba. Sin ellos se usan los transportes acotados de src/harness. */
 export interface LifecyclePorts {
@@ -39,6 +40,8 @@ export interface LifecyclePorts {
 	/** Esperas entre lecturas del PR tras un push (ms). Sin ellas, las de `PUSH_READ_DELAYS`. */
 	pushReadDelays?: readonly number[];
 	ghaShip?: (state: WorkflowV2, operationId: string) => GhaShipDeps;
+	/** Request y puertos de la Review GHA (sin red). Sin ellos, los reales: resolución del workflow y GETs de GitHub. */
+	ghaReview?: (state: WorkflowV2, operationId: string) => { request: GhaReviewRequest; ports: GhaReviewPorts } | undefined;
 	omi?: (ctx: ExtensionContext) => { runtime: ToolRuntime; fetch?: typeof fetch };
 }
 /** En este repo merge y dispatch son siempre de una persona: ninguna perilla auto los concede. */
@@ -193,12 +196,7 @@ async function reviewFacts(session: DevelopmentSession, ctx: ExtensionContext, r
 		return { externalId: `local:${local.materialHash}`, facts: { provider: "local", checks: [], findings: local.findings.map(f => ({ externalId: f.id, text: f.message, severity: f.severity, resolved: false, outdated: false })),
 			approval: { reviewer: `${model.provider}/${model.id}`, state: local.verdict === "pass" ? "approved" : "changes-requested", externalId: `local:${intent.id}` } } };
 	}
-	const request = await resolveGhaReviewRequest(reserved, intent.id, client, signal);
-	const result = await startGhaReview(reserved, request, createGhaReviewPorts(request, { client, timeoutSeconds: config.review.timeoutSeconds, signal, ...(session.githubRunner ? { runner: session.githubRunner } : {}), beforeDispatch: async () => {}, workflowStore: store }));
-	if (result.status === "unknown" || !result.receipt) throw new Error(result.reason);
-	const gha = result.receipt;
-	return { externalId: `run:${gha.runId}:${gha.runAttempt}`, facts: { provider: "gha", checks: [], findings: gha.findings.map(f => ({ externalId: f.id, text: f.message, severity: f.severity, resolved: false, outdated: false })),
-		approval: { reviewer: request.workflow.path, state: gha.verdict === "pass" ? "approved" : "changes-requested", externalId: `run:${gha.runId}:${gha.runAttempt}` } } };
+	throw new Error("Review GHA: sus hechos salen de ghaReviewOutcome");
 }
 export interface ObservedLifecycleReview { operationId: string; subjectId: string }
 export async function reviewLifecycle(session: DevelopmentSession, ctx: ExtensionContext, chain?: ChainConsent): Promise<ObservedLifecycleReview> {
@@ -214,12 +212,30 @@ export async function reviewLifecycle(session: DevelopmentSession, ctx: Extensio
 		await session.update(ctx, saved => ({ ...saved, lifecycle: recordLifecycleReview(saved.lifecycle, { ...facts, operationId: done.id, at: session.now() }) }));
 		ctx.ui.notify(`Relectura de GitHub del mismo HEAD: sin otro intento.\n${session.status()}`, "info"); return { operationId: done.id, subjectId: subject.id };
 	}
-	const intent = newIntent(s, "review"); let observed: Omit<ReviewFacts, "operationId" | "at"> | undefined;
+	// Una Review GHA previa sin cerrar (incierta o pendiente) no se rechaza ni se repite: se lee su run por correlación y se cierra.
+	const unsettled = s.operations.findLast(o => o.kind === "review" && o.subjectId === subject.id && o.status !== "confirmed");
+	if (provider.kind === "gha" && unsettled) {
+		await chain?.ensure(); // Releer no pregunta: si la cadena llegó con ask pendiente, se pide antes de avanzar.
+		const { state } = enabledWork(session, ctx);
+		ctx.ui.notify(`Hay una Review GHA sin cerrar (${unsettled.id}): se lee su run por correlación, sin despachar otra.`, "info");
+		const closed = await reconcileGhaReview(session, ctx, state, unsettled, githubClient(session, state));
+		ctx.ui.notify(`Review reconciliada desde el run de GitHub.\n${session.status()}`, "info"); return closed;
+	}
+	if (provider.kind === "gha") await assertReviewMaterialReady(session, enabledWork(session, ctx).state, subject);
+	const intent = newIntent(s, "review"); let observed: Omit<ReviewFacts, "operationId" | "at"> | undefined; let failure: string | undefined;
 	const dispatch = provider.kind === "gha";
 	await operate(session, ctx, intent,
 		activity => decide(session, ctx, intent, s, `Review del PR #${subject.number}`, `${provider.kind === "github" ? `Lee reviews, comentarios y checks de GitHub (${provider.reviewers.join(", ")})` : provider.kind === "local" ? `Revisor aislado con ${ctx.model?.provider ?? "?"}/${ctx.model?.id ?? "?"} sobre el diff fijo` : `Dispara ${provider.workflow}@${provider.ref} (workflow_dispatch) y espera su recibo`} para HEAD ${subject.headSha.slice(0, 12)}. Consume 1 intento del presupuesto.`,
 			{ mode: config.review.mode, human: dispatch && s.root.repo === OWN_REPO, activity, chain }),
-		async reserved => { const result = await reviewFacts(session, ctx, reserved, intent); observed = result.facts; return receipt(intent, result.externalId, session.now()); });
+		async reserved => {
+			if (provider.kind === "gha") {
+				const out = await ghaReviewOutcome(session, reserved, intent.id, githubClient(session, reserved), "dispatch");
+				if (out.kind === "failed") { failure = out.reason; return receipt(intent, out.externalId, session.now(), "failed"); }
+				observed = out.facts; return receipt(intent, out.externalId, session.now());
+			}
+			const result = await reviewFacts(session, ctx, reserved, intent); observed = result.facts; return receipt(intent, result.externalId, session.now());
+		});
+	if (failure) throw new Error(`La Review ${intent.id} quedó cerrada como fallida: ${failure}. Repetí /omi-work review.`);
 	if (!observed) throw new Error("Review sin hechos observados");
 	const facts = observed;
 	const next = await session.update(ctx, saved => ({ ...saved, lifecycle: recordLifecycleReview(saved.lifecycle, { ...facts, operationId: intent.id, at: session.now() }) }));

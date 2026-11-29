@@ -34,3 +34,10 @@ export async function fixedReviewMaterial(root: string, subject: { repo: string;
  if ((await readReviewGit(root, ["rev-parse", "HEAD"], signal)).trim() !== subject.headSha) throw new Error("HEAD cambió al preparar el material"); signal?.throwIfAborted();
  return { prompt, materialHash: createHash("sha256").update(prompt).digest("hex"), diffBaseSha, fileCount: files.length, complete: eligible && !binary && Buffer.byteLength(prompt) <= MAX_REVIEW_MATERIAL_BYTES };
 }
+/** Por qué un material no es completo, para decírselo a la persona antes de despachar. */
+export function explainIncompleteMaterial(material: ReviewMaterial): string {
+ if (material.fileCount > 1000) return `El diff toca ${material.fileCount} archivos: el tope es 1000`;
+ const bytes = Buffer.byteLength(material.prompt);
+ if (bytes > MAX_REVIEW_MATERIAL_BYTES) return `El diff supera el tope de material de review: ${bytes} bytes > ${MAX_REVIEW_MATERIAL_BYTES}`;
+ return "El diff incluye archivos binarios o sensibles (claves, .env, credenciales) que no se envían a un reviewer: no se puede revisar completo";
+}

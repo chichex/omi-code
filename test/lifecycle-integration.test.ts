@@ -11,6 +11,10 @@ import { inspectCheckout } from "../src/harness/git.ts";
 import { createWorkflow, transition } from "../src/harness/state.ts";
 import { sourceHash, type Evidence, type Plan, type Review, type Workflow, type WorkflowV2 } from "../src/harness/model.ts";
 import { updateWorkflow } from "../src/harness/store.ts";
+import type { LifecycleConfig } from "../src/harness/lifecycle-config.ts";
+import type { LifecyclePorts } from "../src/tui/development-lifecycle.ts";
+import { persistGhaReviewRequest } from "../src/harness/gha-review-io.ts";
+import { fakeRunner } from "./helpers/runner.ts";
 import { DEVELOPMENT_ANCHOR } from "../src/tui/development-session.ts";
 import { lifecycleTrustDir, readLifecycleTrust } from "../src/harness/lifecycle-trust.ts";
 import { developmentFixture } from "./helpers/development.ts";
@@ -32,10 +36,11 @@ function releasePorts() {
   downloadAsset: async (id: number) => id === 10 ? payload : Buffer.from(`${digest}  app-linux-x64.tar.gz\n`), loadReceipt: async () => "{}",
   verifyProbes: async () => ({ health: "not-configured", version: "not-configured" }) };
 }
+let ghaReviewHook: LifecyclePorts["ghaReview"];
 const git = (root: string, ...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 async function setup(t: TestContext, repo = "acme/app", change?: Parameters<typeof lifecycleConfig>[1], work: { plan?: Plan; lenses?: (fingerprint: string) => Review[] } = {}) {
  const kb = memoryKb({ products: [] }); let gh: FakeGitHub | undefined;
- const f = await developmentFixture(t, { kb, repo, github: (args, input) => gh?.handle(args, input), deps: { lifecycle: { ghaShip: () => releasePorts(), pushReadDelays: [0, 0, 0, 0] } } });
+ const f = await developmentFixture(t, { kb, repo, github: (args, input) => gh?.handle(args, input), deps: { lifecycle: { ghaShip: () => releasePorts(), pushReadDelays: [0, 0, 0, 0], ghaReview: (state, id) => ghaReviewHook?.(state, id) } } });
  const root = f.checkout.root;
  await f.write("value.cjs", "module.exports = 2;\n"); await f.write("test.cjs", 'require("node:assert/strict").equal(require("./value.cjs"), 2);\n');
  git(root, "add", "."); git(root, "commit", "-q", "-m", "fix: devolver 2");
@@ -248,4 +253,46 @@ test("push cuya lectura llegó tarde: /omi-work fix relee el PR, confirma sin re
  assert.equal(s.operations.findLast(o => o.kind === "push")?.status, "confirmed"); assert.equal(s.stage, "review"); assert.equal(state.phase, "review");
  assert.equal(f.remote.pushed.get(branch), "0".repeat(40), "reconciliar no empuja"); assert.equal(f.prompts.filter(p => /Push de la corrección al PR #42/.test(p)).length, pushes);
  assert.match(last(f.messages), /ya estaba en el PR/);
+});
+
+// Review GHA: material demasiado grande = fallo conocido y reintentable; una operación incierta se reconcilia leyendo su run.
+const GHA_REVIEW = (b: LifecycleConfig) => { b.review = { mode: "ask", provider: { kind: "gha", workflow: "claude-review.yml", ref: "main", contract: "omi-review-v1" }, timeoutSeconds: 60 }; };
+function ghaReviewPorts(f: Awaited<ReturnType<typeof setup>>["f"], behavior: { artifact?: () => unknown; list?: "ok" | "fail"; dispatches: string[][] }) {
+ return (state: WorkflowV2, id: string): ReturnType<NonNullable<LifecyclePorts["ghaReview"]>> => {
+  const s = enabled(state), op = s.operations.find(o => o.id === id)!, subject = s.subjects.find(x => x.id === op.subjectId)!, workflowSha = "e".repeat(40);
+  const request = { repo: s.root.repo, pr: subject.number, headSha: subject.headSha, baseSha: subject.baseSha, correlationId: op.correlationId, createdAfter: new Date(Date.parse(op.history[0]!.at) - 300000).toISOString(), workflow: { id: 7, path: ".github/workflows/claude-review.yml", ref: "main", sha: workflowSha } };
+  const run = { id: 1001, workflow_id: 7, path: request.workflow.path, head_sha: workflowSha, head_branch: "main", event: "workflow_dispatch", display_title: `omi-review-v1 PR #${subject.number} ${op.correlationId}`, run_attempt: 1, status: "completed", conclusion: "success", created_at: new Date().toISOString(), repository: { full_name: s.root.repo } };
+  const runner = fakeRunner(); const record = runner.run.bind(runner); runner.run = async (command, args, options) => { if (args[0] === "workflow") behavior.dispatches.push(args); return record(command, args, options); };
+  let clock = 0;
+  return { request, ports: { runner, timeoutSeconds: 60, now: () => clock, wait: async () => { clock += 10000; }, signal: AbortSignal.timeout(10000), beforeDispatch: async () => {},
+   recordRequest: input => persistGhaReviewRequest(f.checkout, 42, id, input),
+   listRuns: async () => { if (behavior.list === "fail") throw new Error("GitHub no responde"); return [run]; },
+   loadArtifact: async () => JSON.stringify({ version: 1, contract: "omi-review-v1", repo: request.repo, pr: request.pr, headSha: request.headSha, baseSha: request.baseSha, diffBaseSha: request.baseSha, workflowSha, materialHash: "f".repeat(64), correlationId: request.correlationId, runId: 1001, runAttempt: 1, fileCount: 24, materialComplete: true, state: "complete", verdict: "pass", findings: [], ...(behavior.artifact?.() as object ?? {}) }),
+   currentSubject: async () => ({ repo: request.repo, pr: request.pr, headSha: request.headSha, baseSha: request.baseSha }) } };
+ };
+}
+test("Review GHA con material demasiado grande: queda fallida con su motivo, no incierta, y /omi-work review reintenta", async t => {
+ const { f } = await setup(t, "acme/app", GHA_REVIEW); t.after(() => { ghaReviewHook = undefined; });
+ await f.command("adopt"); const dispatches: string[][] = []; let tooBig = true;
+ ghaReviewHook = ghaReviewPorts(f, { dispatches, artifact: () => tooBig ? { materialComplete: false, state: "incomplete", verdict: "unknown" } : {} });
+
+ await f.command("review");  let s = enabled(await f.state()); const first = s.operations.findLast(o => o.kind === "review");
+ assert.equal(first?.status, "confirmed"); assert.equal(first?.status === "confirmed" && first.receipt.outcome, "failed"); assert.match(last(f.messages), /fallida.*tope de material de review/);
+ assert.equal(dispatches.length, 1);
+ tooBig = false; await f.command("review"); s = enabled(await f.state()); const second = s.operations.findLast(o => o.kind === "review");
+ assert.equal(second?.status === "confirmed" && second.receipt.outcome, "succeeded"); assert.equal(second?.retryOf, first?.id); assert.equal(dispatches.length, 2);
+});
+test("Review GHA incierta con request fijado: /omi-work review lee el run por correlación, la cierra y no despacha otra", async t => {
+ const { f } = await setup(t, "acme/app", GHA_REVIEW); t.after(() => { ghaReviewHook = undefined; });
+ await f.command("adopt"); const dispatches: string[][] = [];
+ ghaReviewHook = ghaReviewPorts(f, { dispatches, list: "fail" });
+ await f.command("review"); let s = enabled(await f.state()); const stuck = s.operations.findLast(o => o.kind === "review");
+ assert.equal(stuck?.status, "unknown"); assert.ok(stuck?.providerRequest); assert.equal(dispatches.length, 1);
+ const prompts = f.prompts.filter(p => /Review del PR #42/.test(p)).length;
+ ghaReviewHook = ghaReviewPorts(f, { dispatches });
+ await f.command("review"); s = enabled(await f.state());
+ const closed = s.operations.filter(o => o.kind === "review"); assert.equal(closed.length, 1, "no hay otra operación"); assert.equal(closed[0]?.status, "confirmed");
+ assert.equal(closed[0]?.status === "confirmed" && closed[0].receipt.outcome, "succeeded"); assert.equal(dispatches.length, 1, "reconciliar no despacha");
+ assert.equal(f.prompts.filter(p => /Review del PR #42/.test(p)).length, prompts, "no pregunta otra vez: sólo lee");
+ assert.ok(s.approvals.some(a => a.subjectId === s.currentSubject && a.state === "approved")); assert.equal(s.budget.attemptsUsed, 1);
 });
