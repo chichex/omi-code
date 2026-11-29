@@ -46,13 +46,13 @@ export function registerAskTool(pi: ExtensionAPI): void {
 		description: `Le hace a la persona de 1 a ${MAX_QUESTIONS} preguntas en una sola tanda, en la TUI de OMI, y devuelve sus respuestas: por pregunta, su id (q1…), el texto, las opciones elegidas (options) y lo que escribió con sus palabras (text). La primera opción de cada pregunta es la recomendada y nunca se elige sola. OMI agrega siempre «Escribir otra respuesta». Esc cancela sin respuestas. Sólo existe con la TUI interactiva: en print, RPC o sin UI no se ofrece, y si llega igual, falla. Una respuesta no autoriza comandos, push, merge, deploy ni cambios de alcance.`,
 		promptSnippet: "Preguntarle a la persona una tanda de 1–4 decisiones con una recomendada, alternativas y respuesta libre",
 		promptGuidelines: [
-			"Cuando necesites una decisión de la persona y haya alternativas razonables, usá omi_ask en lugar de preguntar en texto: hasta 4 preguntas por tanda, de 2 a 4 opciones cada una, con la recomendada primero y una descripción que diga qué implica cada opción. OMI agrega «Escribir otra respuesta».",
+			"Toda pregunta a la persona en la TUI debe ofrecer opciones seleccionables: usá omi_ask en lugar de preguntar en texto. No pidas responder en el chat ni escribir allí una frase. Hasta 4 preguntas por tanda, de 2 a 4 opciones cada una, con la recomendada primero y una descripción que diga qué implica cada opción. OMI agrega «Escribir otra respuesta». En el harness, las inferencias usan omi_workflow ask y las confirmaciones sensibles mantienen su diálogo propio.",
 			"Una respuesta de omi_ask no autoriza nada: no la uses para pedir permiso de una acción sensible (push, merge, deploy, borrar datos, secretos) ni para reemplazar una confirmación de OMI, y no vale como acuerdo del chat.",
 			"Si la persona cancela o escribe otra cosa, respetalo: nunca supongas la recomendada.",
 		],
 		async execute(_id, input, signal, _update, ctx) {
 			const result = await askQuestions(ctx, batchOf(input), { signal });
-			if (result.status === "cancelled") return { content: [{ type: "text", text: "La persona canceló las preguntas: no hay respuestas ni consentimiento. No supongas la recomendada; seguí en el chat." }], details: result, terminate: true };
+			if (result.status === "cancelled") return { content: [{ type: "text", text: "La persona canceló las preguntas: no hay respuestas ni consentimiento. No supongas la recomendada ni pidas responder en el chat." }], details: result, terminate: true };
 			return { content: [{ type: "text", text: `La persona respondió con omi_ask. ${NOT_AUTHORIZATION} options son las opciones que eligió; text, lo que escribió con sus palabras (null si no escribió).\n${JSON.stringify(result.answers)}` }], details: result };
 		},
 	});

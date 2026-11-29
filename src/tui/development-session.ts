@@ -7,7 +7,7 @@ import { Value } from "typebox/value";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Io } from "../cli/io.ts";
 import { processRunner, type Runner } from "../core/exec.ts";
-import { parseWorkflow, type Workflow, type WorkflowV2, type Phase } from "../harness/model.ts";
+import { inferenceOptionsProblem, parseWorkflow, type Workflow, type WorkflowV2, type Phase } from "../harness/model.ts";
 export interface ObservationOrigin { id: string; source: string; epoch: number; phase: Phase; round: number }
 import type { ProfileStage } from "../harness/model-profiles.ts";
 import type { ReadReceipt } from "../harness/references.ts";
@@ -38,6 +38,7 @@ import { LifecycleContinuityHost } from "./development-lifecycle-continuity.ts";
 import { LENS_CALL_POLICY, type LensCallPolicy } from "./development-lens-call.ts";
 import { CHECK_TURN_POLICY, type CheckTurnPolicy } from "../harness/check-queue.ts";
 import { SetupHistory } from "../harness/check-timing.ts";
+import { askInference, inferenceAnswerProblem } from "./development-questions.ts";
 
 export const DEVELOPMENT_ANCHOR = "omi-development-workflow";
 const AnchorSchema = Type.Object({ id: Type.String(), root: Type.String(), issue: Type.Integer({ minimum: 1 }), revision: Type.Integer({ minimum: 0 }), disabled: Type.Optional(Type.Boolean()) });
@@ -190,9 +191,14 @@ export class DevelopmentSession {
 		this.state = await updateWorkflow(checkout, source.number, undefined, () => createWorkflow(source, checkout, randomUUID(), this.now()));
 		this.anchor(); this.emit();
 	}
-	async apply(event: WorkflowEvent, ctx: ExtensionContext): Promise<Workflow> {
+	async apply(event: WorkflowEvent, ctx: ExtensionContext, pending?: { revision: number; guard: () => void }): Promise<Workflow> {
 		return this.serialize(async () => {
+			pending?.guard();
 			const expected = this.current(ctx);
+			if (pending && expected.revision !== pending.revision) throw new Error("El trabajo cambió durante la pregunta");
+			if (event.type === "inferences") for (const inference of event.inferences) {
+				const problem = inferenceOptionsProblem(inference); if (problem) throw new Error(problem);
+			}
 			this.state = await updateWorkflow(expected.checkout, expected.source.number, expected.revision, (saved) => {
 				if (!saved || saved.id !== expected.id) throw new Error("El trabajo cambió o desapareció");
 				return transition(saved, event, this.now());
@@ -360,12 +366,20 @@ export class DevelopmentSession {
 		if (!inference) throw new Error("No existe esa pregunta pendiente");
 		if (!ctx.hasUI) throw new Error("Desambiguar requiere una respuesta humana interactiva");
 		this.emit(`Esperando respuesta · ${id} · ${inference.question}`, true);
+		const guard = this.continuationGuard(ctx);
+		const signal = AbortSignal.any([this.lifecycle.signal, ...(ctx.signal ? [ctx.signal] : [])]);
 		let answer: string | undefined;
-		try { answer = await ctx.ui.input(`${id} · ${inference.question}`, `Recomendada: ${inference.recommended}`, { signal: this.lifecycle.signal }); }
+		try { answer = await askInference(ctx, inference, signal); }
 		finally { this.emit(); }
+		signal.throwIfAborted(); guard();
 		if (!answer?.trim()) return false;
-		if (answer.trim().length > 4000) throw new Error("La respuesta supera 4.000 caracteres; resumila y volvé a responder");
-		await this.apply({ type: "answered", id, answer: answer.trim() }, ctx); return true;
+		const problem = inferenceAnswerProblem(answer);
+		if (problem) throw new Error(problem);
+		const response = answer.trim();
+		await this.assertUnchanged(state, ctx);
+		// La revisión esperada se conserva también dentro de la cola: otra decisión no puede adoptar esta respuesta.
+		await this.apply({ type: "answered", id, answer: response }, ctx, { revision: state.revision, guard: () => { signal.throwIfAborted(); guard(); } });
+		return true;
 	}
 	async stop(ctx: ExtensionContext): Promise<void> {
 		if (this.lockedReason) { await this.leaveLocked(ctx); return; }

@@ -28,8 +28,20 @@ export type Exploration = Static<typeof ExplorationSchema>;
 export const InferenceInputSchema = Type.Object({
 	id: text(32), kind: Type.Union([Type.Literal("what"), Type.Literal("how")]), question: text(), recommended: text(),
 	confidence: Type.Integer({ minimum: 0, maximum: 100 }), irreversible: Type.Boolean(), references: Type.Array(ReferenceSchema, { maxItems: 30 }),
+	// Opcionales: los estados anteriores ofrecen recommended y respuesta libre, sin deducir alternativas de la prosa.
+	options: Type.Optional(Type.Array(Type.Object({ label: text(80), description: text(300) }, { additionalProperties: false }), { minItems: 2, maxItems: 4 })),
+	multiSelect: Type.Optional(Type.Boolean()), freeText: Type.Optional(Type.Boolean()),
 }, { additionalProperties: false });
 export type InferenceInput = Static<typeof InferenceInputSchema>;
+/** Sólo al registrar: los estados legacy siguen siendo legibles sin reinterpretarlos. */
+export function inferenceOptionsProblem(inference: InferenceInput): string | undefined {
+ if (!inference.options) return inference.multiSelect !== undefined || inference.freeText !== undefined ? "multiSelect y freeText requieren options en la inferencia" : undefined;
+ const labels = inference.options.map(option => option.label.trim());
+ if (new Set(labels).size !== labels.length) return "Las opciones de la inferencia deben tener etiquetas únicas";
+ if (labels.includes("Escribir otra respuesta") || labels.includes("Ninguna de las opciones")) return "Las opciones usan una etiqueta reservada por OMI";
+ if (inference.options[0]?.label !== inference.recommended) return "La recomendada debe coincidir con la primera de las opciones";
+ return undefined;
+}
 export const InferenceSchema = Type.Union([
 	Type.Object({ ...InferenceInputSchema.properties, resolution: Type.Literal("pending"), answer: Type.Null() }, { additionalProperties: false }),
 	Type.Object({ ...InferenceInputSchema.properties, resolution: Type.Literal("assumed"), answer: text() }, { additionalProperties: false }),

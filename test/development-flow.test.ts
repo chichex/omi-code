@@ -336,7 +336,9 @@ test("development_flow una respuesta humana demasiado larga se rechaza con un me
 	const f = await developmentFixture(t); await f.start(); await f.readReference();
 	await f.action({ action: "explored", exploration: { references: [{ path: "value.cjs", line: 1, detail: "Valor" }], findings: [], approach: "Corregir", missingFoundation: [], dependencies: [], disposition: "continue", reason: "Existe" } });
 	await f.action({ action: "inferences", inferences: [{ id: "I1", kind: "what", question: "¿Alcance?", recommended: "chico", confidence: 10, irreversible: false, references: [] }] });
-	f.remote.answer = "r".repeat(4001);
-	await assert.rejects(f.action({ action: "ask", id: "I1" }), /4\.000|larga/);
+	// Ahora se valida dentro del editor opcional, antes de cerrar la pregunta.
+	f.uiControl.questions = () => ["2", ..."r".repeat(4001), "\r"];
+	await f.action({ action: "ask", id: "I1" });
+	assert.match(f.asked.at(-1)!.at(-1)!, /4\.000|larga/);
 	assert.equal((await f.state()).inferences[0]?.resolution, "pending");
 });

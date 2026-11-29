@@ -15,6 +15,8 @@ export interface PromptView {
 	/** El texto libre abierto: sus líneas ya dibujadas y el motivo si no valió. */
 	editing: { lines: string[]; error: string; multiline: boolean } | undefined;
 	detailOffset: number;
+	/** Error de la respuesta completa, fuera del editor. */
+	error?: string;
 }
 /** `detailOffset` vuelve acotado al detalle: PgDn de más no se acumula. */
 export interface RenderedPrompt { lines: string[]; detailPage: number; detailOffset: number; overflow: boolean }
@@ -94,7 +96,8 @@ function windowBlocks(theme: Theme, blocks: string[][], focus: number, height: n
 function questionBody(theme: Theme, view: PromptView, question: Question, draft: DraftView, width: number, available: number): Omit<RenderedPrompt, "lines"> & { body: string[] } {
 	const asked = paragraphs(question.question, width).map((line) => theme.style(line, { fg: "text", bold: true }));
 	const detail = question.detail ? paragraphs(question.detail, width).map((line) => theme.fg("text", line)) : [];
-	const editor = view.editing ? [...view.editing.lines, ...(view.editing.error ? wrapTextWithAnsi(theme.fg("warning", `⚠ ${clean(view.editing.error)}`), width) : [])] : [];
+	const editor = view.editing ? [...view.editing.lines, ...(view.editing.error ? wrapTextWithAnsi(theme.fg("warning", `⚠ ${clean(view.editing.error)}`), width) : [])]
+		: view.error ? wrapTextWithAnsi(theme.fg("warning", `⚠ ${clean(view.error)}`), width) : [];
 	const detailMin = Math.min(detail.length, 3);
 	const modes: OptionMode[] = view.editing ? ["bare"] : ["full", "compact", "bare"];
 	const fits = (mode: OptionMode) => asked.length + (detail.length ? detailMin + 1 : 0) + 1 + optionBlocks(theme, question, draft, width, mode).flat().length + editor.length <= available;

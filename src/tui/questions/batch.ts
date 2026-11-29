@@ -24,6 +24,8 @@ export interface Question {
 	readonly detail?: string;
 	readonly options: readonly QuestionOption[];
 	readonly multiSelect: boolean;
+	/** Validación de dominio al enviar, sin descartar las opciones ni el texto del borrador. */
+	readonly validateAnswer?: (answer: QuestionAnswer) => string | undefined;
 	/** La primera opción es la recomendada: se marca y recibe el cursor, pero nunca se elige sola. */
 	readonly recommended: boolean;
 	/** `false` sólo en preguntas internas de respuesta cerrada; las del agente siempre la tienen. */

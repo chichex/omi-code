@@ -10,9 +10,9 @@ import type { ApprovalDocument, ApprovalLine } from "./development-approval.ts";
 import { showApprovalReview } from "./development-approval-view.ts";
 import { updateIssueSection } from "./development-issue.ts";
 import type { DevelopmentSession } from "./development-session.ts";
+import { askReason, MAX_REASON } from "./development-question-inputs.ts";
 
 const TITLE = "Aceptar riesgo de seguridad";
-const MAX_REASON = 2000;
 const line = (text: string): ApprovalLine => ({ kind: "text", text });
 
 // Una revisión parcial no juzgó alguna parte y security no se repite sobre este contenido: aceptar la deja sin revisar.
@@ -57,10 +57,10 @@ export async function acceptRisk(session: DevelopmentSession, ctx: ExtensionCont
 	let reason: string | undefined;
 	try {
 		if (!(await showApprovalReview(ctx, acceptRiskDocument(state, snapshot.head, snapshot.fingerprint, findings, review), cancellation))) return false;
-		reason = (await ctx.ui.input(`${TITLE} · motivo`, "Por qué es aceptable (por ejemplo: preexistente en main, se sigue en #N)", { signal: cancellation }))?.trim();
+		reason = await askReason(ctx, TITLE, cancellation);
 	} finally { session.emit(); }
 	if (!reason) return false;
-	if (reason.length > MAX_REASON) throw new Error(`El motivo es demasiado largo (más de ${MAX_REASON} caracteres); resumilo y volvé a aceptar.`);
+	if (reason.length > MAX_REASON) throw new Error(`El motivo es demasiado largo (más de ${MAX_REASON} caracteres); resumilo.`);
 	// Una revisión larga no acepta un trabajo que avanzó en otra ventana ni un código que cambió mientras tanto.
 	await session.assertUnchanged(state, ctx);
 	const again = await inspectCheckout(state.checkout, session.runner, session.lifecycle.signal);

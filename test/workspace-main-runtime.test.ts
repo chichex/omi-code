@@ -38,7 +38,7 @@ while time.monotonic() - start < 22:
         os.write(fd, b'\\x0b' if os.environ['MAIN_MODE'] == 'original' else b'/omi-workspace\\r'); phase, mark = 5, len(output)
     elif phase == 5 and (b'Volver al repo principal' if os.environ['MAIN_MODE'] == 'original' else b'volver al repo') in output[mark:]:
         open(os.environ['MAIN_ENTER'], 'w').close()
-        os.write(fd, b'\\x1b[B' * ${WORKSPACE_VIEWS.length} + b'\\r' if os.environ['MAIN_MODE'] == 'original' else b'\\r'); phase = 6
+        os.write(fd, b'\\x1b[B' * ${WORKSPACE_VIEWS.length} + b'\\r' if os.environ['MAIN_MODE'] == 'original' else b'\\t\\r'); phase = 6
     elif phase == 6 and os.path.exists(os.environ['MAIN_READY']):
         phase, phase_at = 7, elapsed
     elif phase == 7 and elapsed - phase_at > 0.5:
@@ -126,5 +126,5 @@ export default function(pi) {
 	const mainCount = dirname(first.session) === sessions ? 0 : (await readdir(dirname(first.session))).filter((file) => file.endsWith(".jsonl")).length;
 	assert.equal(sourceCount + mainCount, 2, "una sesión por destino, con --session-dir o con el store default");
 	assert.equal((await readFile(markers.MAIN_EVENTS, "utf8")).trim().split("\n").length, 4, "el no-op en el principal no reemplaza la sesión");
-	assert.match(plain, /Volver al repo principal/); assert.match(plain, /Enter volver al repo/); assert.doesNotMatch(plain, /Extension error|TypeError|exceeds terminal width|Stale extension/);
+	assert.match(plain, /Volver al repo principal/); assert.match(plain, /volver al repo.*Cerrar/); assert.doesNotMatch(plain, /Extension error|TypeError|exceeds terminal width|Stale extension/);
 });

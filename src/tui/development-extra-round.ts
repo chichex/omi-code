@@ -3,9 +3,9 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { MAX_ROUNDS } from "../harness/model.ts";
 import type { DevelopmentSession } from "./development-session.ts";
+import { askReason, MAX_REASON } from "./development-question-inputs.ts";
 
 const TITLE = "Sumar una vuelta";
-const MAX_REASON = 2000;
 
 /** true sólo si la persona sumó la vuelta: un No, un motivo vacío o un trabajo pausado no relanzan al agente. */
 export async function extraRound(session: DevelopmentSession, ctx: ExtensionContext): Promise<boolean> {
@@ -21,11 +21,13 @@ export async function extraRound(session: DevelopmentSession, ctx: ExtensionCont
 	if (!(await session.confirm(ctx, TITLE, `Vuelta ${state.round} de ${state.maxRounds} → de ${next}: suma 1 retry. No borra evidencia, pasos ni aprobación; no acepta riesgos ni corrige nada. Tope: ${MAX_ROUNDS} vueltas.`))) return false;
 	session.emit(`Esperando motivo · ${TITLE}`, true);
 	let reason: string | undefined;
-	try { reason = (await ctx.ui.input(`${TITLE} · motivo`, "Por qué vale otra vuelta (por ejemplo: falta cerrar el destino del proveedor)", { signal: session.lifecycle.signal }))?.trim(); }
+	const cancellation = AbortSignal.any([session.lifecycle.signal, ...(ctx.signal ? [ctx.signal] : [])]);
+	try { reason = await askReason(ctx, TITLE, cancellation); }
 	finally { session.emit(); }
 	if (!reason) return false;
-	if (reason.length > MAX_REASON) throw new Error(`El motivo es demasiado largo (más de ${MAX_REASON} caracteres); resumilo y volvé a sumar la vuelta.`);
+	if (reason.length > MAX_REASON) throw new Error(`El motivo es demasiado largo (más de ${MAX_REASON} caracteres); resumilo.`);
 	await session.assertUnchanged(state, ctx);
+	cancellation.throwIfAborted();
 	const added = await session.apply({ type: "round_added", reason }, ctx);
 	ctx.ui.notify(`Vuelta sumada: vuelta ${added.round} de ${added.maxRounds}, queda ${added.maxRounds - added.round} retry.${added.status === "paused" ? " Seguí con /omi-work resume." : ""}`, "info");
 	return true;
