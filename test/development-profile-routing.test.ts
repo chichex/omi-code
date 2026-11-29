@@ -163,3 +163,22 @@ test("Pi real: un trabajo con perfil fijado cuyo archivo desapareció falla cerr
 	assert.equal(r.requests.length, before);
 	assert.match(r.notices.join(" | "), /perfil fijado/i);
 });
+
+test("Pi real: la marca de perfil fijado vale aunque la rama activa sea anterior a ella", async t => {
+	const r = await runtime(t, normal);
+	r.steps.push(toolCall("read", { path: "value.cjs" }, 1), toolCall("omi_workflow", { action: "explored", exploration: explored }, 2), toolCall("omi_workflow", { action: "inferences", inferences: [] }, 3));
+	const first = await r.open(r.manager);
+	await r.begin(first);
+	first.dispose();
+	const mark = r.manager.getEntries().find(e => e.type === "custom" && e.customType === "omi-development-profile-pinned");
+	assert.ok(mark?.parentId, "el arranque deja la marca");
+	const dir = join(agentDir(r.home), "development-model-profiles");
+	for (const name of await readdir(dir)) if (name.startsWith("work-")) await rm(join(dir, name));
+	const reopened = SessionManager.open(r.manager.getSessionFile()!);
+	reopened.branch(mark.parentId);
+	const second = await r.open(reopened);
+	const before = r.requests.length;
+	await second.prompt("Continuar desde una rama anterior a la marca");
+	assert.equal(r.requests.length, before);
+	assert.match(r.notices.join(" | "), /perfil fijado/i);
+});

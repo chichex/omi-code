@@ -113,8 +113,8 @@ export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentS
 			if (state && state.id !== identity) {
 				blocked = routeFailure;
 				profile = await store.readSelection(await profileWork(state.checkout.commonDir, state.source));
-				// Un trabajo nuevo siempre fija su selección (aun vacía): si ya se vio fijada y el archivo falta, no es un trabajo legado.
-				const seen = ctx.sessionManager.getBranch().some(e => e.type === "custom" && e.customType === PINNED_ENTRY && !!e.data && typeof e.data === "object" && "work" in e.data && e.data.work === state.id);
+				// Un trabajo nuevo siempre fija su selección (aun vacía): si ya se vio fijada y el archivo falta, no es un trabajo legado. La marca se busca en todo el archivo de sesión, no sólo en la rama activa.
+				const seen = ctx.sessionManager.getEntries().some(e => e.type === "custom" && e.customType === PINNED_ENTRY && !!e.data && typeof e.data === "object" && "work" in e.data && e.data.work === state.id);
 				if (profile === undefined && seen) throw new Error("Falta el perfil fijado de este trabajo (se borró o se perdió). No se usa el modelo base en su lugar; revisá ~/.omi/agent/development-model-profiles o salí con /omi-work stop.");
 				if (profile !== undefined && !seen) pi.appendEntry(PINNED_ENTRY, { work: state.id });
 				identity = state.id;
