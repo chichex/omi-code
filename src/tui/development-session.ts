@@ -7,7 +7,7 @@ import { Value } from "typebox/value";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Io } from "../cli/io.ts";
 import { processRunner, type Runner } from "../core/exec.ts";
-import { parseWorkflow, type Workflow, type WorkflowV2, type Phase } from "../harness/model.ts";
+import { inferenceOptionsProblem, parseWorkflow, type Workflow, type WorkflowV2, type Phase } from "../harness/model.ts";
 export interface ObservationOrigin { id: string; source: string; epoch: number; phase: Phase; round: number }
 import type { ReadReceipt } from "../harness/references.ts";
 import { createWorkflow, recipeApprovalHash, transition, type WorkflowEvent } from "../harness/state.ts";
@@ -186,9 +186,14 @@ export class DevelopmentSession {
 		this.state = await updateWorkflow(checkout, source.number, undefined, () => createWorkflow(source, checkout, randomUUID(), this.now()));
 		this.anchor(); this.emit();
 	}
-	async apply(event: WorkflowEvent, ctx: ExtensionContext): Promise<Workflow> {
+	async apply(event: WorkflowEvent, ctx: ExtensionContext, pending?: { revision: number; guard: () => void }): Promise<Workflow> {
 		return this.serialize(async () => {
+			pending?.guard();
 			const expected = this.current(ctx);
+			if (pending && expected.revision !== pending.revision) throw new Error("El trabajo cambió durante la pregunta");
+			if (event.type === "inferences") for (const inference of event.inferences) {
+				const problem = inferenceOptionsProblem(inference); if (problem) throw new Error(problem);
+			}
 			this.state = await updateWorkflow(expected.checkout, expected.source.number, expected.revision, (saved) => {
 				if (!saved || saved.id !== expected.id) throw new Error("El trabajo cambió o desapareció");
 				return transition(saved, event, this.now());
@@ -368,15 +373,8 @@ export class DevelopmentSession {
 		const response = answer.trim();
 		await this.assertUnchanged(state, ctx);
 		// La revisión esperada se conserva también dentro de la cola: otra decisión no puede adoptar esta respuesta.
-		await this.serialize(async () => {
-			signal.throwIfAborted(); guard();
-			if (this.current(ctx).revision !== state.revision) throw new Error("El trabajo cambió durante la pregunta");
-			this.state = await updateWorkflow(state.checkout, state.source.number, state.revision, saved => {
-				if (!saved || saved.id !== state.id) throw new Error("El trabajo cambió o desapareció");
-				return transition(saved, { type: "answered", id, answer: response }, this.now());
-			});
-			this.anchor(); this.emit();
-		}); return true;
+		await this.apply({ type: "answered", id, answer: response }, ctx, { revision: state.revision, guard: () => { signal.throwIfAborted(); guard(); } });
+		return true;
 	}
 	async stop(ctx: ExtensionContext): Promise<void> {
 		if (this.lockedReason) { await this.leaveLocked(ctx); return; }

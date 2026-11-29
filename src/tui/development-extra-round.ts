@@ -3,7 +3,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { MAX_ROUNDS } from "../harness/model.ts";
 import type { DevelopmentSession } from "./development-session.ts";
-import { askReason } from "./development-question-inputs.ts";
+import { askReason, MAX_REASON } from "./development-question-inputs.ts";
 
 const TITLE = "Sumar una vuelta";
 
@@ -25,6 +25,7 @@ export async function extraRound(session: DevelopmentSession, ctx: ExtensionCont
 	try { reason = await askReason(ctx, TITLE, cancellation); }
 	finally { session.emit(); }
 	if (!reason) return false;
+	if (reason.length > MAX_REASON) throw new Error(`El motivo es demasiado largo (más de ${MAX_REASON} caracteres); resumilo.`);
 	await session.assertUnchanged(state, ctx);
 	cancellation.throwIfAborted();
 	const added = await session.apply({ type: "round_added", reason }, ctx);

@@ -3,6 +3,8 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { askQuestions, canAsk } from "./questions/ask.ts";
 
+export const MAX_REASON = 2000;
+
 async function captureText(ctx: ExtensionContext, options: { title: string; header: string; detail: string; cancel: string; maxLength?: number }, signal: AbortSignal): Promise<string | undefined> {
 	const result = await askQuestions(ctx, { title: options.title, questions: [{
 		id: "text", header: options.header, question: options.title, detail: options.detail,
@@ -16,7 +18,7 @@ async function captureText(ctx: ExtensionContext, options: { title: string; head
 }
 
 export function askReason(ctx: ExtensionContext, title: string, signal: AbortSignal): Promise<string | undefined> {
-	return captureText(ctx, { title: `${title} · motivo`, header: "Motivo", detail: "Escribí el motivo para continuar. No acepta riesgos ni suma vueltas sin la confirmación anterior. Un motivo vacío no continúa.", cancel: "Cancelar", maxLength: 2000 }, signal);
+	return captureText(ctx, { title: `${title} · motivo`, header: "Motivo", detail: "Escribí el motivo para continuar. No acepta riesgos ni suma vueltas sin la confirmación anterior. Un motivo vacío no continúa.", cancel: "Cancelar", maxLength: MAX_REASON }, signal);
 }
 
 /** RPC conserva el diálogo de texto de Pi; sólo la TUI puede montar opciones propias. */

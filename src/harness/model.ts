@@ -33,6 +33,15 @@ export const InferenceInputSchema = Type.Object({
 	multiSelect: Type.Optional(Type.Boolean()), freeText: Type.Optional(Type.Boolean()),
 }, { additionalProperties: false });
 export type InferenceInput = Static<typeof InferenceInputSchema>;
+/** Sólo al registrar: los estados legacy siguen siendo legibles sin reinterpretarlos. */
+export function inferenceOptionsProblem(inference: InferenceInput): string | undefined {
+ if (!inference.options) return undefined;
+ const labels = inference.options.map(option => option.label.trim());
+ if (new Set(labels).size !== labels.length) return "Las opciones de la inferencia deben tener etiquetas únicas";
+ if (labels.includes("Escribir otra respuesta") || labels.includes("Ninguna de las opciones")) return "Las opciones usan una etiqueta reservada por OMI";
+ if (inference.options[0]?.label !== inference.recommended) return "La recomendada debe coincidir con la primera de las opciones";
+ return undefined;
+}
 export const InferenceSchema = Type.Union([
 	Type.Object({ ...InferenceInputSchema.properties, resolution: Type.Literal("pending"), answer: Type.Null() }, { additionalProperties: false }),
 	Type.Object({ ...InferenceInputSchema.properties, resolution: Type.Literal("assumed"), answer: text() }, { additionalProperties: false }),

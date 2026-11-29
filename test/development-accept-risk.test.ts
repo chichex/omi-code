@@ -62,6 +62,15 @@ test("development_accept_risk la persona revisa los hallazgos en la TUI, da el m
 	assert.match(f.remote.prBody, /^ {2}- \*\*Seguridad:\*\* ❌ fail · riesgo aceptado por una persona$/m);
 });
 
+test("development_accept_risk rechaza motivo largo devuelto por un backend sin validador", async (t) => {
+	const f = await insecure(t), original = f.context.ui.custom;
+	let calls = 0;
+	f.context.ui.custom = (async (...args: Parameters<typeof original>) => ++calls === 1 ? original(...args) : { status: "answered", answers: [{ id: "text", options: [], text: "x".repeat(2001) }] }) as typeof original;
+	await f.command("accept-risk");
+	assert.equal(accepted(await f.state())?.length ?? 0, 0);
+	assert.ok(f.messages.some((message) => /motivo es demasiado largo/.test(message)), JSON.stringify(f.messages));
+});
+
 test("development_accept_risk una sesión nueva con el trabajo pausado y el vínculo atrasado acepta el riesgo sin reanudar ni relanzar al agente", async (t) => {
 	const f = await insecure(t);
 	await f.action({ action: "pause", reason: "El blocker es preexistente: lo decide una persona" });

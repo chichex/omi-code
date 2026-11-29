@@ -6,9 +6,9 @@ import { acceptObservedMerge } from "../../src/harness/lifecycle-land.ts";
 import { createWorkflow } from "../../src/harness/state.ts";
 import { sourceHash } from "../../src/harness/model.ts";
 
-export function questionShipping() {
+export function questionShipping(provider: "omi" | "gha" = "omi") {
 	const repo = "acme/app", at = "2026-01-01T00:00:00Z", head = "b".repeat(40), base = "a".repeat(40);
-	const target = defaultLifecycleTarget({ id: "api", mode: "auto", timeoutSeconds: 60, provider: { kind: "omi", service: "api", environment: "stage", mode: "observe" }, evidence: { kind: "omi", health: { path: "/health", status: 200 }, version: { path: "/version", versionField: "version", commitField: "commit" } } });
+	const target = provider === "gha" ? defaultLifecycleTarget({ id: "release", timeoutSeconds: 60, provider: { kind: "gha", workflow: "release.yml", ref: "main", mode: "observe", contract: "github-release" }, evidence: { kind: "github-release", assets: ["app-linux-x64.tar.gz"], checksumsAsset: "checksums.txt" } }) : defaultLifecycleTarget({ id: "api", mode: "auto", timeoutSeconds: 60, provider: { kind: "omi", service: "api", environment: "stage", mode: "observe" }, evidence: { kind: "omi", health: { path: "/health", status: 200 }, version: { path: "/version", versionField: "version", commitField: "commit" } } });
 	assert.ok("target" in target);
 	const block = defaultLifecycleConfig(repo, "main"); block.ship = { status: "configured", targets: [target.target] };
 	const pin = { key: { kbUrl: "https://kb.example.test/mcp", product: "app", repo }, accepted: { block, blockHash: lifecycleHash(block), docId: "pin", author: "Ada", date: at, acceptedAt: at } };

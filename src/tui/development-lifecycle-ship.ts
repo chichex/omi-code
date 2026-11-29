@@ -24,13 +24,14 @@ function describe(target: LifecycleTarget): string {
 	return p.kind === "gha" ? `${p.mode === "dispatch" ? "Dispara" : "Observa"} ${p.workflow}@${p.ref} · evidencia ${target.evidence.kind}` : `OMI ${p.service}/${p.environment} · ${p.mode} · health/version y origen del commit`;
 }
 async function verify(session: DevelopmentSession, ctx: ExtensionContext, reserved: WorkflowV2, operationId: string, target: LifecycleTarget): Promise<ShipVerification> {
-	const signal = AbortSignal.any([session.lifecycle.signal, ...(ctx.signal ? [ctx.signal] : [])]), store = { checkout: reserved.checkout, issue: reserved.source.number, operationId };
+	const signal = session.lifecycle.signal, store = { checkout: reserved.checkout, issue: reserved.source.number, operationId };
 	if (target.provider.kind === "gha") {
 		const ports = session.lifecyclePorts.ghaShip?.(reserved, operationId) ?? createGhaShipPorts(reserved, operationId, { client: githubClient(session, reserved), signal, ...(session.githubRunner ? { runner: session.githubRunner } : {}), beforeDispatch: async () => {}, workflowStore: store });
 		if (target.evidence.kind === "github-release") return verifyGhaRelease(reserved, operationId, ports);
 		return target.provider.mode === "dispatch" ? dispatchGhaShip(reserved, operationId, ports) : observeGhaShipReceipt(reserved, operationId, ports);
 	}
-	const version = await askDeployedVersion(ctx, `${target.provider.service}/${target.provider.environment}`, signal);
+	const questionSignal = AbortSignal.any([signal, ...(ctx.signal ? [ctx.signal] : [])]);
+	const version = await askDeployedVersion(ctx, `${target.provider.service}/${target.provider.environment}`, questionSignal);
 	if (!version) return { state: "unknown", proof: null, reason: "Sin versión a verificar: no se consultó OMI" };
 	const omi = session.lifecyclePorts.omi?.(ctx);
 	const runtime = omi?.runtime ?? { io: { ...session.io, cwd: reserved.checkout.root }, runner: session.runner, guard: tuiGuard({ stageAuthorized: false }, ctx.hasUI ? ctx.ui : undefined), signal };

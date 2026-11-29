@@ -39,9 +39,9 @@ export class ApprovalReview implements Component {
 		const lines = this.cache.lines;
 		const actions = ["Aprobar", "Volver sin aprobar"].map((label, index) => this.selectedAction === index ? theme.style(`› ${label}`, { fg: "accent", bold: true }) : theme.fg("muted", label)).join(" · ");
 		const footer = [actions,
-			width < 64 ? modalHint(theme, "Tab/⇧Tab · Enter · Ctrl+S · Esc", "")
+			width < 70 ? modalHint(theme, "Tab/⇧Tab · Enter · Ctrl+S · Esc", "")
 				: modalHint(theme, "Ctrl+S", "aprobar") + " · " + modalHint(theme, "Esc", "volver") + " · Tab/⇧Tab elegir · Enter confirmar",
-			modalHint(theme, "←→", "secciones") + " · " + modalHint(theme, "↑↓", "scroll") + (width < 64 ? "" : " · PgUp/PgDn · Home/End · 1–9 ir")];
+			modalHint(theme, "←→", "secciones") + " · " + modalHint(theme, "↑↓", "scroll") + (width < 70 ? "" : " · PgUp/PgDn · Home/End · 1–9 ir")];
 		this.pageSize = modalBodyRows(rows(), footer.length); this.lastOffset = Math.max(0, lines.length - this.pageSize); this.offset = Math.min(this.offset, this.lastOffset);
 		const position = `${this.offset + 1}–${Math.min(lines.length, this.offset + this.pageSize)}/${lines.length}`;
 		return modalLines(theme, document.title, lines.slice(this.offset, this.offset + this.pageSize).map((l) => l.kind === "heading" ? theme.style(l.text, { fg: "accent", bold: true }) : theme.fg(l.kind === "command" ? "toolOutput" : "text", l.text)), width,

@@ -4,6 +4,7 @@ import { test, type TestContext } from "node:test";
 import { Value } from "typebox/value";
 import { InferenceInputSchema, parseWorkflow } from "../src/harness/model.ts";
 import { developmentFixture } from "./helpers/development.ts";
+import { DevelopmentSession } from "../src/tui/development-session.ts";
 import { KEYS, typed } from "./helpers/questions.ts";
 
 const legacy = { id: "Q1", kind: "what", question: "¿Qué alcance cubrimos?", recommended: "Sólo el bug", confidence: 20, irreversible: false, references: [] };
@@ -54,12 +55,53 @@ test("inferencias: selección múltiple explícita y respuesta libre opcional", 
  assert.equal((await f.state()).inferences[0]?.answer, "Sólo el bug\nBug y refactor");
 });
 
-test("inferencias: confirmar selección múltiple vacía es una respuesta explícita, no cancelación", async t => {
+test("inferencias: Enter vacío sigue pendiente hasta elegir Ninguna explícitamente", async t => {
  const f = await pending(t, { ...choices, multiSelect: true, freeText: false });
+ const before = await f.state();
  f.uiControl.questions = () => [KEYS.enter];
+ await f.action({ action: "ask", id: "Q1" });
+ assert.deepEqual(await f.state(), before);
+ assert.match(f.asked[0]!.join("\n"), /Elegí.*Ninguna/);
+ f.uiControl.questions = screen => { assert.match(screen, /Ninguna de las opciones/); return ["3", KEYS.enter]; };
  await f.action({ action: "ask", id: "Q1" });
  assert.equal((await f.state()).inferences[0]?.answer, "Ninguna de las opciones");
  assert.equal((await f.state()).inferences[0]?.resolution, "answered");
+});
+
+test("inferencias: valida opciones al registrar sin escribir estado inválido", async t => {
+ for (const invalid of [
+  { ...choices, options: [choices.options[0]!, choices.options[0]!] },
+  { ...choices, recommended: "No existe" },
+  { ...choices, recommended: "Bug y refactor" },
+ ]) {
+  await assert.rejects(pending(t, invalid), /opciones|recomendada/i);
+ }
+});
+
+test("inferencias: límite combinado inline conserva el texto para corregirlo", async t => {
+ const f = await pending(t, { ...choices, multiSelect: true });
+ const text = "x".repeat(3990);
+ f.uiControl.questions = () => ["1", "4", ...typed(text), KEYS.enter, KEYS.enter, "1", KEYS.enter];
+ await f.action({ action: "ask", id: "Q1" });
+ const screens = f.asked[0]!;
+ assert.match(screens.join("\n"), /4.000/);
+ assert.equal((await f.state()).inferences[0]?.answer, text);
+});
+
+test("inferencias: answered usa apply y no adopta una revisión encolada distinta", async t => {
+ const original = DevelopmentSession.prototype.apply;
+ let answered = 0;
+ t.mock.method(DevelopmentSession.prototype, "apply", async function (this: DevelopmentSession, ...args: Parameters<typeof original>) {
+  if (args[0].type === "answered") {
+   answered++;
+   await original.call(this, { type: "pause", reason: "Cambió en la cola" }, args[1]);
+  }
+  return original.apply(this, args);
+ });
+ const f = await pending(t); f.uiControl.questions = () => ["1"];
+ await assert.rejects(f.action({ action: "ask", id: "Q1" }), /cambió/i);
+ assert.equal(answered, 1);
+ assert.equal((await f.state()).inferences[0]?.resolution, "pending");
 });
 
 test("inferencias: cancelar o abortar deja la pregunta pendiente sin elegir la recomendada", async t => {

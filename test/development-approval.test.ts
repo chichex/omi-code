@@ -123,7 +123,7 @@ for (const name of ["dark", "light"] as const) test(`aprobación: geometría, sc
 		assert.ok(lines.length <= Math.floor(rows * .9), `${width}x${rows}: ${lines.length}`);
 		assert.ok(lines.every((l) => visibleWidth(l) <= width));
 		const footer = plain(lines.slice(-4));
-		if (width < 64) assert.match(footer, /Tab.*Enter.*Ctrl\+S.*Esc/, "los atajos para elegir, confirmar y cancelar siguen visibles");
+		if (width < 70) assert.match(footer, /Tab.*Enter.*Ctrl\+S.*Esc/, "los atajos para elegir, confirmar y cancelar siguen visibles");
 		else assert.match(footer, /Ctrl\+S.*aprobar.*Esc.*volver/);
 		assert.match(footer, /secciones.*↑↓/);
 		return lines;
@@ -134,7 +134,7 @@ for (const name of ["dark", "light"] as const) test(`aprobación: geometría, sc
 	for (let i = 0; i < commandsIndex; i++) modal.handleInput("\x1b[C");
 	const first = fits(72); assert.match(plain(first), /Pruebas/);
 	modal.handleInput("\x1b[F"); const last = fits(72); assert.match(plain(last), /LINE_79/);
-	for (const [width, height] of [[132, 40], [72, 24], [99, 32], [36, 16], [132, 40]]) { rows = height!; fits(width!); }
+	for (const [width, height] of [[132, 40], [72, 24], [64, 24], [66, 24], [99, 32], [36, 16], [132, 40]]) { rows = height!; fits(width!); }
 	rows = 24; modal.handleInput("\x1b[H"); assert.equal(plain(fits(72)), plain(first));
 	modal.handleInput("\x1b[6~"); assert.notEqual(plain(fits(72)), plain(first));
 	modal.handleMouse({ type: "wheel", wheelDelta: 10000 } as never); assert.match(plain(fits(72)), /LINE_79/);

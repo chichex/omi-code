@@ -28,7 +28,8 @@ for (const name of ["dark", "light"]) test(`detalle: footer real, scroll íntegr
 		rows = height!; const lines = modal.render(width!);
 		assert.ok(lines.length <= Math.floor(rows * .9)); assert.ok(lines.every((line) => visibleWidth(line) <= width!));
 		const plain = lines.map(stripTerminalSequences).join("\n");
-		assert.match(plain, /iniciar trabajo.*Cerrar/); assert.match(plain, /Tab.*Enter/);
+		assert.match(plain, /iniciar trabajo.*Cerrar/); assert.match(plain, /Tab.*Enter.*Esc/);
+		assert.match(plain, /1–\d+\/80/, "la posición sigue visible sin truncar al achicar");
 		modal.handleInput("\x1b[F"); assert.match(modal.render(width!).map(stripTerminalSequences).join("\n"), /LINE_79/);
 		modal.handleInput("\x1b[H"); assert.match(modal.render(width!).map(stripTerminalSequences).join("\n"), /LINE_0/);
 	}

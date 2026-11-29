@@ -47,9 +47,10 @@ export class OmiInfoModal implements Component {
 		const scroll = this.lastOffset ? ` · ${modalHint(theme, width < 70 ? "↑↓" : "↑↓ / PgUp PgDn", width < 70 ? position : `desplazar · ${position}`)}` : "";
 		const footer = this.options.confirmLabel ? [
 			[this.options.confirmLabel, "Cerrar"].map((label, index) => this.selectedAction === index ? theme.style(`› ${text(label)}`, { fg: "accent", bold: true }) : theme.fg("muted", text(label))).join(" · "),
-			modalHint(theme, "Tab/⇧Tab", "elegir") + " · " + modalHint(theme, "Enter", "confirmar") + " · " + modalHint(theme, "Esc", "cerrar") + scroll,
+			width < 80 ? modalHint(theme, "Tab", "elegir") + " · Enter · " + modalHint(theme, "Esc", "cerrar")
+				: modalHint(theme, "Tab/⇧Tab", "elegir") + " · " + modalHint(theme, "Enter", "confirmar") + " · " + modalHint(theme, "Esc", "cerrar"),
 		] : [modalHint(theme, width < 70 ? "Esc" : "Esc / Enter", "cerrar") + scroll];
-		return modalLines(theme, title, lines.slice(this.offset, this.offset + this.pageSize), width, { ...this.options, footer });
+		return modalLines(theme, title, lines.slice(this.offset, this.offset + this.pageSize), width, { ...this.options, ...(this.options.confirmLabel && this.lastOffset ? { subtitle: `${position} · ↑↓ desplazar${this.options.subtitle ? ` · ${this.options.subtitle}` : ""}` } : {}), footer });
 	}
 	handleInput(data: string): void {
 		if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) { this.options.done(); return; }
