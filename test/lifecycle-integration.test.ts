@@ -35,7 +35,7 @@ function releasePorts() {
 const git = (root: string, ...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 async function setup(t: TestContext, repo = "acme/app", change?: Parameters<typeof lifecycleConfig>[1], work: { plan?: Plan; lenses?: (fingerprint: string) => Review[] } = {}) {
  const kb = memoryKb({ products: [] }); let gh: FakeGitHub | undefined;
- const f = await developmentFixture(t, { kb, repo, github: (args, input) => gh?.handle(args, input), deps: { lifecycle: { ghaShip: () => releasePorts() } } });
+ const f = await developmentFixture(t, { kb, repo, github: (args, input) => gh?.handle(args, input), deps: { lifecycle: { ghaShip: () => releasePorts(), pushReadDelays: [0, 0, 0, 0] } } });
  const root = f.checkout.root;
  await f.write("value.cjs", "module.exports = 2;\n"); await f.write("test.cjs", 'require("node:assert/strict").equal(require("./value.cjs"), 2);\n');
  git(root, "add", "."); git(root, "commit", "-q", "-m", "fix: devolver 2");
@@ -219,4 +219,33 @@ test("onboarding: el detector lee al abrir la sesión, la oferta aparece al entr
  assert.deepEqual(await readLifecycleTrust(lifecycleTrustDir(f.home), { kbUrl: kb.url, product: "app", repo: "acme/app" }), { kind: "missing" }, "Esc no acepta ni posterga");
  assert.equal(kb.calls.filter(c => c.tool === "guardar").length, 0, "Esc no escribe la KB");
  assert.equal((await f.state()).phase, "explore", "el harness sigue igual");
+});
+
+test("push cuya lectura llegó tarde: /omi-work fix relee el PR, confirma sin repetir el push y sigue a Review", async t => {
+ const { f, gh, head, branch } = await setup(t);
+ await f.command("adopt");
+ gh.inline.push({ id: 501, body: "Falta cubrir el valor 3", commit_id: head, path: "value.cjs", line: 1 });
+ await f.command("review"); await f.command("fix");
+ await f.action({ action: "step", id: "C2" });
+ await f.write("test.cjs", 'require("node:assert/strict").equal(require("./value.cjs"), 3);\n');
+ await f.invoke("omi_workflow_check", { kind: "red", command: "node test.cjs", stepId: "C2" });
+ await f.write("value.cjs", "module.exports = 3;\n");
+ await f.invoke("omi_workflow_check", { kind: "green", command: "node test.cjs", stepId: "C2" });
+ await f.invoke("omi_workflow_commit", { stepId: "C2", message: "fix: cubrir el valor 3", paths: ["value.cjs", "test.cjs"] });
+ await f.invoke("omi_workflow_check", { kind: "verification", command: "node test.cjs", caseId: "D1" });
+ await f.action({ action: "verified" });
+ // GitHub todavía muestra el HEAD viejo: el push llegó pero la lectura no lo ve.
+ gh.pull.head = () => head;
+ await f.command("fix");
+ const newHead = git(f.checkout.root, "rev-parse", "HEAD"); assert.equal(f.remote.pushed.get(branch), newHead);
+ let s = enabled(await f.state()); const stuck = s.operations.findLast(o => o.kind === "push"); assert.equal(stuck?.status, "pending"); assert.ok(stuck?.pushRequest);
+ assert.match(last(f.messages), /No se repite el push/);
+ const pushes = f.prompts.filter(p => /Push de la corrección al PR #42/.test(p)).length; assert.equal(pushes, 1);
+ // Ya se ve el HEAD nuevo: el mismo comando reconcilia, sin otra pregunta de push ni otro envío.
+ gh.pull.head = () => newHead; f.remote.pushed.set(branch, "0".repeat(40));
+ await f.command("fix");
+ const state = await f.state(); s = enabled(state);
+ assert.equal(s.operations.findLast(o => o.kind === "push")?.status, "confirmed"); assert.equal(s.stage, "review"); assert.equal(state.phase, "review");
+ assert.equal(f.remote.pushed.get(branch), "0".repeat(40), "reconciliar no empuja"); assert.equal(f.prompts.filter(p => /Push de la corrección al PR #42/.test(p)).length, pushes);
+ assert.match(last(f.messages), /ya estaba en el PR/);
 });

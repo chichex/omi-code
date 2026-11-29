@@ -11,7 +11,7 @@ import { inspectCheckout } from "../harness/git.ts";
 import { currentCorrection } from "../harness/execution-scope.ts";
 import { disposeLifecycleFinding, reserveLifecycleOperation, type EnabledLifecycle } from "../harness/lifecycle-state.ts";
 import { preparePostPrCorrection, activatePostPrCorrection, verifyPostPrCorrection } from "../harness/lifecycle-corrections.ts";
-import { pushPostPrCorrection, acceptCorrectionPush } from "../harness/correction-push.ts";
+import { pushPostPrCorrection, acceptCorrectionPush, reconcileCorrectionPush } from "../harness/correction-push.ts";
 import { currentLifecyclePin } from "../harness/lifecycle-budget.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 import { currentSubject, decide, enabledWork, githubClient, LifecycleDeclined, newIntent } from "./development-lifecycle.ts";
@@ -105,7 +105,7 @@ async function push(session: DevelopmentSession, ctx: ExtensionContext, options:
 		return { ...saved, lifecycle: reserveLifecycleOperation(saved.lifecycle, intent, decision, session.owner, session.now()) };
 	});
 	const snapshot = async () => { const snap = await inspectCheckout(state.checkout, session.runner, signal); return { head: snap.head, fingerprint: snap.fingerprint, branch: snap.branch, clean: snap.clean, ancestor: await ancestor(session, state, round.startHead, snap.head) }; };
-	const result = await pushPostPrCorrection(reserved, intent.id, { ...(session.githubRunner ? { runner: session.githubRunner } : {}), signal, beforePush: async () => {},
+	const result = await pushPostPrCorrection(reserved, intent.id, { ...(session.githubRunner ? { runner: session.githubRunner } : {}), signal, beforePush: async () => {}, ...(session.lifecyclePorts.pushReadDelays ? { readDelays: session.lifecyclePorts.pushReadDelays } : {}),
 		repository: abort => client.json(`repos/${client.repo}`, abort), currentPr: abort => client.json(`repos/${client.repo}/pulls/${subject.number}`, abort), snapshot,
 		workflowStore: { checkout: state.checkout, issue: state.source.number, operationId: intent.id } });
 	await session.reload(ctx);
@@ -113,6 +113,22 @@ async function push(session: DevelopmentSession, ctx: ExtensionContext, options:
 	const observed = await client.json(`repos/${client.repo}/pulls/${subject.number}`, signal);
 	await session.update(ctx, saved => acceptCorrectionPush(saved, intent.id, observed, session.now()));
 	ctx.ui.notify(`Push al mismo PR confirmado. Corré /omi-work review sobre el HEAD nuevo.\n${session.status()}`, "info");
+}
+/** Un push pending/unknown con request reclamado se cierra releyendo el PR; jamás se repite sin ese paso. null si no hay nada que cerrar. */
+export async function reconcilePendingPush(session: DevelopmentSession, ctx: ExtensionContext): Promise<"accepted" | "failed" | null> {
+	const { state, s } = enabledWork(session, ctx), op = s.operations.findLast(o => o.kind === "push" && o.status !== "confirmed");
+	if (!op) return null;
+	if (!op.pushRequest) throw new Error(`El push ${op.id} quedó reservado sin llegar a reclamar el envío: no hay HEAD que leer. Cerralo con /omi-work stop y seguí a mano.`);
+	const client = githubClient(session, state), observed = await client.json(`repos/${client.repo}/pulls/${op.pushRequest.pr}`, session.lifecycle.signal);
+	let outcome = "failed" as "accepted" | "failed";
+	await session.update(ctx, saved => {
+		const result = reconcileCorrectionPush(saved, op.id, observed, session.now());
+		if (result.status === "uncertain") throw new Error(result.reason);
+		outcome = result.status; return result.state;
+	});
+	ctx.ui.notify(outcome === "accepted" ? `El push ya estaba en el PR (HEAD ${op.pushRequest.head.slice(0, 12)}): confirmado por lectura, sin repetirlo. Corré /omi-work review sobre el HEAD nuevo.\n${session.status()}`
+		: `El push no llegó: el PR sigue en ${op.pushRequest.beforeHead.slice(0, 12)}. Quedó como fallido; /omi-work fix lo reintenta.\n${session.status()}`, "info");
+	return outcome;
 }
 /** Usa sólo el modelo seleccionado y un diff fijo; sin tools/settings/conversación del implementador. */
 export async function assessLifecycleCorrectionScope(session: DevelopmentSession, ctx: ExtensionContext): Promise<CorrectionScopeAssessment> {
@@ -129,6 +145,7 @@ export async function assessLifecycleCorrectionScope(session: DevelopmentSession
 }
 /** Verifica la corrección terminada en PR (o toma la ya verificada) y la publica en el mismo PR. No abre rondas. */
 export async function pushLifecycleCorrection(session: DevelopmentSession, ctx: ExtensionContext, options: PushOptions): Promise<void> {
+	if (await reconcilePendingPush(session, ctx)) return;
 	const { state, s } = enabledWork(session, ctx); const round = currentCorrection(state);
 	if (round?.status === "coding" && state.phase === "pr") {
 		const snap = await inspectCheckout(state.checkout, session.runner, session.lifecycle.signal), subject = currentSubject(s);
@@ -140,6 +157,7 @@ export async function pushLifecycleCorrection(session: DevelopmentSession, ctx: 
 }
 /** true si quedó una ronda activa para el agente (el host la continúa con el turno). */
 export async function fixLifecycle(session: DevelopmentSession, ctx: ExtensionContext, options: { source: "manual" | "chain"; chain?: ChainConsent | undefined } = { source: "manual" }): Promise<boolean> {
+	if (await reconcilePendingPush(session, ctx)) return false;
 	const { state, s } = enabledWork(session, ctx); const round = currentCorrection(state);
 	if (round?.status === "coding" && state.phase !== "pr") throw new Error("La corrección sigue en curso: el agente termina el paso con rojo, verde, commit y verified; después /omi-work fix verifica y pide el push.");
 	if (round?.status === "coding" || round?.status === "verified") { await pushLifecycleCorrection(session, ctx, options); return false; }

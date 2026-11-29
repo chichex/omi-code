@@ -13,7 +13,7 @@ import * as life from "../src/harness/lifecycle-state.ts";
 import { fakeRunner } from "./helpers/runner.ts";
 import { Value } from "typebox/value";
 import { CorrectionPushRequestSchema } from "../src/harness/correction-schema.ts";
-import { pushPostPrCorrection, acceptCorrectionPush } from "../src/harness/correction-push.ts";
+import { pushPostPrCorrection, acceptCorrectionPush, reconcileCorrectionPush } from "../src/harness/correction-push.ts";
 import { adoptPostPrWorkflow, preparePostPrCorrection, activatePostPrCorrection, verifyPostPrCorrection, retryPostPrCorrection } from "../src/harness/lifecycle-corrections.ts";
 import { SECURITY_ACCEPTED_REPEAT } from "../src/harness/security-convergence.ts";
 const at = "2026-01-01T00:00:00Z", repo = "acme/app", base = "a".repeat(40), head = "b".repeat(40), nextHead = "d".repeat(40), fingerprint = "c".repeat(64), nextFingerprint = "e".repeat(64);
@@ -246,4 +246,40 @@ test("sin permiso vivo, HEAD remoto ajeno o PR mergeado no muta ni abre otro PR"
   if (problem === "default-branch") p.repository = async () => ({ full_name: repo, default_branch: "feat/work" });
   await assert.rejects(pushPostPrCorrection(r, "push1", p)); assert.equal(p.runner.commands.filter(c => c.args.includes("push")).length, 0); assert.equal(p.claims(), 0);
  }
+});
+
+// Reconciliación del push: leer el PR, nunca repetir el push (caso real: la API tardó en reflejar el HEAD nuevo).
+const prAt = (sha: string, state = "open") => ({ number: 42, state, draft: true, merged: false, merge_commit_sha: null, head: { sha, ref: "feat/work", repo: { full_name: repo } }, base: { sha: base, ref: "main", repo: { full_name: repo } } });
+async function pushedButUnseen(delays: number[] = []) {
+ const r = pushing(), p = pushPorts(r), seenAfterPush: number[] = [], waits: number[] = [];
+ const stale = { ...p, currentPr: async () => { if (p.runner.commands.some(c => c.args.includes("push"))) seenAfterPush.push(1); return prAt(head); }, wait: async (ms: number) => { waits.push(ms); }, readDelays: delays };
+ const result = await pushPostPrCorrection(r, "push1", stale);
+ return { r, p, result, reads: seenAfterPush.length, waits };
+}
+test("push sin HEAD visible: lee el PR varias veces con espera y recién entonces queda incierto, sin repetir el push", async () => {
+ const { p, result, reads, waits } = await pushedButUnseen([10, 20, 30, 40]);
+ assert.equal(result.status, "unknown"); assert.equal(reads, 5); assert.deepEqual(waits, [10, 20, 30, 40]); assert.equal(p.runner.commands.filter(c => c.args.includes("push")).length, 1);
+});
+test("push cuyo HEAD aparece en la tercera lectura se confirma", async () => {
+ const r = pushing(), p = pushPorts(r); let after = 0;
+ const result = await pushPostPrCorrection(r, "push1", { ...p, wait: async () => {}, readDelays: [1, 1, 1, 1],
+  currentPr: async () => { if (!p.runner.commands.some(c => c.args.includes("push"))) return prAt(head); return prAt(++after >= 3 ? nextHead : head); } });
+ assert.equal(result.status, "confirmed"); assert.equal(after, 3);
+});
+test("reconciliar un push pendiente: el HEAD nuevo en el PR lo confirma y pasa a Review", async () => {
+ const { r } = await pushedButUnseen(); const op = r.lifecycle.status === "enabled" ? r.lifecycle.operations.find(o => o.id === "push1") : undefined; assert.equal(op?.status, "pending"); assert.ok(op?.pushRequest);
+ const out = reconcileCorrectionPush(r, "push1", prAt(nextHead), at); assert.equal(out.status, "accepted");
+ if (out.status === "accepted" && out.state.lifecycle.status === "enabled") { assert.equal(out.state.phase, "review"); assert.equal(out.state.lifecycle.stage, "review"); const done = out.state.lifecycle.operations.find(o => o.id === "push1"); assert.equal(done?.status === "confirmed" && done.receipt.outcome, "succeeded"); }
+});
+test("reconciliar un push pendiente: HEAD anterior con el PR abierto lo confirma como fallido y habilita el retry normal", async () => {
+ const { r } = await pushedButUnseen(); const out = reconcileCorrectionPush(r, "push1", prAt(head), at); assert.equal(out.status, "failed");
+ assert.ok(out.status === "failed" && out.state.lifecycle.status === "enabled"); if (out.status !== "failed" || out.state.lifecycle.status !== "enabled") return;
+ const failed = out.state.lifecycle.operations.find(o => o.id === "push1"); assert.equal(failed?.status === "confirmed" && failed.receipt.outcome, "failed"); assert.equal(out.state.lifecycle.stage, "corrections");
+ const retry = life.reserveLifecycleOperation(out.state.lifecycle, { id: "push2", key: "push2", kind: "push", subjectId: "subject2", targetId: null, correlationId: "push-correlation-2", retryOf: "push1" }, { id: "push-decision-2", kind: "push", subjectId: "subject2", targetId: null, configHash: pin().accepted.blockHash, source: "person", at }, "process", at);
+ assert.equal(retry.operations.at(-1)?.status, "pending");
+});
+test("reconciliar un push pendiente: otro HEAD sigue incierto, dice cuál vio y no cambia el estado", async () => {
+ const { r } = await pushedButUnseen(); const other = "c".repeat(40); const out = reconcileCorrectionPush(r, "push1", prAt(other), at);
+ assert.equal(out.status, "uncertain"); assert.ok(out.status === "uncertain" && out.reason.includes(other) && out.reason.includes("no se repite el push"));
+ assert.equal(reconcileCorrectionPush(r, "push1", prAt(head, "closed"), at).status, "uncertain");
 });

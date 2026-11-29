@@ -36,6 +36,8 @@ import type { ChainConsent } from "./development-lifecycle-chain.ts";
 /** Puertos de prueba. Sin ellos se usan los transportes acotados de src/harness. */
 export interface LifecyclePorts {
 	monotonic?: () => number;
+	/** Esperas entre lecturas del PR tras un push (ms). Sin ellas, las de `PUSH_READ_DELAYS`. */
+	pushReadDelays?: readonly number[];
 	ghaShip?: (state: WorkflowV2, operationId: string) => GhaShipDeps;
 	omi?: (ctx: ExtensionContext) => { runtime: ToolRuntime; fetch?: typeof fetch };
 }

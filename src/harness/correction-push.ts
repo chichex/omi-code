@@ -1,4 +1,5 @@
 // Push host acotado: SHA literal a la misma rama propia, jamás HEAD móvil/main/force ni PR nuevo.
+import { setTimeout as sleep } from "node:timers/promises";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import type { Runner } from "../core/exec.ts";
@@ -17,7 +18,10 @@ export interface CorrectionPushDeps {
  runner?: Runner; signal: AbortSignal; beforePush: (request: CorrectionPushRequest) => Promise<void>;
  repository: (signal: AbortSignal) => Promise<unknown>; currentPr: (signal: AbortSignal) => Promise<unknown>; snapshot: (signal: AbortSignal) => Promise<unknown>;
  recordRequest?: (request: CorrectionPushRequest) => Promise<void>; workflowStore?: CorrectionPushStore;
+ /** Lecturas del PR tras el push: la API de GitHub puede tardar en reflejar el HEAD nuevo. Esperas entre lecturas, en ms. */
+ readDelays?: readonly number[]; wait?: (milliseconds: number, signal: AbortSignal) => Promise<void>;
 }
+export const PUSH_READ_DELAYS: readonly number[] = [500, 1000, 2000, 4000];
 function context(original: unknown, operationId: string) {
  const state = parseWorkflow(JSON.stringify(original)); lifecycleAssert(state.lifecycle.status === "enabled" && state.pullRequest?.ownership === "adopted", "falta PR adoptado");
  const s = state.lifecycle, op = s.operations.find(o => o.id === operationId);
@@ -71,10 +75,16 @@ export async function pushPostPrCorrection(original: unknown, operationId: strin
  try {
   await fixedGitPush(state.checkout, destination, request, deps.runner ?? boundedGitHubRunner, deps.signal);
  } catch { /* Puede haber llegado: sólo leer la identidad, nunca repetir push. */ }
- try {
-  const after = await deps.currentPr(deps.signal); deps.signal.throwIfAborted();
-  if (matchesPr(after, request, request.head)) return { status: "confirmed", reason: "HEAD del mismo PR confirmado por lectura" };
- } catch { /* Unknown conserva reserva/request. */ }
+ const delays = deps.readDelays ?? PUSH_READ_DELAYS, wait = deps.wait ?? ((ms: number, signal: AbortSignal) => sleep(ms, undefined, { signal }));
+ for (let attempt = 0; attempt <= delays.length; attempt++) {
+  try {
+   const after = await deps.currentPr(deps.signal); deps.signal.throwIfAborted();
+   if (matchesPr(after, request, request.head)) return { status: "confirmed", reason: "HEAD del mismo PR confirmado por lectura" };
+  } catch { /* Unknown conserva reserva/request; se reintenta la lectura. */ }
+  const delay = delays[attempt];
+  try { if (delay !== undefined) await wait(delay, deps.signal); } catch { break; }
+  if (deps.signal.aborted) break;
+ }
  return { status: "unknown", reason: "Push incierto/HEAD ajeno; conservar request y observar sin replay" };
 }
 /** Reconoce el efecto observado, incluso al reconciliar después de una respuesta perdida. No hace push. */
@@ -88,4 +98,17 @@ export function acceptCorrectionPush(original: unknown, operationId: string, obs
  lifecycle.stage = "review"; state.lifecycle = lifecycle; state.pullRequest = { ...state.pullRequest, head: request.head }; state.phase = "review";
  state.revision++; state.activity = "Push al mismo PR confirmado; requiere nueva Review del SHA actual";
  return parseWorkflow(JSON.stringify(state));
+}
+export type PushReconciliation = { status: "accepted" | "failed"; state: WorkflowV2 } | { status: "uncertain"; reason: string };
+/** Cierra un push pending/unknown con request reclamado sólo a partir de una lectura del PR. Nunca empuja. */
+export function reconcileCorrectionPush(original: unknown, operationId: string, observedPr: unknown, at: string): PushReconciliation {
+ const { state, s, op, request } = context(original, operationId);
+ lifecycleAssert(op.status !== "confirmed" && op.pushRequest && sameData(op.pushRequest, request), "no hay un push reclamado sin cerrar");
+ if (matchesPr(observedPr, request, request.head)) return { status: "accepted", state: acceptCorrectionPush(state, operationId, observedPr, at) };
+ if (matchesPr(observedPr, request, request.beforeHead) && Value.Check(PullSchema, observedPr) && observedPr.state === "open" && !observedPr.merged) {
+  const lifecycle = confirmLifecycleOperation(s, { operationId, correlationId: op.correlationId, subjectId: op.subjectId, targetId: null, verifiedSubjectId: null, externalId: `pull:${request.pr}:${request.beforeHead}`, outcome: "failed", at });
+  return { status: "failed", state: parseWorkflow(JSON.stringify({ ...state, lifecycle, revision: state.revision + 1, activity: "El push no llegó al PR: el HEAD sigue siendo el anterior; /omi-work fix lo reintenta" })) };
+ }
+ const seen = Value.Check(PullSchema, observedPr) ? `HEAD ${observedPr.head.sha}, PR ${observedPr.merged ? "mergeado" : observedPr.state}` : "una lectura inválida del PR";
+ return { status: "uncertain", reason: `El PR muestra ${seen}; esperaba ${request.head} (push) o ${request.beforeHead} (sin push). Sigue incierto y no se repite el push` };
 }
