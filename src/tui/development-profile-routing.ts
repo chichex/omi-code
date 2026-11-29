@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
-import { profileModelKey, profileStage, resolveProfileModel, type ProfileModelId, type ProfileSelection } from "../harness/model-profiles.ts";
+import { profileModelKey, profileStage, resolveProfileModel, type ProfileModelId, type ProfileSelection, type ProfileStage } from "../harness/model-profiles.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 import { profileWork, type DevelopmentProfiles } from "./development-profile-selection.ts";
 
@@ -33,6 +33,13 @@ export function withDevelopmentDelegationModel(ctx: ExtensionToolContext): Exten
 	const model = resolve(ctx);
 	if (model === ctx.model) return ctx;
 	return Object.create(ctx, { model: { value: model } });
+}
+
+/** Las llamadas aisladas nunca deben mandar su material al enrutador del loop. */
+export function isolatedProfileModel(ctx: ExtensionContext, profile: ProfileSelection | undefined, stage: ProfileStage): ExtensionContext["model"] {
+	const saved = isRouter(ctx.model) ? savedBase(ctx)?.model : undefined;
+	const base = isRouter(ctx.model) ? (saved ? ctx.modelRegistry.find(saved.provider, saved.id) : undefined) : ctx.model;
+	return resolveProfileModel(ctx.modelRegistry, base, profile, stage);
 }
 
 export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentSession, store: DevelopmentProfiles) {
@@ -141,5 +148,10 @@ export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentS
 		return { action: "handled" as const };
 	});
 	pi.on("session_shutdown", () => bindDelegation(undefined));
+	session.isolatedModel = (ctx, stage) => {
+		const state = session.current(ctx);
+		if (blocked || state.id !== identity) throw new Error(blocked ?? routeFailure);
+		return isolatedProfileModel(ctx, profile, stage);
+	};
 	return { sync };
 }

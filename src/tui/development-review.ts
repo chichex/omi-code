@@ -63,8 +63,9 @@ export async function lensDiffParts(state: Workflow, runner: DevelopmentSession[
 const LENS_MAX_TOKENS = 16384;
 const lensMaxTokens = (modelCap: number) => modelCap > 0 ? Math.min(LENS_MAX_TOKENS, modelCap) : LENS_MAX_TOKENS;
 export async function runLens(session: DevelopmentSession, lens: Lens, ctx: ExtensionContext, signal: AbortSignal) {
-	const state = session.current(ctx); const model = ctx.model;
+	const state = session.current(ctx);
 	if (state.phase !== "verify" || state.status !== "active" || !state.recipe?.lenses.includes(lens)) throw new Error("Ese lente no está pedido en la receta o no corresponde a esta etapa");
+	const model = session.isolatedModel(ctx, "verify");
 	if (!model) throw new Error("Elegí un modelo autenticado para ejecutar el lente");
 	const snapshot = await inspectCheckout(state.checkout, session.runner, signal);
 	if (!snapshot.clean) throw new Error("Los lentes se ejecutan sobre el cambio commiteado y limpio");
@@ -80,7 +81,7 @@ export async function runLens(session: DevelopmentSession, lens: Lens, ctx: Exte
 	// lugar al diff) en cada una; el resultado combinado (peor veredicto, hallazgos con su parte) es el del lente.
 	const requests = lensRequests(context, state, await readWorkflowDiffFiles(state.checkout, session.runner, signal));
 	const compared = comparison ? ` · compara con la revisión anterior: ${comparison.changed.size} archivos cambiados` : note ? ` · ${note}` : "";
-	session.emit(`Lente ${lens} · sólo lectura${requests.length > 1 ? ` · ${requests.length} partes` : ""}${compared}`);
+	session.emit(`Lente ${lens} · ${model.provider}/${model.id} · sólo lectura${requests.length > 1 ? ` · ${requests.length} partes` : ""}${compared}`);
 	await session.observe(session.observationOrigin(), "lens", ctx);
 	const usage = emptyUsage(); const results: LensResult[] = [];
 	// Por parte y antes de combinar: así la severidad de cada hallazgo se decide con su texto, sin el prefijo de parte.

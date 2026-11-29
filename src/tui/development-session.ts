@@ -9,6 +9,7 @@ import type { Io } from "../cli/io.ts";
 import { processRunner, type Runner } from "../core/exec.ts";
 import { parseWorkflow, type Workflow, type WorkflowV2, type Phase } from "../harness/model.ts";
 export interface ObservationOrigin { id: string; source: string; epoch: number; phase: Phase; round: number }
+import type { ProfileStage } from "../harness/model-profiles.ts";
 import type { ReadReceipt } from "../harness/references.ts";
 import { createWorkflow, recipeApprovalHash, transition, type WorkflowEvent } from "../harness/state.ts";
 import { readWorkflow, updateWorkflow } from "../harness/store.ts";
@@ -48,6 +49,7 @@ export function approvalPreview(state: Workflow): string { return approvalText(a
 export class DevelopmentSession {
 	state: Workflow | undefined;
 	onChange: (() => void) | undefined;
+	isolatedModel: (ctx: ExtensionContext, stage: ProfileStage) => ExtensionContext["model"] = ctx => ctx.model;
 	lockedReason = "";
 	/** Una tool del harness cerró el turno a propósito (pausa, PR, un no de la persona): no se retoma solo. */
 	turnYielded = false;

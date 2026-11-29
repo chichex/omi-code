@@ -28,7 +28,7 @@ import { lifecycleBlocks } from "../harness/lifecycle-progress.ts";
 import { stackUnsupportedText } from "../harness/continuity-pause-text.ts";
 import type { GhaShipDeps } from "../harness/ship-context.ts";
 import type { ToolRuntime } from "../tools/types.ts";
-import { createLocalReviewCall } from "./development-local-review.ts";
+import { createLocalReviewCall, localReviewModel } from "./development-local-review.ts";
 import { HARNESS_KB_URL } from "./defaults.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 import type { ChainConsent } from "./development-lifecycle-chain.ts";
@@ -169,7 +169,7 @@ export async function adoptLifecycle(session: DevelopmentSession, ctx: Extension
 	return true;
 }
 
-async function reviewFacts(session: DevelopmentSession, ctx: ExtensionContext, reserved: WorkflowV2, intent: Pick<LifecycleIntent, "id">): Promise<{ externalId: string; facts: Omit<ReviewFacts, "operationId" | "at"> }> {
+async function reviewFacts(session: DevelopmentSession, ctx: ExtensionContext, reserved: WorkflowV2, intent: Pick<LifecycleIntent, "id">, model?: ExtensionContext["model"]): Promise<{ externalId: string; facts: Omit<ReviewFacts, "operationId" | "at"> }> {
 	const s = reserved.lifecycle; if (s.status !== "enabled") throw new Error("lifecycle deshabilitado");
 	const config = currentLifecyclePin(s).accepted.block, provider = config.review.provider, subject = currentSubject(s), signal = session.lifecycle.signal, client = githubClient(session, reserved);
 	const store = { checkout: reserved.checkout, issue: reserved.source.number, operationId: intent.id };
@@ -182,7 +182,7 @@ async function reviewFacts(session: DevelopmentSession, ctx: ExtensionContext, r
 			approval: observed.approval === "unknown" ? null : { reviewer: provider.reviewers.join(","), state: observed.approval, externalId: `github:${subject.number}:${subject.headSha}` } } };
 	}
 	if (provider.kind === "local") {
-		const model = ctx.model; if (!model) throw new Error("Review local: elegí un modelo autenticado");
+		if (!model) throw new Error("Review local: falta el modelo validado para este intento");
 		const result = await reviewLocalChange(reserved, intent.id, { model: { provider: model.provider, id: model.id, contextWindow: model.contextWindow }, timeoutSeconds: config.review.timeoutSeconds, signal, now: () => performance.now(), beforeReview: async () => {},
 			snapshot: async (abort) => { const snap = await inspectCheckout(reserved.checkout, session.runner, abort); return { repo: subject.repo, pr: subject.number, headSha: snap.head, baseSha: subject.baseSha, contentHash: snap.fingerprint, clean: snap.clean }; },
 			call: createLocalReviewCall(ctx.modelRegistry, model), workflowStore: store });
@@ -212,12 +212,13 @@ export async function reviewLifecycle(session: DevelopmentSession, ctx: Extensio
 		await session.update(ctx, saved => ({ ...saved, lifecycle: recordLifecycleReview(saved.lifecycle, { ...facts, operationId: done.id, at: session.now() }) }));
 		ctx.ui.notify(`Relectura de GitHub del mismo HEAD: sin otro intento.\n${session.status()}`, "info"); return { operationId: done.id, subjectId: subject.id };
 	}
+	const model = provider.kind === "local" ? localReviewModel(session, ctx) : undefined;
 	const intent = newIntent(s, "review"); let observed: Omit<ReviewFacts, "operationId" | "at"> | undefined;
 	const dispatch = provider.kind === "gha";
 	await operate(session, ctx, intent,
-		activity => decide(session, ctx, intent, s, `Review del PR #${subject.number}`, `${provider.kind === "github" ? `Lee reviews, comentarios y checks de GitHub (${provider.reviewers.join(", ")})` : provider.kind === "local" ? `Revisor aislado con ${ctx.model?.provider ?? "?"}/${ctx.model?.id ?? "?"} sobre el diff fijo` : `Dispara ${provider.workflow}@${provider.ref} (workflow_dispatch) y espera su recibo`} para HEAD ${subject.headSha.slice(0, 12)}. Consume 1 intento del presupuesto.`,
+		activity => decide(session, ctx, intent, s, `Review del PR #${subject.number}`, `${provider.kind === "github" ? `Lee reviews, comentarios y checks de GitHub (${provider.reviewers.join(", ")})` : provider.kind === "local" ? `Revisor aislado con ${model?.provider}/${model?.id} sobre el diff fijo` : `Dispara ${provider.workflow}@${provider.ref} (workflow_dispatch) y espera su recibo`} para HEAD ${subject.headSha.slice(0, 12)}. Consume 1 intento del presupuesto.`,
 			{ mode: config.review.mode, human: dispatch && s.root.repo === OWN_REPO, activity, chain }),
-		async reserved => { const result = await reviewFacts(session, ctx, reserved, intent); observed = result.facts; return receipt(intent, result.externalId, session.now()); });
+		async reserved => { const result = await reviewFacts(session, ctx, reserved, intent, model); observed = result.facts; return receipt(intent, result.externalId, session.now()); });
 	if (!observed) throw new Error("Review sin hechos observados");
 	const facts = observed;
 	const next = await session.update(ctx, saved => ({ ...saved, lifecycle: recordLifecycleReview(saved.lifecycle, { ...facts, operationId: intent.id, at: session.now() }) }));
