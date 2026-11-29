@@ -8,6 +8,7 @@ import { Value } from "typebox/value";
 import { SessionManager, type ExtensionAPI, type ExtensionCommandContext, type ExtensionToolContext, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { processRunner, type Runner } from "../../src/core/exec.ts";
 import { developmentHarnessExtension } from "../../src/tui/development.ts";
+import { developmentProfiles } from "../../src/tui/development-profile-selection.ts";
 import { tempDir, testIo } from "./io.ts";
 import { emitLikePi } from "./pi-events.ts";
 import type { KbClient } from "../../src/tui/kb-client.ts";
@@ -23,8 +24,9 @@ const TRIAGE = JSON.stringify({ type: "fix", summary: "Corregir el valor", ratio
 const ASSESSMENT = { scope: "crosscutting", impact: "local-behavior", reversible: "yes", verification: "clear", risk: "low", riskAreas: [], rationale: "Requiere seguimiento de varios puntos." };
 
 /** `foundations`: una revisión aceptada con esas políticas. Sin ella, vale el default: nada pregunta. */
-export async function beginFixture(t: TestContext, options: { args?: readonly string[]; trusted?: boolean; authenticated?: boolean; persistent?: boolean; busy?: boolean; noMain?: boolean; kb?: KbClient; foundations?: FoundationsPolicy; classifyTimeoutMs?: number; mode?: "tui" | "rpc" } = {}) {
+export async function beginFixture(t: TestContext, options: { args?: readonly string[]; trusted?: boolean; authenticated?: boolean; persistent?: boolean; busy?: boolean; noMain?: boolean; kb?: KbClient; foundations?: FoundationsPolicy; classifyTimeoutMs?: number; mode?: "tui" | "rpc"; profileModels?: { provider: string; id: string; name: string }[]; unauthenticatedProvider?: string } = {}) {
 	const home = await realpath(await tempDir(t)); const root = join(home, "repo"); await mkdir(root); const sessions = join(home, "sessions");
+	const profiles = developmentProfiles(home);
 	const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 	git("init", "-b", options.noMain ? "trunk" : "main"); git("config", "user.email", "test@example.test"); git("config", "user.name", "Test"); git("config", "commit.gpgsign", "false"); git("config", "core.hooksPath", "/dev/null"); git("remote", "add", "origin", "https://github.com/test/repo.git");
 	await writeFile(join(root, "value.cjs"), "module.exports = 1;\n"); git("add", "."); git("commit", "-m", "test: initial");
@@ -45,6 +47,7 @@ export async function beginFixture(t: TestContext, options: { args?: readonly st
 		return option ? [option[1]!, KEYS.enter] : [KEYS.esc];
 	};
 	const prompts: { title: string; description: string }[] = []; const switches: string[] = []; const modelCalls: unknown[] = []; const calls: string[][] = [];
+	const classifiers: unknown[] = [];
 	const order: string[] = []; const continuations: { customType: string; content: string; details?: unknown }[] = [];
 	let cancelledWork: Promise<void> | undefined;
 	const runner: Runner = { async run(command, args, runOptions) {
@@ -97,8 +100,9 @@ export async function beginFixture(t: TestContext, options: { args?: readonly st
 					return value;
 				} },
 			modelRegistry: {
-				hasConfiguredAuth: () => options.authenticated ?? true,
-				complete: async (_model: unknown, input: unknown, completeOptions?: { signal?: AbortSignal }) => { order.push("classify"); modelCalls.push(input); await remote.onClassify?.(completeOptions?.signal); if (remote.failClassify) throw new Error("Proveedor caído"); const fresh = JSON.stringify(input).includes("SIN issue"); return { stopReason: remote.stopReason, provider: "mock", model: "mock", content: [{ type: "text", text: fresh ? remote.requestClassify : remote.classify }], usage: { input: 1, output: 1, totalTokens: 2, cacheRead: 0, cacheWrite: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } }; },
+				hasConfiguredAuth: (model: { provider: string }) => (options.authenticated ?? true) && model.provider !== options.unauthenticatedProvider,
+				find: (provider: string, id: string) => options.profileModels?.find(model => model.provider === provider && model.id === id),
+				complete: async (model: { provider: string; id: string }, input: unknown, completeOptions?: { signal?: AbortSignal }) => { order.push("classify"); classifiers.push(model); modelCalls.push(input); await remote.onClassify?.(completeOptions?.signal); if (remote.failClassify) throw new Error("Proveedor caído"); const fresh = JSON.stringify(input).includes("SIN issue"); return { stopReason: remote.stopReason, provider: model.provider, model: model.id, content: [{ type: "text", text: fresh ? remote.requestClassify : remote.classify }], usage: { input: 1, output: 1, totalTokens: 2, cacheRead: 0, cacheWrite: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } }; },
 			},
 			switchSession: async (file: string, switchOptions?: { withSession?: (next: ExtensionCommandContext & { sendUserMessage: typeof send }) => Promise<void> }) => {
 				switches.push(file);
@@ -110,7 +114,7 @@ export async function beginFixture(t: TestContext, options: { args?: readonly st
 				return { cancelled: false };
 			},
 		} as unknown as ExtensionCommandContext;
-		const extension = developmentHarnessExtension(testIo({ homeDir: home, cwd: manager.getCwd() }), [...(options.args ?? []), "--session-dir", sessions], { runner, loader: async (_ctx, title, work) => {
+		const extension = developmentHarnessExtension(testIo({ homeDir: home, cwd: manager.getCwd() }), [...(options.args ?? []), "--session-dir", sessions], { runner, profiles, loader: async (_ctx, title, work) => {
 			remote.loaderTitles.push(title);
 			if (remote.cancelClassify) return undefined;
 			const controller = new AbortController(); const pending = work(controller.signal);
@@ -145,5 +149,6 @@ export async function beginFixture(t: TestContext, options: { args?: readonly st
 	const command = async (input: string) => { await current.commands.get("omi-work")!.handler(input, current.ctx); await flush(); };
 	const openMain = async () => { for (const handler of current.events.get("session_shutdown") ?? []) await handler({}, current.ctx); current.stale = true; current = await attach(SessionManager.open(main.getSessionFile()!)); };
 	const reload = async () => { for (const handler of current.events.get("session_shutdown") ?? []) await handler({}, current.ctx); current.stale = true; current = await attach(SessionManager.open(current.manager.getSessionFile()!)); };
-	return { home, root, sessions, remote, prompts, asked, switches, modelCalls, calls, order, continuations, waitCancelled: async () => { await cancelledWork; }, main, git, ask, invoke, emit, flush, command, reload, openMain, current: () => current, kickoffs: () => current.sent.filter((message) => !message.options?.expandPromptTemplates).map((message) => message.text) };
+	const chooseProfile = (name: string | undefined) => profiles.selectNext(current.manager.getSessionFile()!, name);
+	return { home, root, sessions, remote, chooseProfile, prompts, asked, switches, modelCalls, classifiers, calls, order, continuations, waitCancelled: async () => { await cancelledWork; }, main, git, ask, invoke, emit, flush, command, reload, openMain, current: () => current, kickoffs: () => current.sent.filter((message) => !message.options?.expandPromptTemplates).map((message) => message.text) };
 }

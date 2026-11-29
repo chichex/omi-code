@@ -1,6 +1,6 @@
 # Harness de desarrollo · hasta PR draft
 
-Primer corte para **repos existentes con issues de GitHub**, sobre sesiones y tools nativas de Pi. Implementa Directa, Diagnóstico y Con spec. Por defecto no pregunta nada: arranca, aprueba su receta, corre los comandos y abre el PR draft solo. [Foundations](#foundations-comandos-y-permisos-por-repo) pone por repo cada uno de esos puntos en `ask`. No incluye la etapa Fundación (completar una base faltante), prototipos descartables ni perfiles/fallbacks de modelos. Después del PR draft, la persona puede seguir el mismo trabajo por [Review, correcciones, Land y Ship](#review-land-y-ship), con la configuración que guarda [`omi init --development`](#omi-init---development).
+Primer corte para **repos existentes con issues de GitHub**, sobre sesiones y tools nativas de Pi. Implementa Directa, Diagnóstico y Con spec. Por defecto no pregunta nada: arranca, aprueba su receta, corre los comandos y abre el PR draft solo. [Foundations](#foundations-comandos-y-permisos-por-repo) pone por repo cada uno de esos puntos en `ask`. No incluye la etapa Fundación (completar una base faltante), ni prototipos descartables. Después del PR draft, la persona puede seguir el mismo trabajo por [Review, correcciones, Land y Ship](#review-land-y-ship), con la configuración que guarda [`omi init --development`](#omi-init---development).
 
 ## Empezar y continuar
 
@@ -50,6 +50,7 @@ No hay un comando para empezar: `/omi-triage` y `/omi-work start` ya no existen.
 | `/omi-work pr` | Revalidar, hacer push normal y abrir el PR draft, uno por grupo si hay [stack](#stack-de-prs) (con `push_pr: ask`, antes pide el permiso); después actualiza la sección del issue con la evidencia. |
 | `/omi-work stack` | Actualizar un [stack de PRs](#stack-de-prs) publicado: mergea el de abajo en el de arriba y re-apunta a `main` el que quedó sobre uno mergeado. Sigue la misma política que el push: con `push_pr: ask` pide el sí. |
 | `/omi-work status` | Consultar el estado sin llamar al modelo, con la revisión de Foundations vigente, sus políticas y sus patrones de confirmación en lista vertical. |
+| `/omi-work profiles` | Administrar [perfiles locales de modelos](#perfiles-de-modelos) o elegir otro para el próximo trabajo. También en la paleta (Ctrl K). |
 | `/omi-work foundations` | Abrir la guía de Foundations, como **f** en la vista OMI o `/omi-foundations`. No inicia ni retoma trabajo, no acepta ni guarda al abrir; sólo Guardar explícitamente persiste v2. |
 | `/omi-permitidos` | Ver y quitar, con un sí, los comandos que no vuelven a preguntar en este repo: los que se guardaron con «Sí, y no volver a preguntar». No cambia la KB. |
 | `/omi-setup` | Correr [lo que falta configurar](#setup-de-lo-que-falta): la guía de Foundations y después el wizard del lifecycle, también lo postergado. Sin nada para correr, muestra el diagnóstico. Como «Configurar lo que falta» en la paleta (Ctrl K) o **s** en la [pestaña OMI](#pestaña-omi). |
@@ -58,6 +59,25 @@ No hay un comando para empezar: `/omi-triage` y `/omi-work start` ya no existen.
 | `/omi-progress` | Detalle del progreso en el workspace TUI, también con la lateral oculta. |
 
 Restaurar una sesión o recargar OMI **no ejecuta** pruebas, modelo, commits ni publicaciones. `resume` es una acción humana explícita. En offline se puede restaurar/consultar el estado local; empezar, contrastar el pedido, aprobar una receta nueva o publicar necesita GitHub. Para abrir offline la sesión de un issue preparado, usá `/resume` de Pi. En el modo clásico se conserva el status y `/omi-work status`, no el panel del workspace.
+
+## Perfiles de modelos
+
+Abrí `/omi-work profiles` o elegí **Perfiles del harness** en la paleta (Ctrl K). Podés crear varios perfiles, editar sus etapas y elegir un predeterminado o **Ningún perfil**. El selector usa la identidad `proveedor/modelo` del catálogo local de Pi. Quitar una asignación devuelve esa etapa al modelo base de la sesión, el que se usaría sin perfil. El modelo predeterminado del chat no cambia.
+
+| Etapa del perfil | Dónde se usa |
+|---|---|
+| Clasificar | Pedido nuevo o clasificación inicial de un issue ya existente. |
+| Explorar | Explorar y resolver inferencias. |
+| Planificar | Receta, diagnóstico, spec y aprobación. |
+| Implementar | Implementación y correcciones post-PR. |
+| Verificar (incluye lentes locales) | El agente en Verificar y sus lentes aislados, incluido Seguridad. |
+| Review local post-PR | Review con proveedor `local` y asesor aislado de alcance de correcciones automáticas. No cambia la review de GitHub ni la de GitHub Actions. |
+
+El predeterminado se usa sin agregar preguntas. Para usar otro, elegí **Elegir para el próximo trabajo** antes de arrancar por chat o desde Issues. La elección aparece en el menú y en `/omi-work status`; podés cancelarla desde el menú. Es de un solo uso en esa sesión: retomar un trabajo o volver al chat porque el pedido resultó simple no la consume.
+
+El catálogo vive en `<OMI_HOME>/agent/development-model-profiles/`, no en el repo ni en la KB. El trabajo conserva sus asignaciones originales al retomar, aunque edites o elimines el perfil. Los trabajos legados sin selección conservan su modelo habitual. La clasificación, el detalle del progreso y `/omi-work status` muestran qué modelo se usa; el diálogo de Review local identifica el modelo antes de autorizar el intento.
+
+Si un modelo asignado no está disponible, perdió autenticación o no sirve para la llamada aislada, OMI identifica la etapa y el modelo y no envía el material a otro proveedor. Restaurá el modelo o su autenticación para continuar. Cuando el perfil enruta el loop de desarrollo, las etapas sin asignación requieren un modelo base físico disponible y autenticado: Pi no encadena modelos virtuales. Las aprobaciones de Foundations y del lifecycle siguen siendo independientes del perfil.
 
 ## Criterios de clasificación previa
 

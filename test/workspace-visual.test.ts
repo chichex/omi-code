@@ -683,6 +683,12 @@ test("workspace_paleta: «Configurar lo que falta» despacha /omi-setup al harne
 	assert.deepEqual(ui.dispatched.at(-1), { text: "/omi-setup", options: { expandPromptTemplates: true } });
 });
 
+test("workspace_paleta: «Perfiles del harness» abre el menú humano", async t => {
+	const ui = await visualHarness(await tempDir(t), { paletteAction: "Perfiles del harness" }); t.after(ui.stop);
+	await ui.command("omi");
+	assert.deepEqual(ui.dispatched.at(-1), { text: "/omi-work profiles", options: { expandPromptTemplates: true } });
+});
+
 test("workspace_SUBAGENTS: bus real, render inmediato, sigue al quedar padre idle y finaliza por end", async (t) => {
 	const ui = await visualHarness(await tempDir(t)); t.after(ui.stop);
 	const screen = () => ui.frame(132, 70).lines.map(stripTerminalSequences).join("\n");
