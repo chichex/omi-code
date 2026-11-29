@@ -11,7 +11,7 @@ import { inspectCheckout } from "../src/harness/git.ts";
 import { createWorkflow, transition } from "../src/harness/state.ts";
 import { sourceHash, type Evidence, type Plan, type Review, type Workflow, type WorkflowV2 } from "../src/harness/model.ts";
 import { updateWorkflow } from "../src/harness/store.ts";
-import { reserveLifecycleOperation } from "../src/harness/lifecycle-state.ts";
+import { reserveLifecycleOperation, beginLifecycleActivity, checkpointLifecycleActivity, confirmLifecycleOperation } from "../src/harness/lifecycle-state.ts";
 import type { LifecycleConfig } from "../src/harness/lifecycle-config.ts";
 import type { LifecyclePorts } from "../src/tui/development-lifecycle.ts";
 import { persistGhaReviewRequest } from "../src/harness/gha-review-io.ts";
@@ -258,7 +258,7 @@ test("push cuya lectura llegó tarde: /omi-work fix relee el PR, confirma sin re
 
 // Review GHA: material demasiado grande = fallo conocido y reintentable; una operación incierta se reconcilia leyendo su run.
 const GHA_REVIEW = (b: LifecycleConfig) => { b.review = { mode: "ask", provider: { kind: "gha", workflow: "claude-review.yml", ref: "main", contract: "omi-review-v1" }, timeoutSeconds: 60 }; };
-function ghaReviewPorts(f: Awaited<ReturnType<typeof setup>>["f"], behavior: { artifact?: () => unknown; list?: "ok" | "fail"; dispatches: string[][] }) {
+function ghaReviewPorts(f: Awaited<ReturnType<typeof setup>>["f"], behavior: { artifact?: () => unknown; list?: "ok" | "fail" | "none"; noArtifact?: boolean; clock?: () => number; dispatches: string[][] }) {
  return (state: WorkflowV2, id: string): ReturnType<NonNullable<LifecyclePorts["ghaReview"]>> => {
   const s = enabled(state), op = s.operations.find(o => o.id === id)!, subject = s.subjects.find(x => x.id === op.subjectId)!, workflowSha = "e".repeat(40);
   const request = { repo: s.root.repo, pr: subject.number, headSha: subject.headSha, baseSha: subject.baseSha, correlationId: op.correlationId, createdAfter: new Date(Date.parse(op.history[0]!.at) - 300000).toISOString(), workflow: { id: 7, path: ".github/workflows/claude-review.yml", ref: "main", sha: workflowSha } };
@@ -267,8 +267,9 @@ function ghaReviewPorts(f: Awaited<ReturnType<typeof setup>>["f"], behavior: { a
   let clock = 0;
   return { request, ports: { runner, timeoutSeconds: 60, now: () => clock, wait: async () => { clock += 10000; }, signal: AbortSignal.timeout(10000), beforeDispatch: async () => {},
    recordRequest: input => persistGhaReviewRequest(f.checkout, 42, id, input),
-   listRuns: async () => { if (behavior.list === "fail") throw new Error("GitHub no responde"); return [run]; },
-   loadArtifact: async () => JSON.stringify({ version: 1, contract: "omi-review-v1", repo: request.repo, pr: request.pr, headSha: request.headSha, baseSha: request.baseSha, diffBaseSha: request.baseSha, workflowSha, materialHash: "f".repeat(64), correlationId: request.correlationId, runId: 1001, runAttempt: 1, fileCount: 24, materialComplete: true, state: "complete", verdict: "pass", findings: [], ...(behavior.artifact?.() as object ?? {}) }),
+   ...(behavior.clock ? { clock: behavior.clock } : {}),
+   listRuns: async () => { if (behavior.list === "fail") throw new Error("GitHub no responde"); return behavior.list === "none" ? [] : [run]; },
+   loadArtifact: async () => behavior.noArtifact ? null : JSON.stringify({ version: 1, contract: "omi-review-v1", repo: request.repo, pr: request.pr, headSha: request.headSha, baseSha: request.baseSha, diffBaseSha: request.baseSha, workflowSha, materialHash: "f".repeat(64), correlationId: request.correlationId, runId: 1001, runAttempt: 1, fileCount: 24, materialComplete: true, state: "complete", verdict: "pass", findings: [], ...(behavior.artifact?.() as object ?? {}) }),
    currentSubject: async () => ({ repo: request.repo, pr: request.pr, headSha: request.headSha, baseSha: request.baseSha }) } };
  };
 }
@@ -373,4 +374,60 @@ test("hueco c: con un push sin cerrar, ¿Reanudar? y /omi-work resume nombran /o
  const dialog = f.selects.find(s => /está pausado/.test(s.title)); assert.ok(dialog); assert.match(dialog.title, /operación sin cerrar \(push .*\/omi-work fix/s);
  const before = f.messages.length; await f.command("resume");
  assert.ok(f.messages.slice(before).some(m => /operación sin cerrar \(push .*\/omi-work fix/s.test(m)), "resume dice qué comando reconcilia");
+});
+
+// R6 / R4 / R10 / hueco c: toda Review sin cerrar se reconcilia leyendo, y una actividad de un proceso muerto no traba lo que sigue.
+async function reserveReview(f: Awaited<ReturnType<typeof setup>>["f"], at: string, extra?: { segmentOwner?: string }) {
+ const w = await f.state(), s0 = enabled(w), subjectId = s0.currentSubject!; const id = "review:colgada";
+ await updateWorkflow(f.checkout, 42, w.revision, saved => { const wf = saved as WorkflowV2; let lifecycle = enabled(wf);
+  if (extra?.segmentOwner) lifecycle = checkpointLifecycleActivity(beginLifecycleActivity(lifecycle, `operation:${id}`, extra.segmentOwner), `operation:${id}`, extra.segmentOwner, 4000, "active");
+  lifecycle = reserveLifecycleOperation(lifecycle, { id, key: id, kind: "review", subjectId, targetId: null, correlationId: "corr-colgada", retryOf: null }, { id: "decision:colgada", kind: "review", subjectId, targetId: null, configHash: s0.pinHash, source: "person", at }, extra?.segmentOwner ?? "sesion-muerta", at);
+  return { ...wf, lifecycle, revision: wf.revision + 1 }; });
+ await f.command("resume"); return id;
+}
+const reviewOp = async (f: Awaited<ReturnType<typeof setup>>["f"], id: string) => enabled(await f.state()).operations.find(o => o.id === id);
+test("R6a: un run terminado sin artefacto cierra la Review como fallida en el momento y /omi-work review reintenta", async t => {
+ const { f } = await setup(t, "acme/app", GHA_REVIEW); t.after(() => { ghaReviewHook = undefined; });
+ await f.command("adopt"); const dispatches: string[][] = []; let artifactMissing = true;
+ ghaReviewHook = (state, id) => ghaReviewPorts(f, { dispatches, noArtifact: artifactMissing })(state, id);
+ await f.command("review"); const first = enabled(await f.state()).operations.findLast(o => o.kind === "review");
+ assert.equal(first?.status === "confirmed" && first.receipt.outcome, "failed"); assert.match(last(f.messages), /no dejó el artefacto/); assert.equal(dispatches.length, 1);
+ artifactMissing = false; await f.command("review"); const retry = enabled(await f.state()).operations.findLast(o => o.kind === "review");
+ assert.equal(retry?.status === "confirmed" && retry.receipt.outcome, "succeeded"); assert.equal(retry?.retryOf, first?.id); assert.equal(dispatches.length, 2);
+});
+test("R6c: Review incierta cuyo run nunca existió: dentro de la ventana espera poco; pasada la ventana es fallida «no se despachó»", async t => {
+ const { f } = await setup(t, "acme/app", GHA_REVIEW); t.after(() => { ghaReviewHook = undefined; });
+ await f.command("adopt"); const dispatches: string[][] = []; ghaReviewHook = ghaReviewPorts(f, { dispatches, list: "fail" });
+ await f.command("review"); const stuck = enabled(await f.state()).operations.findLast(o => o.kind === "review"); assert.equal(stuck?.status, "unknown"); assert.ok(stuck?.providerRequest);
+ ghaReviewHook = ghaReviewPorts(f, { dispatches, list: "none" }); await f.command("review");
+ assert.equal((await reviewOp(f, stuck!.id))?.status, "unknown"); assert.match(last(f.messages), /todavía no aparece/);
+ ghaReviewHook = ghaReviewPorts(f, { dispatches, list: "none", clock: () => Date.now() + 30 * 60_000 }); await f.command("review");
+ const closed = await reviewOp(f, stuck!.id); assert.equal(closed?.status === "confirmed" && closed.receipt.outcome, "failed"); assert.match(last(f.messages), /no se despachó/); assert.equal(dispatches.length, 1, "reconciliar no despacha");
+});
+test("R4: con el proveedor github una Review sin cerrar se cierra como fallida (no tiene efecto remoto) y /omi-work review sigue", async t => {
+ const { f } = await setup(t); await f.command("adopt"); const id = await reserveReview(f, AT);
+ await f.command("review"); const closed = await reviewOp(f, id); assert.equal(closed?.status === "confirmed" && closed.receipt.outcome, "failed"); assert.match(last(f.messages), /Repetí \/omi-work review/);
+ await f.command("review"); const retry = enabled(await f.state()).operations.findLast(o => o.kind === "review"); assert.equal(retry?.retryOf, id); assert.equal(retry?.status === "confirmed" && retry.receipt.outcome, "succeeded");
+});
+test("R10: una reserva sin request, reciente y con la actividad abierta por otra sesión, espera: esa sesión puede estar por despachar", async t => {
+ const { f } = await setup(t, "acme/app", GHA_REVIEW); await f.command("adopt");
+ const fresh = await reserveReview(f, new Date().toISOString(), { segmentOwner: "otra-sesion" });
+ await f.command("review"); assert.equal((await reviewOp(f, fresh))?.status, "pending"); assert.match(last(f.messages), /otra sesión/); assert.match(last(f.messages), /si esa sesión murió, se cierra sola/);
+});
+test("R10 + hueco c: la reserva vieja de un dueño muerto no bloquea para siempre: se cierra, su actividad abierta también y el retry sigue", async t => {
+ const { f } = await setup(t, "acme/app", GHA_REVIEW); t.after(() => { ghaReviewHook = undefined; }); await f.command("adopt");
+ const old = await reserveReview(f, AT, { segmentOwner: "sesion-muerta" }); assert.ok(enabled(await f.state()).segments.some(x => x.mode !== "closed"));
+ await f.command("review"); const closed = await reviewOp(f, old); assert.equal(closed?.status === "confirmed" && closed.receipt.outcome, "failed"); assert.match(last(f.messages), /nunca se despachó/);
+ assert.ok(enabled(await f.state()).segments.every(x => x.mode === "closed"), "la actividad del proceso muerto se cerró");
+ const dispatches: string[][] = []; ghaReviewHook = ghaReviewPorts(f, { dispatches }); await f.command("review");
+ assert.equal(enabled(await f.state()).operations.findLast(o => o.kind === "review")?.retryOf, old); assert.equal(dispatches.length, 1);
+});
+test("hueco c: una actividad de un proceso muerto cuya operación ya está cerrada no traba el comando siguiente: se cierra sola", async t => {
+ const { f } = await setup(t); await f.command("adopt"); const id = await reserveReview(f, AT, { segmentOwner: "sesion-muerta" });
+ const w = await f.state(); await updateWorkflow(f.checkout, 42, w.revision, saved => { const wf = saved as WorkflowV2; const l = enabled(wf);
+  const lifecycle = confirmLifecycleOperation(l, { operationId: id, correlationId: "corr-colgada", subjectId: l.currentSubject, targetId: null, verifiedSubjectId: null, externalId: "review:x", outcome: "failed", at: AT });
+  return { ...wf, lifecycle, revision: wf.revision + 1 }; });
+ await f.command("resume"); assert.ok(enabled(await f.state()).segments.some(x => x.mode !== "closed"));
+ await f.command("review"); const s = enabled(await f.state());
+ assert.ok(s.segments.every(x => x.mode === "closed")); assert.equal(s.operations.findLast(o => o.kind === "review")?.status, "confirmed"); assert.equal(s.operations.findLast(o => o.kind === "review")?.retryOf, id);
 });

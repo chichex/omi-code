@@ -58,6 +58,8 @@ export function createGhaReviewPorts(input: unknown, options: GhaReviewIOOptions
    lifecycleAssert(Value.Check(GhaRunSchema, run) && run.workflow_id === request.workflow.id && expected.correlationId === request.correlationId, "run/correlación de otro artefacto");
    const artifacts = await client.collection(`repos/${client.repo}/actions/runs/${run.id}/artifacts`, ArtifactSchema, signal, "artifacts");
    const matching = artifacts.filter(a => a.name === reviewArtifactName(request, run)); const artifact = matching[0];
+   // La lista se leyó y el run no dejó el artefacto de esta correlación (o expiró y ya no se puede bajar): no hay nada que leer.
+   if (!matching.length || matching.length === 1 && artifact?.expired) return null;
    lifecycleAssert(matching.length === 1 && artifact && !artifact.expired && artifact.workflow_run.id === run.id && artifact.workflow_run.head_sha === request.workflow.sha && artifact.size_in_bytes <= 8 * 1024 * 1024, "artefacto ausente/duplicado/expirado o de otro run/attempt");
    const bytes = await (options.downloadArtifact ?? download)(client.repo, artifact.id, signal);
    return readReceiptZip(bytes, REVIEW_ARTIFACT_FILE, artifact.digest, signal);

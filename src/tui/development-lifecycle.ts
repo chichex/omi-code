@@ -30,6 +30,7 @@ import { createLocalReviewCall } from "./development-local-review.ts";
 import { HARNESS_KB_URL } from "./defaults.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 import type { ChainConsent } from "./development-lifecycle-chain.ts";
+import { settleAbandonedActivities } from "./development-lifecycle-settle.ts";
 import { assertReviewMaterialReady, ghaReviewOutcome, reconcileGhaReview } from "./development-lifecycle-review-gha.ts";
 import type { GhaReviewPorts } from "../harness/lifecycle-gha-review.ts";
 import type { GhaReviewRequest } from "../harness/gha-review-contract.ts";
@@ -87,6 +88,7 @@ export async function acceptedPin(session: DevelopmentSession, state: WorkflowV2
 }
 /** Fija la revisión aceptada vigente antes de un efecto; cambiar de KB/repo no se acepta. */
 export async function freshPin(session: DevelopmentSession, ctx: ExtensionContext): Promise<void> {
+	await settleAbandonedActivities(session, ctx);
 	const validate = session.continuationGuard(ctx);
 	const { state, s } = enabledWork(session, ctx); const pin = await acceptedPin(session, state);
 	validate();
@@ -212,14 +214,14 @@ export async function reviewLifecycle(session: DevelopmentSession, ctx: Extensio
 		await session.update(ctx, saved => ({ ...saved, lifecycle: recordLifecycleReview(saved.lifecycle, { ...facts, operationId: done.id, at: session.now() }) }));
 		ctx.ui.notify(`Relectura de GitHub del mismo HEAD: sin otro intento.\n${session.status()}`, "info"); return { operationId: done.id, subjectId: subject.id };
 	}
-	// Una Review GHA previa sin cerrar (incierta o pendiente) no se rechaza ni se repite: se lee su run por correlación y se cierra.
+	// Una Review previa sin cerrar (incierta o pendiente), del proveedor que sea, no se rechaza ni se repite: se lee su estado y se cierra.
 	const unsettled = s.operations.findLast(o => o.kind === "review" && o.subjectId === subject.id && o.status !== "confirmed");
-	if (provider.kind === "gha" && unsettled) {
+	if (unsettled) {
 		await chain?.ensure(); // Releer no pregunta: si la cadena llegó con ask pendiente, se pide antes de avanzar.
 		const { state } = enabledWork(session, ctx);
-		ctx.ui.notify(`Hay una Review GHA sin cerrar (${unsettled.id}): se lee su run por correlación, sin despachar otra.`, "info");
+		ctx.ui.notify(`Hay una Review sin cerrar (${unsettled.id}): se lee su estado para cerrarla, sin despachar otra.`, "info");
 		const closed = await reconcileGhaReview(session, ctx, state, unsettled, githubClient(session, state));
-		ctx.ui.notify(`Review reconciliada desde el run de GitHub.\n${session.status()}`, "info"); return closed;
+		ctx.ui.notify(`Review reconciliada leyendo su estado.\n${session.status()}`, "info"); return closed;
 	}
 	if (provider.kind === "gha") await assertReviewMaterialReady(session, enabledWork(session, ctx).state, subject);
 	const intent = newIntent(s, "review"); let observed: Omit<ReviewFacts, "operationId" | "at"> | undefined; let failure: string | undefined;
