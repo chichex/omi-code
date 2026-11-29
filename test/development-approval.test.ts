@@ -33,6 +33,24 @@ for (const spec of [false, true]) test(`aprobación: resumen humano antes de com
 });
 
 const plain = (lines: string[]) => lines.map(stripTerminalSequences).join("\n");
+test("aprobación: Tab elige acciones sin cambiar secciones; Enter requiere elección y respeta legibilidad", () => {
+	for (const keys of [["\t"], ["\x1b[Z"], ["\t", "\t"], ["\t", "\x1b[Z"]]) {
+		let rows = 24; const decisions: boolean[] = [];
+		const modal = new ApprovalReview({ document: approvalDocument(proposal()), theme: () => getThemeByName("dark")!, rows: () => rows, redraw() {}, done: (v) => decisions.push(v) });
+		const initial = plain(modal.render(72));
+		assert.match(initial, /Aprobar.*Volver sin aprobar/);
+		modal.handleInput("\r"); assert.deepEqual(decisions, []);
+		for (const key of keys) modal.handleInput(key);
+		assert.match(plain(modal.render(72)), /1\/9 Resumen/);
+		const approve = keys.length === 1 && keys[0] === "\t";
+		if (approve) {
+			modal.render(20); modal.handleInput("\r"); assert.deepEqual(decisions, []);
+			modal.render(72); rows = 10; modal.handleInput("\r"); assert.deepEqual(decisions, []); rows = 24;
+		}
+		modal.render(72); modal.handleInput("\r"); modal.dispose(); modal.handleInput("\x13");
+		assert.deepEqual(decisions, [approve]);
+	}
+});
 test("aprobación: conserva todos los campos, respuestas y sentinels sin truncado", () => {
 	const state = proposal(true); const recipe = state.recipe!;
 	recipe.scope = ["a".repeat(3900), "b".repeat(3900), "FINAL_SCOPE"];
@@ -104,8 +122,10 @@ for (const name of ["dark", "light"] as const) test(`aprobación: geometría, sc
 		const lines = modal.render(width);
 		assert.ok(lines.length <= Math.floor(rows * .9), `${width}x${rows}: ${lines.length}`);
 		assert.ok(lines.every((l) => visibleWidth(l) <= width));
-		assert.match(plain(lines.slice(-4)), /Ctrl\+S.*aprobar.*Esc.*volver/);
-		assert.match(plain(lines.slice(-4)), /secciones.*↑↓/);
+		const footer = plain(lines.slice(-4));
+		if (width < 64) assert.match(footer, /Tab.*Enter.*Ctrl\+S.*Esc/, "los atajos para elegir, confirmar y cancelar siguen visibles");
+		else assert.match(footer, /Ctrl\+S.*aprobar.*Esc.*volver/);
+		assert.match(footer, /secciones.*↑↓/);
 		return lines;
 	};
 	const initial = fits(72); assert.match(plain(initial), /Objetivo|Entender la propuesta/); assert.doesNotMatch(plain(initial), /"classification"|[a-f0-9]{64}/);
@@ -131,8 +151,8 @@ test("aprobación: achicar debajo del mínimo suspende el sí aunque antes entra
 	modal.render(72); modal.handleInput("\x13"); assert.equal(decision, true);
 });
 
-test("aprobación: sólo Ctrl+S aprueba, Esc/Ctrl+C/cierre cancelan una sola vez", () => {
-	for (const key of ["\x1b", "\x03", "dispose", "\x13"]) {
+test("aprobación: Ctrl+S explícito aprueba, Esc/Ctrl+C/cierre cancelan una sola vez", () => {
+	for (const key of ["\x1b", "\x03", "\x04", "dispose", "\x13"]) {
 		const decisions: boolean[] = [];
 		const modal = new ApprovalReview({ document: approvalDocument(proposal()), theme: () => getThemeByName("dark")!, rows: () => 24, redraw() {}, done: (v) => decisions.push(v) });
 		modal.render(72); modal.handleInput("\r"); assert.deepEqual(decisions, []);

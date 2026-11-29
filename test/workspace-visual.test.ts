@@ -92,7 +92,11 @@ async function visualHarness(home: string, options: { env?: Record<string, strin
 					const index = component.items.findIndex((item) => item.value === options.paletteAction);
 					if (index >= 0) { for (let i = 0; i < index; i++) component.handleInput("\x1b[B"); component.handleInput("\r"); }
 				}
-				if (component instanceof OmiInfoModal && options.detailKey) component.handleInput(options.detailKey);
+				if (component instanceof OmiInfoModal && options.detailKey) {
+					// Sólo los detalles con acción requieren elegir antes de confirmar; los informativos conservan Enter.
+					if (options.detailKey === "\r" && lines.slice(-4).some((line) => stripTerminalSequences(line).includes(" · Cerrar"))) component.handleInput("\t");
+					component.handleInput(options.detailKey);
+				}
 				if (component instanceof OmiSidebarSettings) for (const key of options.settingsKeys ?? []) { component.handleInput(key); component.render(width); }
 				handlers.get("ui_prompt_end")?.({}, ctx);
 				return result;
@@ -554,7 +558,7 @@ test("workspace_Enter en el detalle de un issue pide empezar el trabajo; Esc y e
 			ui.input("\r");
 			for (let i = 0; i < 100 && !ui.prompts.length; i++) await setTimeout(20);
 			for (let i = 0; i < 5; i++) await Promise.resolve();
-			assert.match(ui.prompts.at(-1)!, /Enter iniciar trabajo/); assert.match(ui.prompts.at(-1)!, /desde main actualizada/); assert.match(ui.prompts.at(-1)!, /confirmación/);
+			assert.match(ui.prompts.at(-1)!, /iniciar trabajo · Cerrar/); assert.match(ui.prompts.at(-1)!, /desde main actualizada/); assert.match(ui.prompts.at(-1)!, /confirmación/);
 			assert.equal(ui.dispatched.length, key === "\r" ? 1 : 0); assert.deepEqual(ui.switches, []);
 			// El trabajo sigue en el chat: el sí, el aviso y el agente se ven ahí, y Ctrl-D vuelve a cerrar OMI.
 			assert.match(ui.frame().lines.map(stripTerminalSequences).join("\n"), key === "\r" ? /\[1 Chat\]/ : /\[2 Issues\]/);
@@ -617,7 +621,7 @@ test("workspace_issue preparado: badges locales, Enter siempre detalle, Esc no c
 			for (let i = 0; i < 100 && !ui.prompts.length; i++) await setTimeout(20);
 			for (let i = 0; i < 5; i++) await Promise.resolve();
 			const detail = ui.prompts.at(-1)!;
-			assert.match(detail, /Enter retomar trabajo/); assert.match(detail, /confirmación/); assert.match(detail, /Clasificación local: Fix/); assert.match(detail, /Rama: fix\/issue-42-issue-prepared/);
+			assert.match(detail, /retomar trabajo · Cerrar/); assert.match(detail, /confirmación/); assert.match(detail, /Clasificación local: Fix/); assert.match(detail, /Rama: fix\/issue-42-issue-prepared/);
 			assert.ok(detail.includes(state.worktree)); assert.match(detail, /Etiquetas GitHub: bug/); assert.equal(ui.modals.at(-1)!.dispatchedBefore, 0, "el Enter de la lista sólo abre el detalle");
 			assert.equal(ui.dispatched.length, key === "\r" ? 1 : 0); assert.equal(ui.switches.length, 0);
 			if (key === "\r") {
@@ -636,7 +640,7 @@ test("workspace_issue preparado: badges locales, Enter siempre detalle, Esc no c
 		await broken.command("omi-issues");
 		for (let i = 0; i < 100 && !broken.frame().lines.map(stripTerminalSequences).join("\n").includes("ISSUE_PREPARED"); i++) await setTimeout(20);
 		broken.input("\r"); for (let i = 0; i < 100 && !broken.prompts.length; i++) await setTimeout(20);
-		assert.match(broken.prompts.at(-1)!, /Recuperación pendiente/); assert.doesNotMatch(broken.prompts.at(-1)!, /Enter retomar/);
+		assert.match(broken.prompts.at(-1)!, /Recuperación pendiente/); assert.doesNotMatch(broken.prompts.at(-1)!, /retomar trabajo · Cerrar/);
 		assert.equal(broken.dispatched.length, 0); assert.match(broken.frame().lines.map(stripTerminalSequences).join("\n"), /\[Fix\] \[Revisar\]/);
 	} finally { await broken.stop(); }
 });
@@ -654,7 +658,7 @@ test("workspace_main sólo ofrece volver en worktrees: paleta, Enter en Ubicaci�
 		const ui = await visualHarness(home, { cwd: tree.worktree, trusted: true, detailKey: key, sessionFile: issue.getSessionFile()!, sessionHeader: issue.getHeader()!, sessionDir, paletteAction: "Volver al repo principal" });
 		try {
 			for (let i = 0; i < 100 && !ui.frame().lines.map(stripTerminalSequences).join("\n").includes("Worktree"); i++) await setTimeout(20);
-			await ui.command("omi-workspace"); assert.match(ui.prompts.at(-1)!, /Enter volver al repo/); assert.match(ui.prompts.at(-1)!, /no hace git checkout main/);
+			await ui.command("omi-workspace"); assert.match(ui.prompts.at(-1)!, /volver al repo · Cerrar/); assert.match(ui.prompts.at(-1)!, /no hace git checkout main/);
 			assert.deepEqual(ui.dispatched, key === "\r" ? [{ text: "/omi-main", options: { expandPromptTemplates: true } }] : []); assert.equal(ui.switches.length, 0);
 			await ui.command("omi"); assert.ok(ui.paletteOptions.at(-1)!.includes("Volver al repo principal")); assert.equal(ui.dispatched.at(-1)!.text, "/omi-main");
 			await ui.command("omi-main"); await ui.command("omi-main"); assert.deepEqual(ui.switches, [original.getSessionFile(), original.getSessionFile()]);
@@ -666,7 +670,7 @@ test("workspace_main sólo ofrece volver en worktrees: paleta, Enter en Ubicaci�
 	try {
 		for (let i = 0; i < 100 && !main.frame().lines.map(stripTerminalSequences).join("\n").includes("Repo principal"); i++) await setTimeout(20);
 		await main.command("omi"); assert.ok(!main.paletteOptions.at(-1)!.includes("Volver al repo principal"));
-		await main.command("omi-workspace"); assert.doesNotMatch(main.prompts.at(-1)!, /Enter volver al repo/);
+		await main.command("omi-workspace"); assert.doesNotMatch(main.prompts.at(-1)!, /volver al repo · Cerrar/);
 		await main.command("omi-main"); assert.match(main.notices.at(-1)!, /Ya estás en el repo principal/); assert.equal(main.switches.length, 0); assert.equal(main.dispatched.length, 0);
 	} finally { await main.stop(); }
 });
