@@ -6,7 +6,7 @@ import { boundedGitHubRunner } from "../harness/lifecycle-github-read.ts";
 import { closeUnclaimedPush, reconcileCorrectionPush, PUSH_READ_DELAYS } from "../harness/correction-push.ts";
 import { originDestination, readRemoteBranchHead, type RemoteBranch } from "../harness/fixed-git-push.ts";
 import { reconcilePushByRemote } from "../harness/push-reconcile.ts";
-import { unclaimedWait } from "../harness/lifecycle-unclaimed.ts";
+import { claimedWait, unclaimedWait } from "../harness/lifecycle-unclaimed.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 import { enabledWork, githubClient } from "./development-lifecycle.ts";
 
@@ -31,6 +31,7 @@ export async function reconcilePendingPush(session: DevelopmentSession, ctx: Ext
 		ctx.ui.notify(`El push ${op.id} quedó reservado sin llegar a reclamar el envío: no salió nada. Se cerró como fallido; /omi-work fix lo reintenta.\n${session.status()}`, "info");
 		return "failed";
 	}
+	const inFlight = claimedWait(s, op, session.owner, Date.parse(session.now())); if (inFlight) throw new Error(inFlight);
 	const request = op.pushRequest, client = githubClient(session, state), signal = session.lifecycle.signal, runner = session.githubRunner ?? boundedGitHubRunner;
 	const readRemote = async (): Promise<RemoteBranch> => {
 		try { return await readRemoteBranchHead(state.checkout, await originDestination(state.checkout.root, request.repo, runner, signal), request, runner, signal); }
