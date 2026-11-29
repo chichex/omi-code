@@ -1,0 +1,121 @@
+import assert from "node:assert/strict";
+import { mkdir, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import { agentDir } from "../src/core/paths.ts";
+import { developmentHarnessExtension } from "../src/tui/development.ts";
+import { modelProfileStore } from "../src/tui/development-profile-store.ts";
+import { issueDevelopmentTicket } from "../src/tui/development-tickets.ts";
+import { subagentsExtension } from "../src/tui/subagents.ts";
+import type { ModelProfile } from "../src/harness/model-profiles.ts";
+import { developmentFixture } from "./helpers/development.ts";
+import { completion } from "./helpers/foreign-config.ts";
+import { testIo } from "./helpers/io.ts";
+
+const model = (provider: string) => ({ provider, id: "m" });
+const issue = { issue: 42, url: "https://github.com/test/repo/issues/42" };
+const normal: ModelProfile = { name: "Cambios", models: { explore: model("scout"), plan: model("planner") } };
+const explored = { references: [{ path: "value.cjs", line: 1, detail: "Valor de base" }], findings: ["Leído"], approach: "Seguir", missingFoundation: [], dependencies: [], disposition: "continue", reason: "Listo" };
+function toolCall(name: string, args: unknown, index: number): string {
+	const chunk = (delta: unknown, finish: string | null) => `data: ${JSON.stringify({ id: `fake-${index}`, object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+	return chunk({ role: "assistant", tool_calls: [{ index: 0, id: `call_${index}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] }, null) + chunk({}, "tool_calls") + "data: [DONE]\n\n";
+}
+async function runtime(t: TestContext, profile?: ModelProfile) {
+	const f = await developmentFixture(t);
+	const requests: string[] = []; const notices: string[] = [];
+	const steps: (string | number)[] = [];
+	const server = createServer((request, response) => {
+		request.resume();
+		// Pi puede sondear transporte o catálogo; acá contamos los POST que llevan contexto.
+		if (request.method !== "POST") { response.writeHead(204); response.end(); return; }
+		requests.push(request.url!.split("/")[1]!);
+		const next = steps.shift();
+		if (typeof next === "number") { response.writeHead(next, { "content-type": "application/json", "retry-after": "0" }); response.end(JSON.stringify({ error: { message: "Overloaded" } })); }
+		else { response.writeHead(200, { "content-type": "text/event-stream" }); response.end(next ?? completion()); }
+	});
+	await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+	t.after(() => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }));
+	const dir = agentDir(f.home);
+	await mkdir(dir, { recursive: true });
+	await writeFile(join(dir, "models.json"), JSON.stringify({ providers: Object.fromEntries(["base", "scout", "planner", "noauth"].map(provider => [provider, {
+		baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/${provider}/v1`, api: "openai-completions", ...(provider === "noauth" ? {} : { apiKey: "test" }), models: [{ id: "m" }],
+	}])) }));
+	if (profile) await modelProfileStore(dir).pinSelection({ commonDir: f.checkout.commonDir, ...issue }, profile);
+	const open = async (manager: SessionManager) => {
+		const cwd = f.checkout.root; const settingsManager = SettingsManager.inMemory({ defaultProvider: "base", defaultModel: "m" });
+		const loader = new DefaultResourceLoader({ cwd, agentDir: dir, settingsManager, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+			extensionFactories: [developmentHarnessExtension(testIo({ homeDir: f.home, cwd }), [], { runner: f.runner }), subagentsExtension()] });
+		await loader.reload();
+		const { session } = await createAgentSession({ cwd, agentDir: dir, resourceLoader: loader, settingsManager, sessionManager: manager });
+		await session.bindExtensions({ uiContext: { notify: (message: string) => { notices.push(message); }, setStatus: () => {}, confirm: async () => true, select: async () => undefined } as unknown as ExtensionUIContext });
+		t.after(() => session.dispose());
+		return session;
+	};
+	const begin = async (session: Awaited<ReturnType<typeof open>>) => {
+		const token = issueDevelopmentTicket({ kind: "start", sessionFile: f.manager.getSessionFile()!, issue: 42 });
+		await session.prompt(`/omi-work begin ${token}`);
+		for (let i = 0; !requests.length && i < 300; i++) await new Promise(resolve => setTimeout(resolve, 10));
+		await session.waitForIdle();
+	};
+	return { requests, steps, notices, open, begin, manager: f.manager, restore: () => open(SessionManager.open(f.manager.getSessionFile()!)) };
+}
+
+test("Pi real: continuación tras tool cambia de proveedor; el subagente usa el físico de Planificar", async t => {
+	const r = await runtime(t, normal);
+	r.steps.push(toolCall("read", { path: "value.cjs" }, 1), toolCall("omi_workflow", { action: "explored", exploration: explored }, 2), toolCall("omi_workflow", { action: "inferences", inferences: [] }, 3),
+		toolCall("subagent", { agent: "scout", task: "Revisá el archivo", background: false }, 4));
+	const first = await r.open(r.manager);
+	await r.begin(first);
+	assert.deepEqual(r.requests.slice(0, 6), ["scout", "scout", "scout", "planner", "planner", "planner"], r.notices.join(" | "));
+	assert.equal(r.requests.includes("base"), false);
+	first.dispose();
+	const second = await r.restore();
+	const from = r.requests.length;
+	await second.prompt("Continuar planificación");
+	await second.waitForIdle();
+	assert.equal(r.requests[from], "planner");
+	const chosen = second.modelRuntime.getModel("base", "m");
+	assert.ok(chosen);
+	await second.setModel(chosen);
+	const afterChange = r.requests.length;
+	await second.prompt("El cambio de modelo base no altera Planificar");
+	await second.waitForIdle();
+	assert.equal(r.requests[afterChange], "planner");
+	await second.prompt("/omi-work stop");
+	assert.equal(second.model?.provider, "base", r.notices.join(" | "));
+	await second.prompt("Pregunta general");
+	await second.waitForIdle();
+	assert.equal(r.requests.at(-1), "base", "salir recupera el modelo base sin cambiar el default");
+});
+
+for (const provider of ["missing", "noauth"]) test(`Pi real: ${provider} no despacha al base ni al modelo anterior`, async t => {
+	const r = await runtime(t, { ...normal, models: { ...normal.models, plan: model(provider) } });
+	r.steps.push(toolCall("read", { path: "value.cjs" }, 1), toolCall("omi_workflow", { action: "explored", exploration: explored }, 2), toolCall("omi_workflow", { action: "inferences", inferences: [] }, 3));
+	const session = await r.open(r.manager);
+	await r.begin(session);
+	assert.deepEqual(r.requests, ["scout", "scout", "scout"], r.notices.join(" | "));
+	const error = r.manager.getBranch().findLast(e => e.type === "message" && e.message.role === "assistant" && e.message.stopReason === "error");
+	assert.match(JSON.stringify(error ?? r.notices), new RegExp(`Planificar.*${provider}/m`));
+	await session.reload();
+	await session.prompt("Continuar");
+	assert.deepEqual(r.requests, ["scout", "scout", "scout"]);
+});
+
+test("Pi real: retry se queda en el modelo asignado y una etapa sin asignación conserva el base", async t => {
+	const r = await runtime(t, { ...normal, models: { explore: model("scout") } });
+	r.steps.push(503, toolCall("read", { path: "value.cjs" }, 1), toolCall("omi_workflow", { action: "explored", exploration: explored }, 2), toolCall("omi_workflow", { action: "inferences", inferences: [] }, 3));
+	const session = await r.open(r.manager);
+	await r.begin(session);
+	assert.deepEqual(r.requests.slice(0, 5), ["scout", "scout", "scout", "scout", "base"], r.notices.join(" | "));
+});
+
+test("Pi real: sin perfil no se cambia la selección de sesión", async t => {
+	const r = await runtime(t);
+	const session = await r.open(r.manager);
+	await r.begin(session);
+	assert.equal(session.model?.provider, "base");
+	assert.ok(r.requests.length && r.requests.every(provider => provider === "base"));
+});

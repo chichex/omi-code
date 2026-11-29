@@ -17,6 +17,7 @@ import { registerDevelopmentTools } from "./development-tools.ts";
 import { trackExtensionMessages } from "./development-agreement.ts";
 import { beginDevelopment, registerBeginTool, type BeginChatResult } from "./development-begin.ts";
 import { developmentProfiles, type DevelopmentProfiles } from "./development-profile-selection.ts";
+import { developmentProfileRouter } from "./development-profile-routing.ts";
 import { beginCommand, BEGIN_SUBCOMMAND, holdSessionSwitch, revokeDevelopmentTicket, sessionSwitchOwner, takeDevelopmentTicket } from "./development-tickets.ts";
 import { restoreIssueTriage } from "./workspace/issue-triage.ts";
 import { IssuePreparationBusyError } from "./workspace/issue-registry.ts";
@@ -59,6 +60,7 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 	const profiles = deps.profiles ?? developmentProfiles(io.homeDir);
 	return { name: "omi-development", factory: async (pi: ExtensionAPI) => {
 		const session = new DevelopmentSession(pi, io, args, deps);
+		const router = developmentProfileRouter(pi, session, profiles);
 		const onboarding = new LifecycleOnboarding(session);
 		// La pestaña OMI (otra extensión) muestra lo que este harness lee de la configuración.
 		const config = new ConfigState(pi, session, onboarding, deps.background ?? ((work) => { void work.catch(() => {}); }));
@@ -81,7 +83,8 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 		let pendingBegin: string | undefined;
 		registerBeginTool(pi, { offline: session.offline, profiles, busy: () => !!session.state || !!session.lockedReason, onRequest: (token) => { pendingBegin = token; } });
 		// Sin arrancar no se llama al modelo: un trabajo pausado o terminado sólo informa su estado.
-		const proceed = (ctx: ExtensionContext) => {
+		const proceed = async (ctx: ExtensionContext) => {
+			if (!await router.sync(ctx)) return;
 			if (!session.state || session.state.status === "paused" || session.state.status === "complete") { ctx.ui.notify(session.status(), "info"); return; }
 			if (!ctx.model || !ctx.modelRegistry.hasConfiguredAuth(ctx.model)) { ctx.ui.notify("Trabajo guardado. Elegí un modelo autenticado para continuar.", "warning"); return; }
 			pi.sendUserMessage(KICKOFF);
@@ -89,10 +92,11 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 		// Sólo después del arranque de begin (el sí o arranque: auto), que también reanuda un trabajo pausado.
 		const startHere = async (ctx: ExtensionContext) => {
 			await session.start(ctx);
+			if (!await router.sync(ctx)) return;
 			if (session.state?.status === "paused") await session.apply({ type: "resume" }, ctx);
 			// Al entrar al harness se ofrece lo que falta (Foundations y lifecycle): las consultas simples y un needs-info que vuelve al chat no llegan acá.
 			await setup.offer(ctx, "harness");
-			loadout(); proceed(ctx);
+			loadout(); await proceed(ctx);
 		};
 		async function begin(token: string, ctx: ExtensionCommandContext): Promise<void> {
 			const ticket = takeDevelopmentTicket(token, ctx.sessionManager.getSessionFile());
@@ -168,7 +172,7 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 								if (await landLifecycle(session, ctx)) await session.continuity.advance(ctx);
 							} else { await shipLifecycle(session, ctx); await session.continuity.advance(ctx); }
 						} catch (error) { if (!(error instanceof LifecycleDeclined)) throw error; ctx.ui.notify(error.message, "info"); }
-						loadout(); if (continueWork || session.state?.phase === "implement") proceed(ctx); return;
+						loadout(); if (continueWork || session.state?.phase === "implement") await proceed(ctx); return;
 					}
 					if (["approve", "pr", "stack"].includes(command)) await session.foundations.pin(ctx);
 					// El mismo camino que Reanudar al escribir con el trabajo pausado (development-resume.ts).
@@ -181,10 +185,10 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 					else if (command === "refresh") await session.refresh(ctx);
 					else if (command === "pr") await session.publish(ctx);
 					else if (command === "stack") await syncWorkStack(session, ctx);
-					else if (command === "stop") await session.stop(ctx);
+					else if (command === "stop") { await session.stop(ctx); await router.sync(ctx); }
 					else throw new Error(USAGE);
 					loadout();
-					if (["resume", "approve", "accept-risk", "extra-round", "refresh"].includes(command) || command === "pr" && session.state?.phase === "implement") proceed(ctx);
+					if (["resume", "approve", "accept-risk", "extra-round", "refresh"].includes(command) || command === "pr" && session.state?.phase === "implement") await proceed(ctx);
 					else ctx.ui.notify(session.status(), "info");
 				} catch (error) { ctx.ui.notify(error instanceof Error ? error.message : "No se pudo ejecutar el harness", busy(error) ? "warning" : "error"); }
 			},
@@ -208,8 +212,8 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 			},
 		});
 		// Pi ya restauró las tools de la rama: con el harness activo, las restringidas.
-		pi.on("session_start", async (event, ctx) => { held.recall(ctx.sessionManager.getBranch(), event.reason === "reload" ? "reload" : "start"); session.foundations.load(ctx); onboarding.detect(ctx.cwd); await session.restore(ctx); loadout(); setup.sessionStarted(event.reason, ctx, cli.messages.length > 0 || cli.fileArgs.length > 0); config.observe(ctx); });
-		pi.on("session_tree", async (_event, ctx) => { held.recall(ctx.sessionManager.getBranch(), "tree"); await session.restore(ctx); loadout(); });
+		pi.on("session_start", async (event, ctx) => { held.recall(ctx.sessionManager.getBranch(), event.reason === "reload" ? "reload" : "start"); session.foundations.load(ctx); onboarding.detect(ctx.cwd); await session.restore(ctx); await router.sync(ctx); loadout(); setup.sessionStarted(event.reason, ctx, cli.messages.length > 0 || cli.fileArgs.length > 0); config.observe(ctx); });
+		pi.on("session_tree", async (_event, ctx) => { held.recall(ctx.sessionManager.getBranch(), "tree"); await session.restore(ctx); await router.sync(ctx); loadout(); });
 		pi.on("session_shutdown", () => { readsInFlight.clear(); config.shutdown(); session.shutdown(); });
 		pi.on("before_agent_start", async (event, ctx) => {
 			if (session.lockedReason) {
