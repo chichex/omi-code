@@ -290,6 +290,14 @@ test("R1: el PR muestra el HEAD viejo pero el ref remoto ya tiene el push: no se
  const { r } = await pushedButUnseen(); const out = reconcileCorrectionPush(r, "push1", prAt(head), at, onRemote(nextHead));
  assert.equal(out.status, "uncertain"); assert.ok(out.status === "uncertain" && out.retry === "api" && out.reason.includes("/omi-work fix") && out.reason.includes(nextHead.slice(0, 12)));
 });
+test("R2-2: rama remota ausente con el PR cerrado o mergeado se cierra como fallida y dice que la rama ya no existe; con el PR abierto sigue incierta", async () => {
+ const { r } = await pushedButUnseen();
+ for (const observed of [prAt(head, "closed"), { ...prAt(head, "closed"), merged: true }]) {
+  const out = reconcileCorrectionPush(r, "push1", observed, at, { kind: "absent" }); assert.equal(out.status, "failed"); assert.ok(out.status === "failed" && out.cause === "branch-gone");
+  assert.ok(out.status === "failed" && out.state.activity.includes("La rama remota ya no existe")); const op = out.state.lifecycle.status === "enabled" && out.state.lifecycle.operations.find(o => o.id === "push1"); assert.ok(op && op.status === "confirmed" && op.receipt.outcome === "failed");
+ }
+ assert.equal(reconcileCorrectionPush(r, "push1", prAt(head), at, { kind: "absent" }).status, "uncertain");
+});
 test("R1: sin poder leer el ref remoto o con la rama ausente nunca es failed y el motivo dice cómo reintentar la lectura", async () => {
  const { r } = await pushedButUnseen();
  for (const remote of [{ kind: "unreadable", reason: "sin red" }, { kind: "absent" }] satisfies RemoteBranch[]) {

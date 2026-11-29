@@ -308,10 +308,18 @@ test("hueco b · land incierto: PR abierto o cerrado sin merge = el merge no ocu
   const lc = out.state.lifecycle; assert.throws(() => life.reserveLifecycleOperation(lc, retry, { ...lc.decisions.find(d => d.id === "land-decision")!, at }, "process", at), /decisión/, "la decisión vieja no se reusa");
  }
 });
-test("hueco b · land incierto: merge con otro HEAD, otra PR o una lectura inválida siguen inciertos y no cambian nada", async () => {
+test("hueco b · land incierto: otra PR o una lectura inválida siguen inciertos y no cambian nada", async () => {
  const r = await landLost(), before = JSON.stringify(r);
- for (const observed of [{ ...mergedPr(), head: { ...pull().head, sha: "d".repeat(40) } }, { ...pull(), number: 7 }, { nope: true }]) { const out = reconcileLandOperation(r, "land1", observed, at); assert.equal(out.status, "uncertain"); }
+ for (const observed of [{ ...pull(), number: 7 }, { nope: true }]) { const out = reconcileLandOperation(r, "land1", observed, at); assert.equal(out.status, "uncertain"); }
  assert.equal(JSON.stringify(r), before);
+});
+test("R2-1 · land: merge de otro SHA o PR cerrado sin mergear se cierran como fallidos con lo que se vio, nunca como éxito", async () => {
+ const r = await landLost(), other = "d".repeat(40);
+ for (const [observed, text] of [[{ ...mergedPr(), head: { ...pull().head, sha: other } }, `se mergeó en ${other.slice(0, 12)}`], [{ ...pull(), state: "closed", merged: false }, "se cerró sin mergear"]] as const) {
+  const out = reconcileLandOperation(r, "land1", observed, at); assert.equal(out.status, "failed");
+  if (out.status !== "failed" || out.state.lifecycle.status !== "enabled") return;
+  const op = out.state.lifecycle.operations.find(o => o.id === "land1"); assert.equal(op?.status === "confirmed" && op.receipt.outcome, "failed"); assert.equal(out.state.lifecycle.merges?.length ?? 0, 0); assert.ok(out.state.activity.includes(text), out.state.activity);
+ }
 });
 test("hueco b · land reservado que nunca reclamó el merge: nunca salió, se cierra como fallido sin leer nada", () => {
  const r = reserved(); const out = reconcileLandOperation(r, "land1", undefined, at); assert.equal(out.status, "failed");
@@ -323,11 +331,19 @@ async function readyLost() {
  const result = await markDraftReady(r, "ready1", { runner: fakeRunner(() => { throw new Error("lost"); }), signal: AbortSignal.timeout(5000), beforeReady: async () => {}, recordRequest: record, readPull: (() => { let n = 0; return async () => { if (++n <= 2) return { ...pull(), draft: true }; throw new Error("sin lectura"); }; })() });
  assert.equal(result.status, "unknown"); return r;
 }
-test("hueco b · ready incierto: draft=false lo confirma; draft=true es fallido; mergeado/otro HEAD queda incierto", async () => {
+test("hueco b · ready incierto: draft=false lo confirma; draft=true es fallido; otra PR o lectura inválida queda incierto", async () => {
  const r = await readyLost();
  const done = reconcileReadyOperation(r, "ready1", { ...pull(), draft: false }, at); assert.equal(done.status, "ready"); if (done.status === "ready" && done.state.lifecycle.status === "enabled") { const op = done.state.lifecycle.operations.find(o => o.id === "ready1"); assert.equal(op?.status === "confirmed" && op.receipt.outcome, "succeeded"); }
  const still = reconcileReadyOperation(r, "ready1", { ...pull(), draft: true }, at); assert.equal(still.status, "failed");
- for (const observed of [mergedPr(), { ...pull(), head: { ...pull().head, sha: "d".repeat(40) } }, { nope: 1 }]) assert.equal(reconcileReadyOperation(r, "ready1", observed, at).status, "uncertain");
+ for (const observed of [{ ...pull(), number: 7 }, { nope: 1 }]) assert.equal(reconcileReadyOperation(r, "ready1", observed, at).status, "uncertain");
+});
+test("R2-1 · ready: HEAD cambiado, PR cerrado o mergeado se cierran como fallidos con lo que se vio", async () => {
+ const r = await readyLost(), other = "d".repeat(40);
+ for (const [observed, text] of [[{ ...pull(), head: { ...pull().head, sha: other } }, `cambió a ${other.slice(0, 12)}`], [{ ...pull(), state: "closed", merged: false }, "se cerró sin mergear"], [mergedPr(), "se mergeó"]] as const) {
+  const out = reconcileReadyOperation(r, "ready1", observed, at); assert.equal(out.status, "failed");
+  if (out.status !== "failed" || out.state.lifecycle.status !== "enabled") return;
+  const op = out.state.lifecycle.operations.find(o => o.id === "ready1"); assert.equal(op?.status === "confirmed" && op.receipt.outcome, "failed"); assert.ok(out.state.activity.includes(text), out.state.activity);
+ }
 });
 test("hueco b · ready reservado sin reclamar: nunca salió, se cierra como fallido", () => {
  const r = workflow(); assert.ok(r.lifecycle.status === "enabled");

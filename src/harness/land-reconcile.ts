@@ -29,14 +29,19 @@ export function reconcileLandOperation(original: unknown, operationId: string, o
   return { status: "merged", state: acceptObservedMerge(confirmed, observed, { source: "operation", operationId, at }) };
  }
  if (!sameIdentity(observed, request) || !Value.Check(PullSchema, observed)) return { status: "uncertain", reason: "La lectura del PR es inválida o de otro PR/rama/base: sigue incierto y no se repite el merge. Repetí /omi-work land para releer" };
- if (observed.merged) return { status: "uncertain", reason: `El PR figura mergeado con otro HEAD (${observed.head.sha.slice(0, 12)}) que el del merge pedido (${request.headSha.slice(0, 12)}): sigue incierto y no se repite el merge. Revisalo a mano` };
+ if (observed.merged && observed.head.sha === request.headSha) return { status: "uncertain", reason: "El PR figura mergeado con el HEAD pedido pero sin SHA de merge legible: sigue incierto y no se repite el merge. Repetí /omi-work land para releer" };
+ // Un merge de otro SHA nunca es éxito de este Land: se cierra como fallido y el merge se registra, si corresponde, por la ruta externa.
+ if (observed.merged) return { status: "failed", state: close(state, s, op, `merge:${request.pr}:otro-head`, "failed", `El PR se mergeó en ${observed.head.sha.slice(0, 12)}, distinto del esperado ${request.headSha.slice(0, 12)}: este merge no ocurrió. El merge ajeno no se da por éxito de este Land`, at) };
+ if (observed.state !== "open") return { status: "failed", state: close(state, s, op, `merge:${request.pr}:cerrado`, "failed", "El PR se cerró sin mergear: este merge no ocurrió", at) };
  return { status: "failed", state: close(state, s, op, `merge:${request.pr}:no-mergeado`, "failed", "El merge no ocurrió: el PR sigue sin mergear. /omi-work land lo vuelve a pedir con tu sí", at) };
 }
 export function reconcileReadyOperation(original: unknown, operationId: string, observed: unknown, at: string): ReadyReconciliation {
  const { state, s, op } = open(original, operationId, "ready"), request = op.readyRequest;
  if (!request) return { status: "failed", state: close(state, s, op, `ready:${operationId}:sin-envio`, "failed", "El paso a listo no salió: nunca reclamó su envío. /omi-work land lo vuelve a pedir", at) };
- if (!sameIdentity(observed, request) || !Value.Check(PullSchema, observed) || observed.merged || observed.state !== "open" || observed.head.sha !== request.headSha)
-  return { status: "uncertain", reason: "El PR cambió (HEAD, estado o identidad) o la lectura es inválida: sigue incierto y no se repite el paso a listo. Repetí /omi-work land para releer" };
+ if (!sameIdentity(observed, request) || !Value.Check(PullSchema, observed)) return { status: "uncertain", reason: "La lectura del PR es inválida o de otro PR/rama/base: sigue incierto y no se repite el paso a listo. Repetí /omi-work land para releer" };
+ // Ready no tiene efecto que repetir: un PR que cambió es un hecho leído, no una duda.
+ const changed = observed.merged ? `El PR se mergeó en ${observed.head.sha.slice(0, 12)}` : observed.state !== "open" ? "El PR se cerró sin mergear" : observed.head.sha !== request.headSha ? `El HEAD del PR cambió a ${observed.head.sha.slice(0, 12)}` : "";
+ if (changed) return { status: "failed", state: close(state, s, op, `ready:${request.pr}:pr-cambio`, "failed", `${changed}: el paso a listo no se repite. /omi-work land sigue con el PR como está`, at) };
  if (!observed.draft) return { status: "ready", state: close(state, s, op, `ready:${request.pr}:${request.headSha}`, "succeeded", "Draft→ready observado; ningún permiso de merge", at) };
  return { status: "failed", state: close(state, s, op, `ready:${request.pr}:sigue-draft`, "failed", "El PR sigue en draft. /omi-work land lo vuelve a pedir", at) };
 }

@@ -102,7 +102,7 @@ export function acceptCorrectionPush(original: unknown, operationId: string, obs
 }
 export type PushReconciliation =
  | { status: "accepted"; state: WorkflowV2 }
- | { status: "failed"; state: WorkflowV2; cause: "not-arrived" | "foreign-head"; head: string }
+ | { status: "failed"; state: WorkflowV2; cause: "not-arrived" | "foreign-head" | "branch-gone"; head: string }
  /** retry "api": el ref remoto ya tiene el push y sólo falta que la API del PR lo refleje; releerla es seguro. */
  | { status: "uncertain"; reason: string; retry?: "api" };
 const REREAD = "Repetí /omi-work fix para releer (leer es seguro; no se repite el push)";
@@ -120,6 +120,8 @@ export function reconcileCorrectionPush(original: unknown, operationId: string, 
  const seen = Value.Check(PullSchema, observedPr) ? `el PR muestra HEAD ${observedPr.head.sha}, ${observedPr.merged ? "mergeado" : observedPr.state}` : "la lectura del PR es inválida";
  const expected = `esperaba ${request.head} (push) o ${request.beforeHead} (sin push)`;
  if (remote.kind === "unreadable") return { status: "uncertain", reason: `No pude leer el ref remoto de ${request.branch} (${remote.reason}); ${seen} y un HEAD viejo no prueba que el push no llegó. ${REREAD}` };
+ if (remote.kind === "absent" && Value.Check(PullSchema, observedPr) && (observedPr.merged || observedPr.state !== "open"))
+  return { status: "failed", cause: "branch-gone", head: request.beforeHead, state: closeFailed(state, operationId, `ref:${request.branch}:ausente`, `La rama remota ya no existe: el PR se ${observedPr.merged ? "mergeó" : "cerró"}. El push no se repite; seguí a mano o /omi-work stop`, at) };
  if (remote.kind === "absent") return { status: "uncertain", reason: `La rama remota ${request.branch} no existe; ${seen}; ${expected}. ${REREAD}` };
  if (remote.sha === request.head) return { status: "uncertain", retry: "api", reason: `El ref remoto de ${request.branch} ya tiene el push (${remote.sha.slice(0, 12)}) pero la API del PR todavía no lo refleja (${seen}). ${REREAD} en unos segundos` };
  const open = Value.Check(PullSchema, observedPr) && observedPr.state === "open" && !observedPr.merged;
