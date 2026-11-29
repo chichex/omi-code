@@ -279,9 +279,25 @@ test("reconciliar un push pendiente: HEAD anterior con el PR abierto lo confirma
  const retry = life.reserveLifecycleOperation(out.state.lifecycle, { id: "push2", key: "push2", kind: "push", subjectId: "subject2", targetId: null, correlationId: "push-correlation-2", retryOf: "push1" }, { id: "push-decision-2", kind: "push", subjectId: "subject2", targetId: null, configHash: pin().accepted.blockHash, source: "person", at }, "process", at);
  assert.equal(retry.operations.at(-1)?.status, "pending");
 });
-test("reconciliar un push pendiente: un PR cerrado con el HEAD anterior sigue incierto y no cambia el estado", async () => {
- const { r } = await pushedButUnseen(); const before = JSON.stringify(r);
- const out = reconcileCorrectionPush(r, "push1", prAt(head, "closed"), at, onRemote(head)); assert.equal(out.status, "uncertain"); assert.ok(out.status === "uncertain" && out.reason.includes("no se repite el push")); assert.equal(JSON.stringify(r), before);
+test("R3-1: PR cerrado o mergeado con el remoto en el HEAD anterior: el push no llegó, cierra como fallido y no cambia el PR", async () => {
+ const { r } = await pushedButUnseen();
+ for (const observed of [prAt(head, "closed"), { ...prAt(head, "closed"), merged: true }]) {
+  const out = reconcileCorrectionPush(r, "push1", observed, at, onRemote(head)); assert.equal(out.status, "failed");
+  assert.ok(out.status === "failed" && out.cause === "pr-closed" && out.head === head && out.state.activity.includes("el push no llegó") && out.state.lifecycle.status === "enabled"); if (out.status !== "failed" || out.state.lifecycle.status !== "enabled") return;
+  const op = out.state.lifecycle.operations.find(o => o.id === "push1"); assert.ok(op && op.status === "confirmed" && op.receipt.outcome === "failed");
+ }
+});
+test("R3-1: PR cerrado o mergeado con el remoto ya en el HEAD pedido: el push llegó pero el PR no admite Review; cierra como fallido sin quedar incierto", async () => {
+ const { r } = await pushedButUnseen();
+ for (const observed of [prAt(head, "closed"), { ...prAt(head, "closed"), merged: true }]) {
+  const out = reconcileCorrectionPush(r, "push1", observed, at, onRemote(nextHead)); assert.equal(out.status, "failed");
+  assert.ok(out.status === "failed" && out.cause === "pr-closed" && out.state.activity.includes("el push llegó") && out.state.activity.includes("no está abierto"));
+ }
+ assert.equal(reconcileCorrectionPush(r, "push1", { ...prAt(nextHead, "closed"), merged: true }, at, onRemote(nextHead)).status, "accepted");
+});
+test("R3-1: un PR cerrado (state closed, no sólo mergeado) nunca recibe el push: el chequeo previo lo rechaza sin reclamar", async () => {
+ const r = pushing(), p = pushPorts(r), remote = p.currentPr; p.currentPr = async () => ({ ...(await remote()), state: "closed" });
+ await assert.rejects(pushPostPrCorrection(r, "push1", p)); assert.equal(p.runner.commands.filter(c => c.args.includes("push")).length, 0); assert.equal(p.claims(), 0);
 });
 
 // R1: «HEAD viejo» en la API REST (eventualmente consistente) no prueba que el push no llegó: manda el ref remoto.

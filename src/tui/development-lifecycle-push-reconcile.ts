@@ -37,7 +37,7 @@ export async function reconcilePendingPush(session: DevelopmentSession, ctx: Ext
 		try { return await readRemoteBranchHead(state.checkout, await originDestination(state.checkout.root, request.repo, runner, signal), request, runner, signal); }
 		catch (error) { return { kind: "unreadable", reason: error instanceof Error ? error.message.slice(0, 200) : "destino no verificado" }; }
 	};
-	let outcome = "failed" as "accepted" | "failed", foreign: string | undefined, gone = false;
+	let outcome = "failed" as "accepted" | "failed", foreign: string | undefined, gone = false, closedActivity: string | undefined;
 	const result = await reconcilePushByRemote(state, op.id, { signal, at: () => session.now(), readPr: abort => client.json(`repos/${client.repo}/pulls/${request.pr}`, abort), readRemote,
 		delays: session.lifecyclePorts.pushReadDelays ?? PUSH_READ_DELAYS, wait: (ms, abort) => sleep(ms, undefined, { signal: abort }) });
 	if (result.status === "uncertain") throw new Error(result.reason);
@@ -46,12 +46,13 @@ export async function reconcilePendingPush(session: DevelopmentSession, ctx: Ext
 		const again = reconcileCorrectionPush(saved, op.id, result.observed, session.now(), result.remote);
 		if (again.status === "uncertain") throw new Error(again.reason);
 		outcome = again.status; if (again.status === "failed" && again.cause === "foreign-head") foreign = again.head;
-		gone = again.status === "failed" && again.cause === "branch-gone";
+		gone = again.status === "failed" && again.cause === "branch-gone"; if (again.status === "failed" && again.cause === "pr-closed") closedActivity = again.state.activity;
 		return again.state;
 	});
 	ctx.ui.notify(outcome === "accepted" ? `El push ya estaba en el PR (HEAD ${request.head.slice(0, 12)}): confirmado por lectura, sin repetirlo. Corré /omi-work review sobre el HEAD nuevo.\n${session.status()}`
+		: closedActivity ? `${closedActivity}.\n${session.status()}`
 		: gone ? `La rama remota ${request.branch} ya no existe: el PR se cerró o mergeó. El push quedó cerrado como fallido y no se repite. Seguí a mano o cerrá este trabajo con /omi-work stop.\n${session.status()}`
 		: foreign ? `El PR avanzó a ${foreign.slice(0, 12)} fuera de OMI (no es tu corrección ni el HEAD anterior). El push quedó cerrado como fallido y no se sobrescribe nada. Seguí a mano en el PR o cerrá este trabajo con /omi-work stop.\n${session.status()}`
-		: `El push no llegó: el ref remoto sigue en ${request.beforeHead.slice(0, 12)}. Quedó como fallido; /omi-work fix lo reintenta.\n${session.status()}`, outcome === "accepted" || (!foreign && !gone) ? "info" : "warning");
+		: `El push no llegó: el ref remoto sigue en ${request.beforeHead.slice(0, 12)}. Quedó como fallido; /omi-work fix lo reintenta.\n${session.status()}`, outcome === "accepted" || (!foreign && !gone && !closedActivity) ? "info" : "warning");
 	return outcome;
 }

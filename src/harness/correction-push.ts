@@ -102,7 +102,7 @@ export function acceptCorrectionPush(original: unknown, operationId: string, obs
 }
 export type PushReconciliation =
  | { status: "accepted"; state: WorkflowV2 }
- | { status: "failed"; state: WorkflowV2; cause: "not-arrived" | "foreign-head" | "branch-gone"; head: string }
+ | { status: "failed"; state: WorkflowV2; cause: "not-arrived" | "foreign-head" | "branch-gone" | "pr-closed"; head: string }
  /** retry "api": el ref remoto ya tiene el push y sólo falta que la API del PR lo refleje; releerla es seguro. */
  | { status: "uncertain"; reason: string; retry?: "api" };
 const REREAD = "Repetí /omi-work fix para releer (leer es seguro; no se repite el push)";
@@ -123,6 +123,11 @@ export function reconcileCorrectionPush(original: unknown, operationId: string, 
  if (remote.kind === "absent" && Value.Check(PullSchema, observedPr) && (observedPr.merged || observedPr.state !== "open"))
   return { status: "failed", cause: "branch-gone", head: request.beforeHead, state: closeFailed(state, operationId, `ref:${request.branch}:ausente`, `La rama remota ya no existe: el PR se ${observedPr.merged ? "mergeó" : "cerró"}. El push no se repite; seguí a mano o /omi-work stop`, at) };
  if (remote.kind === "absent") return { status: "uncertain", reason: `La rama remota ${request.branch} no existe; ${seen}; ${expected}. ${REREAD}` };
+ const gone = Value.Check(PullSchema, observedPr) && observedPr.number === request.pr && observedPr.head.ref === request.branch && (observedPr.merged || observedPr.state !== "open");
+ if (gone && (remote.sha === request.beforeHead || remote.sha === request.head)) {
+  const arrived = remote.sha === request.head, how = observedPr.merged ? "mergeó" : "cerró";
+  return { status: "failed", cause: "pr-closed", head: remote.sha, state: closeFailed(state, operationId, `pull:${request.pr}:${remote.sha}`, arrived ? `El PR se ${how} y ya no está abierto: el push llegó a la rama, pero no hay Review posible. No se repite; seguí a mano o /omi-work stop` : `El PR se ${how} sin la corrección: el push no llegó. No se repite; seguí a mano o /omi-work stop`, at) };
+ }
  if (remote.sha === request.head) return { status: "uncertain", retry: "api", reason: `El ref remoto de ${request.branch} ya tiene el push (${remote.sha.slice(0, 12)}) pero la API del PR todavía no lo refleja (${seen}). ${REREAD} en unos segundos` };
  const open = Value.Check(PullSchema, observedPr) && observedPr.state === "open" && !observedPr.merged;
  if (remote.sha === request.beforeHead) {
