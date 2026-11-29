@@ -13,7 +13,9 @@ const MODEL_PHASES: ReadonlySet<Phase> = new Set(["explore", "decide", "recipe",
 
 function message(issue: number, phase: Phase): string {
 	return `El trabajo #${issue} sigue en «${PHASE_LABELS[phase]}» y nadie lo pausó: seguí con el próximo paso sin esperar a la persona. `
-		+ "Si necesitás una decisión suya, preguntá con la tool de preguntas. Si estás bloqueado, pausá con omi_workflow action:pause y el motivo. "
+		// Pedido del dueño (2026-11-28), tras #102: el agente pausaba para esperar una confirmación en el chat.
+		+ "Si necesitás una decisión de la persona, preguntala en la TUI: agreed sin quote para el alcance, omi_workflow ask para una inferencia y omi_ask para elegir entre alternativas. "
+		+ "No pauses para pedir una decisión: pause es sólo para lo que nadie puede decidir ahora mismo, con el motivo. "
 		+ "No repitas lo que ya está hecho.";
 }
 

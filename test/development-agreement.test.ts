@@ -65,7 +65,7 @@ test("agreement: un replan con cambios sin commitear se rechaza sin cambiar nada
 	await f.write("value.cjs", "module.exports = 2;\n");
 	say(f, "Sumá también que other.cjs devuelva 2, por favor");
 	await assert.rejects(f.action({ action: "agreed", quote: "Sumá también que other.cjs devuelva 2", agreement: "Ampliar el alcance a other.cjs", replan: true }),
-		/sin commitear.*[Tt]erminá y commiteá el paso activo, o registrá el acuerdo sin replan/);
+		/sin commitear.*Commiteá el paso activo con sus verdes \(omi_workflow_commit\) y volvé a pedir el acuerdo con agreed y replan:true.*deshacé sus cambios con edit hasta dejar el checkout limpio.*replan:false/);
 	assert.deepEqual(await f.state(), before, "ni la fase, ni la receta, ni la base explorada, ni los acuerdos cambian");
 	assert.equal(f.remote.body, issue, "la sección del issue no se toca");
 	await f.action({ action: "agreed", quote: "Sumá también que other.cjs devuelva 2", agreement: "Ampliar el alcance a other.cjs", replan: false });
@@ -89,4 +89,57 @@ test("agreement: un replan después de pasos commiteados toma el código actual 
 test("agreement: las instrucciones ya no piden editar el issue para autorizar y explican cómo registrar el acuerdo", async (t) => {
 	const f = await approved(t); const status = JSON.stringify((await f.action({ action: "status" })).content);
 	assert.doesNotMatch(status, /actualizar el issue|editar el issue|pedí actualizar/i); assert.match(status, /agreed/); assert.match(status, /cita textual/i);
+});
+
+// Pedido del dueño (2026-11-28), tras #102: el alcance se confirma en la TUI. Nunca «escribí esta frase en el chat».
+const TUI_QUOTE = "Sí en la TUI";
+test("agreement: sin quote, OMI le pregunta a la persona en la TUI y su sí registra el acuerdo", async (t) => {
+	const f = await approved(t); const prompts = f.prompts.length;
+	const kept = await f.action({ action: "agreed", agreement: "La documentación queda fuera del alcance", replan: false }) as { terminate?: boolean };
+	assert.equal(f.prompts.length, prompts + 1, "una sola pregunta, en la TUI"); assert.equal(f.prompts.at(-1), "Confirmar acuerdo de alcance");
+	assert.match(f.confirmationDetails.at(-1)!, /La documentación queda fuera del alcance/); assert.match(f.confirmationDetails.at(-1)!, /La receta no se rehace/);
+	assert.notEqual(kept.terminate, true, "con el sí, el agente sigue");
+	assert.ok(isApproved(await f.state()), "sin replan conserva la aprobación");
+	await f.action({ action: "agreed", agreement: "Ampliar el alcance a other.cjs", replan: true });
+	assert.match(f.confirmationDetails.at(-1)!, /Ampliar el alcance a other\.cjs/); assert.match(f.confirmationDetails.at(-1)!, /La receta se rehace con este acuerdo y se vuelve a aprobar/);
+	const s = await f.state();
+	assert.equal(s.phase, "recipe");
+	assert.deepEqual(s.agreements?.map((a) => [a.quote, a.summary, a.replan]), [[TUI_QUOTE, "La documentación queda fuera del alcance", false], [TUI_QUOTE, "Ampliar el alcance a other.cjs", true]]);
+	assert.match(parseIssueBody(f.remote.body).section ?? "", /«Sí en la TUI» → Ampliar el alcance a other\.cjs/);
+	assert.ok(f.messages.some((m) => /Acuerdo registrado con tu sí en la TUI/.test(m)));
+});
+
+test("agreement: sin quote, un no o cancelar no registra nada y el agente recibe un resultado claro", async (t) => {
+	const f = await approved(t); const before = await f.state(); const issue = f.remote.body;
+	f.remote.confirmations = false;
+	const result = await f.action({ action: "agreed", agreement: "Ampliar el alcance a other.cjs", replan: true }) as { terminate?: boolean; content: unknown };
+	assert.match(JSON.stringify(result.content), /La persona no confirmó el acuerdo en la TUI: no se registró nada/);
+	assert.equal(result.terminate, true, "un no de la persona cierra el turno");
+	assert.deepEqual(await f.state(), before); assert.equal(f.remote.body, issue);
+});
+
+test("agreement: sin quote, las precondiciones se validan antes de preguntar", async (t) => {
+	const f = await approved(t); await f.action({ action: "step", id: "C1" });
+	await f.write("value.cjs", "module.exports = 2;\n");
+	const prompts = f.prompts.length;
+	await assert.rejects(f.action({ action: "agreed", agreement: "Ampliar el alcance a other.cjs", replan: true }), /sin commitear.*Commiteá el paso activo con sus verdes/);
+	assert.equal(f.prompts.length, prompts, "no se le pregunta algo que después se rechaza");
+	await f.write("value.cjs", "module.exports = 1;\n");
+	await f.action({ action: "pause", reason: "Falta el acceso a staging" });
+	await assert.rejects(f.action({ action: "agreed", agreement: "Ampliar el alcance a other.cjs", replan: false }), /pausado/);
+	assert.equal(f.prompts.length, prompts); assert.equal((await f.state()).agreements?.length ?? 0, 0);
+});
+
+test("agreement: sin UI, sin quote es error; y la marca de la TUI no vale como cita del chat", async (t) => {
+	const f = await approved(t); const prompts = f.prompts.length;
+	say(f, "Sí en la TUI, ampliá el alcance a other.cjs");
+	await assert.rejects(f.action({ action: "agreed", quote: TUI_QUOTE, agreement: "Ampliar el alcance a other.cjs", replan: false }), /la pone OMI/);
+	Object.assign(f.context, { hasUI: false });
+	await assert.rejects(f.action({ action: "agreed", agreement: "Ampliar el alcance a other.cjs", replan: false }), /no tiene UI interactiva\. Citá en quote/);
+	assert.equal(f.prompts.length, prompts); assert.equal((await f.state()).agreements?.length ?? 0, 0);
+});
+
+test("agreement: la tool dice que sin quote OMI pregunta en la TUI", async (t) => {
+	const f = await approved(t);
+	assert.match(f.tools.get("omi_workflow")!.description, /agreed[^.]*sin quote, OMI le pide el sí a la persona en la TUI/);
 });

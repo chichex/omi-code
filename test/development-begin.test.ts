@@ -31,12 +31,52 @@ test("development_begin simple conserva chat/tools sin issue, preparación, sesi
 	assert.equal(await f.emit("tool_call", { toolName: "read", input: { path: "value.cjs" } }), undefined);
 });
 
-test("development_begin needs-info devuelve preguntas al chat sin interpretar la duda como trivialidad", async (t) => {
+// Pedido del dueño (2026-11-28): una duda del triage es para Explorar. Antes este mismo pedido volvía como needs-info.
+test("development_begin las dudas del triage no frenan: un pedido simple con dudas sigue en el chat sin preguntar", async (t) => {
 	const f = await beginFixture(t); f.remote.requestClassify = JSON.stringify({ ...simple, triage: { ...simple.triage, questions: ["¿Qué texto querés corregir?"] } });
 	await f.ask(request);
-	assert.deepEqual(f.remote.created, []); assert.deepEqual(f.prompts, []); assert.deepEqual(f.switches, []);
+	assert.deepEqual(f.asked, []); assert.deepEqual(f.remote.created, []); assert.deepEqual(f.prompts, []); assert.deepEqual(f.switches, []);
 	assert.equal(await preparation(f.root, 43), undefined); assert.equal(f.continuations.length, 1);
-	assert.match(f.continuations[0]!.content, /Qué texto/); assert.match(f.continuations[0]!.content, /información|ambig/i);
+	assert.match(f.continuations[0]!.content, /cambio simple/); assert.doesNotMatch(f.continuations[0]!.content, /falta información/);
+});
+
+// Lo que falta puede cambiar el destino: reversible unknown con todo lo demás simple.
+const undecided = { triage: { ...simple.triage, questions: ["¿Qué texto querés corregir?"] }, assessment: { ...simple.assessment, reversible: "unknown" } };
+const MISSING = "¿Se puede revertir sin perder datos ni efectos externos?";
+test("development_begin needs-info pregunta en la TUI con lo que falta y las dudas; elegir el chat sigue como cambio simple", async (t) => {
+	const f = await beginFixture(t, { foundations: ASK_ALL }); f.remote.requestClassify = JSON.stringify(undecided); f.remote.choose = "Seguir en el chat";
+	await f.ask(request);
+	assert.equal(f.asked.length, 1, "la persona ve una pregunta, no el agente");
+	for (const text of [MISSING, "¿Qué texto querés corregir?", "Ir al harness", "Seguir en el chat", "Se crea un issue en test/repo", request.title]) assert.ok(f.asked[0]!.includes(text), text);
+	assert.deepEqual(f.prompts, []); assert.deepEqual(f.remote.created, []); assert.deepEqual(f.switches, []);
+	assert.equal(await preparation(f.root, 43), undefined); assert.equal(f.git("worktree", "list").split("\n").length, 1);
+	assert.equal(f.continuations.length, 1); const content = f.continuations[0]!.content;
+	assert.match(content, /cambio simple/); assert.match(content, /La persona eligió seguir en el chat/); assert.doesNotMatch(content, /falta información/);
+	assert.equal(await f.emit("tool_call", { toolName: "read", input: { path: "value.cjs" } }), undefined, "el chat sigue con sus tools");
+});
+
+for (const foundations of [ASK_ALL, undefined]) test(`development_begin needs-info: elegir el harness cuenta como el sí del arranque ${foundations ? "ask" : "auto"} y no se pregunta dos veces`, async (t) => {
+	const f = await beginFixture(t, foundations ? { foundations } : {}); f.remote.requestClassify = JSON.stringify(undecided); f.remote.choose = "Ir al harness";
+	await f.ask(request);
+	assert.equal(f.asked.length, 1); assert.deepEqual(f.prompts, [], "la elección ya es el sí");
+	assert.ok(!f.current().notices.some((notice) => /arranque auto: Crear issue/.test(notice)), "no dice «sin preguntar»: la persona eligió");
+	assert.deepEqual(f.order.slice(0, 3), ["classify", "question", "create"]);
+	assert.deepEqual(f.remote.created, [{ title: request.title, body: request.body }]); assert.equal(f.modelCalls.length, 1, "reutiliza la clasificación");
+	const record = (await preparation(f.root, 43))!;
+	assert.deepEqual(f.switches, [record.sessionFile]); assert.equal((await workflowOf(f.root, 43))!.phase, "explore");
+	assert.equal(f.kickoffs().filter((text) => KICKOFF.test(text)).length, 1);
+	assert.match(await readFile(record.sessionFile!, "utf8"), /### Dudas\\n- ¿Qué texto querés corregir\?/, "las dudas viajan al issue para Explorar");
+	assert.deepEqual(f.continuations, []);
+});
+
+for (const [name, mode] of [["cancelar la pregunta", "tui"], ["sin TUI (RPC)", "rpc"]] as const) test(`development_begin needs-info: ${name} vuelve al chat con lo que falta, sin crear nada`, async (t) => {
+	const f = await beginFixture(t, { foundations: ASK_ALL, mode }); f.remote.requestClassify = JSON.stringify(undecided);
+	await f.ask(request);
+	assert.equal(f.asked.length, mode === "tui" ? 1 : 0);
+	assert.deepEqual(f.prompts, []); assert.deepEqual(f.remote.created, []); assert.deepEqual(f.switches, []);
+	assert.equal(await preparation(f.root, 43), undefined); assert.equal(f.git("worktree", "list").split("\n").length, 1);
+	assert.equal(f.continuations.length, 1); const content = f.continuations[0]!.content;
+	assert.match(content, /falta información/); assert.ok(content.includes(MISSING)); assert.match(content, /Qué texto/);
 });
 
 for (const failure of ["cancel", "error", "length", "incomplete", "aborted-session"] as const) test(`development_begin clasificación previa ${failure} no deja recursos ni continuación simple`, async (t) => {

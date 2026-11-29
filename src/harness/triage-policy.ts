@@ -42,12 +42,30 @@ export function parseDevelopmentTriagePolicy(body: string, repo: string): Parsed
 	return { status: "valid", policy, hash: createHash("sha256").update(JSON.stringify(canonical)).digest("hex") };
 }
 export interface RequestDecision { kind: "chat" | "harness" | "needs-info"; reason: string; questions: string[] }
-export function decideAssessment(assessment: RequestAssessment, questions: readonly string[], policy: TriagePolicy = DEFAULT_TRIAGE_POLICY): RequestDecision {
+const DIMENSIONS = ["scope", "impact", "reversible", "verification", "risk"] as const;
+type Dimension = typeof DIMENSIONS[number];
+type Known<K extends Dimension> = Exclude<RequestAssessment[K], "unknown">;
+const UNKNOWN_QUESTIONS: Record<Dimension, string> = { scope: "¿Qué parte del proyecto abarca el cambio?", impact: "¿Qué comportamiento o contrato cambia?", reversible: "¿Se puede revertir sin perder datos ni efectos externos?", verification: "¿Cómo se comprueba el resultado esperado?", risk: "¿Afecta permisos, seguridad, datos u otra superficie sensible?" };
+// Todos los valores conocidos de cada dimensión. No alcanza con dos extremos: allowedImpacts es un subconjunto
+// cualquiera (review de #106: sin cosmetic, impact unknown daba harness aunque documentation daba chat).
+// Salen del esquema: un valor nuevo en AssessmentSchema entra solo a las lecturas.
+const known = <K extends Dimension>(field: K): readonly Known<K>[] => AssessmentSchema.properties[field].anyOf.map((literal) => literal.const).filter((value): value is Known<K> => value !== "unknown");
+const VALUES: { [K in Dimension]: readonly Known<K>[] } = { scope: known("scope"), impact: known("impact"), reversible: known("reversible"), verification: known("verification"), risk: known("risk") };
+/** Cada lectura posible: los unknown recorren sus valores conocidos (a lo sumo 3·4·2·2·2 = 96). */
+function readings(assessment: RequestAssessment): RequestAssessment[] {
+	return DIMENSIONS.reduce<RequestAssessment[]>((partial, field) => assessment[field] !== "unknown" ? partial
+		: partial.flatMap((reading) => VALUES[field].map((value) => ({ ...reading, [field]: value }))), [assessment]);
+}
+/** Pedido del dueño (2026-11-28): las dudas del triage son para Explorar y no deciden. Un unknown pide información
+ * sólo si cambia el destino: si todas las lecturas posibles dan lo mismo, ése es el destino. */
+export function decideAssessment(assessment: RequestAssessment, policy: TriagePolicy = DEFAULT_TRIAGE_POLICY): RequestDecision {
 	if (!Value.Check(AssessmentSchema, assessment) || !Value.Check(PolicySchema, policy)) throw new Error("Evaluación o política de clasificación inválida");
-	const missing = [...questions];
-	const unknownQuestions = { scope: "¿Qué parte del proyecto abarca el cambio?", impact: "¿Qué comportamiento o contrato cambia?", reversible: "¿Se puede revertir sin perder datos ni efectos externos?", verification: "¿Cómo se comprueba el resultado esperado?", risk: "¿Afecta permisos, seguridad, datos u otra superficie sensible?" };
-	for (const field of Object.keys(unknownQuestions) as (keyof typeof unknownQuestions)[]) if (assessment[field] === "unknown") missing.push(unknownQuestions[field]);
-	if (missing.length) return { kind: "needs-info", reason: "Falta información para decidir; no se considera un cambio simple.", questions: [...new Set(missing)] };
+	const [first, ...rest] = readings(assessment).map((reading) => decideKnown(reading, policy));
+	if (first && rest.every((decision) => decision.kind === first.kind)) return first;
+	const unknown = DIMENSIONS.filter((field) => assessment[field] === "unknown");
+	return { kind: "needs-info", reason: "Falta información que puede cambiar el destino entre el chat y el harness; no se considera un cambio simple.", questions: unknown.map((field) => UNKNOWN_QUESTIONS[field]) };
+}
+function decideKnown(assessment: RequestAssessment, policy: TriagePolicy): RequestDecision {
 	const harness = (reason: string): RequestDecision => ({ kind: "harness", reason, questions: [] });
 	if (assessment.risk === "high" || assessment.riskAreas.length || assessment.impact === "public-contract") return harness("El impacto o riesgo requiere seguimiento con el harness.");
 	if (!policy.enabled) return harness("La política del repo deshabilita cambios simples en chat.");

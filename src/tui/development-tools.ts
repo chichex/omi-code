@@ -64,7 +64,7 @@ async function currentExploration(session: DevelopmentSession, ctx: ExtensionCon
 export function registerDevelopmentTools(pi: ExtensionAPI, session: DevelopmentSession): void {
 	pi.registerTool({
 		name: "omi_workflow", label: "Desarrollo: flujo", defaultActive: false, exposure: "model-only", executionMode: "sequential", parameters: ActionSchema,
-		description: `Avanza el harness de desarrollo activo. Explorar, resolver inferencias, receta, diagnóstico/spec, aprobación (humana o de Foundations), pasos, verificar y PR draft. amend corrige sin gastar vuelta un D o un gate rojo, o un aviso de un lente (hasta ${MAX_AMENDS} por vuelta); retry abre otra vuelta y es para un blocker de security, o para un rojo cuando ya no quedan amend; el host frena solo al agotar los retry. No acepta evidencia ni aprobaciones declaradas por el modelo. status consulta y dice la vuelta, los retry que quedan y los amends. pause frena hasta una persona: es sólo para una decisión humana concreta que nombrás en reason, nunca por contar vueltas. stack actualiza un stack de PRs publicado (merge y push normal; pide el sí sólo con push_pr: ask). agreed registra un acuerdo de alcance dicho por la persona en el chat, con la cita textual de su mensaje (OMI la verifica). start/resume son comandos humanos /omi-work.`,
+		description: `Avanza el harness de desarrollo activo. Explorar, resolver inferencias, receta, diagnóstico/spec, aprobación (humana o de Foundations), pasos, verificar y PR draft. amend corrige sin gastar vuelta un D o un gate rojo, o un aviso de un lente (hasta ${MAX_AMENDS} por vuelta); retry abre otra vuelta y es para un blocker de security, o para un rojo cuando ya no quedan amend; el host frena solo al agotar los retry. No acepta evidencia ni aprobaciones declaradas por el modelo. status consulta y dice la vuelta, los retry que quedan y los amends. pause frena hasta una persona: es sólo para lo que nadie puede decidir ahora mismo o para una salida que la persona toma con un comando, nombrado en reason; una decisión se pregunta en la TUI, y nunca se pausa por contar vueltas. stack actualiza un stack de PRs publicado (merge y push normal; pide el sí sólo con push_pr: ask). agreed registra un acuerdo de alcance: sin quote, OMI le pide el sí a la persona en la TUI; con quote, la cita textual de su mensaje del chat (OMI la verifica). start/resume son comandos humanos /omi-work.`,
 		promptSnippet: "Registrar el trabajo de desarrollo y su receta; pedir decisiones y permisos humanos",
 		async execute(_id, input, signal, _onUpdate, ctx) {
 			if (input.action === "status") return result(session);
@@ -131,7 +131,11 @@ export function registerDevelopmentTools(pi: ExtensionAPI, session: DevelopmentS
 				}
 				case "publish": await session.publish(ctx); terminate = session.current(ctx).phase !== "implement"; break;
 				case "stack": await syncWorkStack(session, ctx); terminate = true; break;
-				case "agreed": note = await registerAgreement(session, { quote: checked(text(2000), input.quote), summary: checked(text(2000), input.agreement), replan: input.replan === true }, ctx); break;
+				case "agreed": {
+					// Sin quote, OMI le pregunta a la persona en la TUI; un no cierra el turno, como en approve.
+					const agreement = await registerAgreement(session, { quote: input.quote === undefined ? undefined : checked(text(2000), input.quote), summary: checked(text(2000), input.agreement), replan: input.replan === true }, ctx);
+					note = agreement.note; terminate = !agreement.registered; break;
+				}
 			}
 			const output = await result(session);
 			if (note) output.content.push({ type: "text", text: note });

@@ -1,8 +1,12 @@
 // El chat vale como autorización de alcance. El agente registra el acuerdo con la cita textual de la
 // persona y el host la busca en los mensajes de la persona de esta sesión: nunca en texto del modelo,
 // resultados de tools ni mensajes que mandó una extensión (Pi también los guarda con rol "user").
+// Sin cita, OMI le pregunta a la persona en la TUI (pedido del dueño, 2026-11-28, tras #102): nunca
+// «escribí esta frase en el chat y después /omi-work resume».
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { inspectCheckout } from "../harness/git.ts";
+import { inspectCheckout, type CheckoutSnapshot } from "../harness/git.ts";
+import { transition, type WorkflowEvent } from "../harness/state.ts";
+import type { Workflow } from "../harness/model.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 import { updateIssueSection } from "./development-issue.ts";
 
@@ -41,18 +45,53 @@ function meaningful(quote: string): boolean {
 	const words = quote.match(/[\p{L}\p{N}]+/gu) ?? [];
 	return words.length >= MIN_WORDS || words.join("").length >= MIN_CHARS;
 }
-export interface AgreementInput { quote: string; summary: string; replan: boolean }
-// Devuelve el aviso de la sección del issue, si lo hubo. Una cita trivial o que no aparece se rechaza.
-export async function registerAgreement(session: DevelopmentSession, input: AgreementInput, ctx: ExtensionContext): Promise<string> {
+/** La cita de un acuerdo que la persona confirmó en la TUI. La pone OMI: el modelo no puede citarla del chat.
+ * Es texto fijo para no cambiar el esquema guardado (un binario anterior rechaza campos nuevos). */
+export const TUI_AGREEMENT_QUOTE = "Sí en la TUI";
+export const AGREEMENT_TITLE = "Confirmar acuerdo de alcance";
+export const AGREEMENT_DECLINED = "La persona no confirmó el acuerdo en la TUI: no se registró nada y la receta sigue como estaba. El turno termina acá: esperá lo que diga la persona en el chat.";
+// Con cambios sin commitear no hay base para la receta nueva y en Preparar receta el agente ya no puede commitearlos.
+const DIRTY_REPLAN = "El checkout tiene cambios sin commitear y un replan rehace la receta sobre lo commiteado: no se registró el acuerdo ni se le preguntó nada a la persona. Commiteá el paso activo con sus verdes (omi_workflow_commit) y volvé a pedir el acuerdo con agreed y replan:true. Si el paso no llega al verde por lo que cambia el alcance, deshacé sus cambios con edit hasta dejar el checkout limpio y volvé a pedirlo. Para sólo anotar el acuerdo, sin rehacer la receta, usá replan:false.";
+const NO_UI = "Sin quote, OMI le pide el sí a la persona en la TUI, y esta sesión no tiene UI interactiva. Citá en quote un fragmento textual de un mensaje de la persona.";
+/** quote ausente: OMI le pregunta a la persona en la TUI. */
+export interface AgreementInput { quote?: string | undefined; summary: string; replan: boolean }
+/** registered: false si la persona dijo que no en la TUI. note: el aviso de la sección del issue, o el del no. */
+export interface AgreementResult { registered: boolean; note: string }
+function checkQuote(session: DevelopmentSession, ctx: ExtensionContext, quote: string): void {
+	if (normalize(quote).toLowerCase() === TUI_AGREEMENT_QUOTE.toLowerCase()) throw new Error(`«${TUI_AGREEMENT_QUOTE}» la pone OMI cuando la persona confirma en la TUI: no vale como cita del chat. Mandá agreed sin quote y OMI le pregunta.`);
+	if (!meaningful(quote)) throw new Error(`La cita es demasiado corta: tiene que tener al menos ${MIN_WORDS} palabras o ${MIN_CHARS} letras o números del mensaje de la persona, para que un fragmento trivial no valide. Citá la frase que autoriza el cambio.`);
+	if (!personSaid(session, ctx, quote)) throw new Error("La cita no aparece textual en ningún mensaje de la persona en esta sesión. Citá un fragmento exacto de lo que escribió, sin comillas: no valen tu propio texto, resultados de tools, el issue ni mensajes de OMI.");
+}
+function proposal(state: Workflow, input: AgreementInput): string {
+	const recipe = !input.replan ? "La receta no se rehace: el acuerdo se anota en la sección del issue." : state.recipe ? "La receta se rehace con este acuerdo y se vuelve a aprobar; los pasos commiteados quedan como base." : "Todavía no hay receta: se arma con este acuerdo.";
+	return `Acuerdo que propone el agente:\n${plain(input.summary)}\n\n${recipe}\n\nSí lo registra como tuyo («${TUI_AGREEMENT_QUOTE}»). No o Esc no registra nada.`;
+}
+// Devuelve si se registró y el aviso de la sección del issue. Una cita trivial o que no aparece se rechaza.
+export async function registerAgreement(session: DevelopmentSession, input: AgreementInput, ctx: ExtensionContext): Promise<AgreementResult> {
 	const state = session.current(ctx);
-	if (!meaningful(input.quote)) throw new Error(`La cita es demasiado corta: tiene que tener al menos ${MIN_WORDS} palabras o ${MIN_CHARS} letras o números del mensaje de la persona, para que un fragmento trivial no valide. Citá la frase que autoriza el cambio.`);
-	if (!personSaid(session, ctx, input.quote)) throw new Error("La cita no aparece textual en ningún mensaje de la persona en esta sesión. Citá un fragmento exacto de lo que escribió, sin comillas: no valen tu propio texto, resultados de tools, el issue ni mensajes de OMI.");
-	// Un replan rehace la receta sobre el código de los pasos commiteados, que pasa a ser la base explorada. Con
-	// cambios sin commitear no hay esa base y en Preparar receta el agente ya no puede commitearlos: se rechaza antes.
-	const snapshot = input.replan ? await inspectCheckout(state.checkout, session.runner, session.lifecycle.signal) : undefined;
-	if (snapshot && !snapshot.clean) throw new Error("El checkout tiene cambios sin commitear y un replan rehace la receta sobre lo commiteado. Terminá y commiteá el paso activo, o registrá el acuerdo sin replan.");
-	await session.apply({ type: "agreed", quote: input.quote, summary: input.summary, replan: input.replan, ...(snapshot ? { fingerprint: snapshot.fingerprint } : {}) }, ctx);
+	if (input.quote !== undefined) checkQuote(session, ctx, input.quote);
+	else if (!ctx.hasUI) throw new Error(NO_UI);
+	const quote = input.quote ?? TUI_AGREEMENT_QUOTE;
+	// Un replan rehace la receta sobre el código de los pasos commiteados, que pasa a ser la base explorada.
+	const clean = async (): Promise<CheckoutSnapshot | undefined> => {
+		if (!input.replan) return undefined;
+		const snapshot = await inspectCheckout(state.checkout, session.runner, session.lifecycle.signal);
+		if (!snapshot.clean) throw new Error(DIRTY_REPLAN);
+		return snapshot;
+	};
+	let snapshot = await clean();
+	const event = (): WorkflowEvent => ({ type: "agreed", quote, summary: input.summary, replan: input.replan, ...(snapshot ? { fingerprint: snapshot.fingerprint } : {}) });
+	// Lo que el reducer rechazaría (pausado, vueltas agotadas, tope de acuerdos) falla antes de preguntarle a la persona.
+	transition(state, event(), session.now());
+	if (input.quote === undefined) {
+		// Sólo el sí de la UI registra el acuerdo; ni el texto del modelo ni una tool lo reemplazan.
+		if (!(await session.confirm(ctx, AGREEMENT_TITLE, proposal(state, input)))) return { registered: false, note: AGREEMENT_DECLINED };
+		await session.assertUnchanged(state, ctx);
+		snapshot = await clean();
+	}
+	await session.apply(event(), ctx);
 	const replanned = input.replan && state.recipe !== null;
-	ctx.ui.notify(`Acuerdo del chat registrado: «${plain(input.quote)}» → ${plain(input.summary)}${replanned ? ". La receta se rehace y se vuelve a aprobar." : ""}`, "info");
-	return updateIssueSection(session, ctx);
+	const origin = input.quote === undefined ? "Acuerdo registrado con tu sí en la TUI" : `Acuerdo del chat registrado: «${plain(quote)}»`;
+	ctx.ui.notify(`${origin} → ${plain(input.summary)}${replanned ? ". La receta se rehace y se vuelve a aprobar." : ""}`, "info");
+	return { registered: true, note: await updateIssueSection(session, ctx) };
 }
