@@ -22,7 +22,7 @@ def run():
     wait('issues', lambda: painted('ISSUE_RUNTIME_TRIAGE', m))
     m = mark(); send(b'\r')
     wait('detalle', lambda: painted('iniciar trabajo', m))
-    m = mark(); send(b'\r')
+    m = mark(); send(b'\t\r')
     wait('confirmación', lambda: painted('Empezar el trabajo del issue #42', m))
     touch('TRIAGE_CONFIRMED'); m = mark(); send(b'\r')
     if failure:
@@ -51,7 +51,7 @@ def run():
     wait('detalle cerrado', lambda: closed(m))
     m = mark(); send(b'\r')
     wait('detalle otra vez', lambda: painted('retomar trabajo', m))
-    m = mark(); send(b'\r')
+    m = mark(); send(b'\t\r')
     wait('ya estás', lambda: painted('Ya est', m) and closed(m))
     leave('salida')
 `;
@@ -70,7 +70,7 @@ def run():
     if exists('TRIAGE_RESUME_READY'): fail('Esc cambió la sesión')
     m = mark(); send(b'\r')
     wait('detalle otra vez', lambda: painted('retomar trabajo', m))
-    m = mark(); send(b'\r')
+    m = mark(); send(b'\t\r')
     wait('confirmación', lambda: painted('Retomar el trabajo del issue #42', m))
     # Sin el sí no se cambia de sesión.
     if exists('TRIAGE_RESUME_READY'): fail('Se retomó antes de confirmar')
@@ -175,7 +175,7 @@ export default function(pi) { pi.on('session_start', async (event,ctx) => {
 	assert.equal(git("branch", "--show-current"), "main"); assert.equal(git("rev-parse", "main"), main); assert.equal(await readFile(join(root, "local.txt"), "utf8"), "LOCAL_UNCOMMITTED\n");
 	assert.equal(execFileSync("git", ["branch", "--show-current"], { cwd: worktree, encoding: "utf8" }).trim(), "fix/issue-42-issue-runtime-triage");
 	for (const expected of [/PROGRESO · #42/, /Tipo: Fix/, /Worktree/, /WORKTREE_PROBE_COMPLETED/, /Ubicación de trabajo/]) assert.match(plain, expected);
-	assert.match(plain, /Enter retomar trabajo/); assert.match(plain, /Ya estás trabajando en el issue #42/);
+	assert.match(plain, /retomar trabajo · Cerrar/); assert.match(plain, /Ya estás trabajando en el issue #42/);
 	assert.equal((await readFile(join(home, "session-starts"), "utf8")).trim(), "resume\nreload", "retomar la sesión actual no dispara un nuevo session_start");
 	const record = JSON.parse(await readFile(join(root, ".git/omi/issue-workspaces/42.json"), "utf8"));
 	const sessionFile = record.sessionFile as string; const conversation = await readFile(sessionFile, "utf8");
@@ -192,6 +192,6 @@ export default function(pi) { pi.on('session_start', async (event,ctx) => {
 	assert.equal(added.match(/Continuá el harness de desarrollo/g)?.length, 1, "retomar agrega sólo el kickoff"); assert.doesNotMatch(added, /omi-issue-triage|omi\.issue-triage/, "ni otro triage ni otra clasificación"); assert.equal(await readFile(join(worktree, "keep-uncommitted.txt"), "utf8"), "NO PISAR AL RETOMAR\n");
 	assert.equal((await readdir(join(sessionFile, ".."))).filter((file) => file.endsWith(".jsonl")).length, 1);
 	assert.equal(git("branch", "--show-current"), "main"); assert.equal(git("rev-parse", "main"), main); assert.equal(await readFile(join(root, "local.txt"), "utf8"), "LOCAL_UNCOMMITTED\n");
-	assert.match(resumedPlain, /Enter retomar trabajo/); assert.match(resumedPlain, /Retomar el trabajo del issue #42/); assert.match(resumedPlain, /RESUME_KICKOFF_DONE/);
+	assert.match(resumedPlain, /retomar trabajo · Cerrar/); assert.match(resumedPlain, /Retomar el trabajo del issue #42/); assert.match(resumedPlain, /RESUME_KICKOFF_DONE/);
 	assert.doesNotMatch(plain + resumedPlain, /Extension error|TypeError|exceeds terminal width|Stale extension/);
 });

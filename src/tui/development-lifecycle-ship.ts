@@ -15,6 +15,7 @@ import { pendingShipTargets } from "../harness/lifecycle-continuity-gates.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 import { currentSubject, decide, enabledWork, freshPin, githubClient, newIntent, OWN_REPO } from "./development-lifecycle.ts";
 import type { ChainConsent } from "./development-lifecycle-chain.ts";
+import { askDeployedVersion } from "./development-question-inputs.ts";
 
 const SHIP_TIMEOUT_SECONDS = 1800;
 const OUTCOMES = { verified: "Entrega verificada en todos los destinos aplicables.", "externally-attested": "Entrega atestiguada por una persona; el origen no quedó demostrado.", "not-applicable": "Ship no aplica: el lifecycle terminó sin entrega que verificar.", "manual-attested": "Entrega declarada a mano por una persona; OMI no la verificó." } as const;
@@ -29,7 +30,8 @@ async function verify(session: DevelopmentSession, ctx: ExtensionContext, reserv
 		if (target.evidence.kind === "github-release") return verifyGhaRelease(reserved, operationId, ports);
 		return target.provider.mode === "dispatch" ? dispatchGhaShip(reserved, operationId, ports) : observeGhaShipReceipt(reserved, operationId, ports);
 	}
-	const version = (await ctx.ui.input(`Versión OMI desplegada en ${target.provider.service}/${target.provider.environment}`, "por ejemplo 1.1.0", { signal }))?.trim();
+	const questionSignal = AbortSignal.any([signal, ...(ctx.signal ? [ctx.signal] : [])]);
+	const version = await askDeployedVersion(ctx, `${target.provider.service}/${target.provider.environment}`, questionSignal);
 	if (!version) return { state: "unknown", proof: null, reason: "Sin versión a verificar: no se consultó OMI" };
 	const omi = session.lifecyclePorts.omi?.(ctx);
 	const runtime = omi?.runtime ?? { io: { ...session.io, cwd: reserved.checkout.root }, runner: session.runner, guard: tuiGuard({ stageAuthorized: false }, ctx.hasUI ? ctx.ui : undefined), signal };

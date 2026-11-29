@@ -74,6 +74,7 @@ export class QuestionBatchPrompt implements Component, Focusable {
 	}
 
 	private questionKey(question: Question, draft: Draft, data: string): void {
+		this.error = "";
 		const rows = question.options.length + (question.freeText ? 1 : 0);
 		const free = question.freeText ? question.options.length : -1;
 		if (matchesKey(data, "up")) draft.cursor = Math.max(0, draft.cursor - 1);
@@ -129,7 +130,7 @@ export class QuestionBatchPrompt implements Component, Focusable {
 		if (!question.multiSelect) { draft.checked = new Set(); draft.answered = true; this.advance(); }
 	}
 
-	private go(tab: number): void { this.tab = (tab + this.count + 1) % (this.count + 1); this.detailOffset = 0; }
+	private go(tab: number): void { this.error = ""; this.tab = (tab + this.count + 1) % (this.count + 1); this.detailOffset = 0; }
 	/** A la próxima sin responder; si no queda ninguna, a Enviar. Con una sola pregunta, responder envía. */
 	private advance(): void {
 		if (this.count === 1) { this.submitAll(); return; }
@@ -139,7 +140,12 @@ export class QuestionBatchPrompt implements Component, Focusable {
 	private submitAll(): void {
 		const missing = this.drafts.findIndex((draft) => !draft.answered);
 		if (missing >= 0) { this.tab = missing; return; }
-		this.finish({ status: "answered", answers: this.options.batch.questions.map((q, i) => this.answer(q, this.drafts[i]!)) });
+		const answers = this.options.batch.questions.map((q, i) => this.answer(q, this.drafts[i]!));
+		for (const [i, question] of this.options.batch.questions.entries()) {
+			const problem = question.validateAnswer?.(answers[i]!);
+			if (problem) { this.tab = i; this.error = problem; return; }
+		}
+		this.finish({ status: "answered", answers });
 	}
 	private answer(question: Question, draft: Draft): QuestionAnswer {
 		return { id: question.id, question: question.question, options: [...draft.checked].sort((a, b) => a - b).map((i) => question.options[i]!.label), text: draft.text };
@@ -155,7 +161,7 @@ export class QuestionBatchPrompt implements Component, Focusable {
 		const question = this.question;
 		const editing = this.editing && question?.freeText
 			? { lines: this.editor.render(Math.max(4, width - 4)).map((line) => `  ${line}`), error: this.error, multiline: question.freeText.multiline } : undefined;
-		const rendered = renderPrompt(theme, { title: this.options.batch.title, questions: this.options.batch.questions, drafts: this.drafts, tab: this.tab, editing, detailOffset: this.detailOffset },
+		const rendered = renderPrompt(theme, { title: this.options.batch.title, questions: this.options.batch.questions, drafts: this.drafts, tab: this.tab, editing, error: this.error, detailOffset: this.detailOffset },
 			width, Math.max(MIN_ROWS, this.options.rows() - RESERVED_ROWS));
 		this.detailPage = rendered.detailPage; this.detailOffset = rendered.detailOffset; this.overflow = rendered.overflow;
 		return rendered.lines;

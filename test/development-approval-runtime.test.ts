@@ -41,7 +41,12 @@ while time.monotonic() - start < 22:
     elif phase == 7 and b'1/9 Resumen' in reopened:
         send(b'\x13'); phase, phase_at = 8, elapsed
     elif phase == 8 and b'PROBE_TRUE' in plain:
-        send(b'\x04'); phase = 9
+        mark = len(output); send(b'/probe-review\r'); phase, phase_at = 9, elapsed
+    elif phase == 9 and b'1/9 Resumen' in reopened:
+        send(b'\t\r'); phase, phase_at = 10, elapsed
+    elif phase == 10 and b'PROBE_TRUE_2' in reopened:
+        send(b'\x04'); phase = 11
+    # PROBE_TRUE (sin número) puede reaparecer al redibujar la pantalla con la revisión abierta: el último sí lleva su propio marcador (_2).
     # La implementación anterior abre confirm genérico: salir y fallar sin esperar todo el timeout.
     elif phase == 1 and elapsed - phase_at > 3:
         send(b'\x1b'); phase, phase_at = -1, elapsed
@@ -104,9 +109,11 @@ export default function(pi) {
    component.render=(width)=>{const lines=render(width); appendFileSync(${JSON.stringify(framesPath)},JSON.stringify({width,columns:tui.terminal.columns,rows:tui.terminal.rows,lines:lines.map(stripTerminalSequences),widths:lines.map(visibleWidth)})+'\\n');return lines;};
    return component;
   },options)};
+  // Una receta distinta después del Ctrl+S prueba Tab+Enter con otra publicación real.
+  session.state=await updateWorkflow(session.state.checkout,44,session.state.revision,(current)=>({...current,revision:current.revision+1,phase:'approve',approval:null,recipe:{...current.recipe,objective:edits?'Revisar una segunda receta':'Entender antes de autorizar'}}));
   const approved=await session.approve({...ctx,ui});
   appendFileSync(${JSON.stringify(resultsPath)},JSON.stringify({approved,edits,phase:session.state.phase})+'\\n');
-  ctx.ui.notify(approved?'PROBE_TRUE':'PROBE_FALSE','info');
+  ctx.ui.notify(approved?'PROBE_TRUE_'+edits:'PROBE_FALSE','info');
  }});
  pi.on('session_shutdown',()=>session?.shutdown());
 }
@@ -117,9 +124,9 @@ export default function(pi) {
 		let output = ""; child.stdout.on("data", (b: Buffer) => { output += b; }); child.stderr.on("data", (b: Buffer) => { output += b; }); child.on("error", reject); child.on("close", (code) => resolve({ code, output }));
 	});
 	const plainOutput = result.output.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
-	assert.equal(result.code, 0, plainOutput); assert.match(plainOutput, /APPROVAL_DRIVER_PHASE=9\b/, plainOutput);
+	assert.equal(result.code, 0, plainOutput); assert.match(plainOutput, /APPROVAL_DRIVER_PHASE=11\b/, plainOutput);
 	const results = (await readFile(resultsPath, "utf8")).trim().split("\n").map((l) => JSON.parse(l));
-	assert.deepEqual(results, [{ approved: false, edits: 0, phase: "approve" }, { approved: true, edits: 1, phase: "implement" }]);
+	assert.deepEqual(results, [{ approved: false, edits: 0, phase: "approve" }, { approved: true, edits: 1, phase: "implement" }, { approved: true, edits: 2, phase: "implement" }]);
 	const frames = (await readFile(framesPath, "utf8")).trim().split("\n").map((l) => JSON.parse(l) as { width: number; columns: number; rows: number; widths: number[]; lines: string[] });
 	assert.ok(frames.some((f) => f.columns === 80 && f.rows === 24)); assert.ok(frames.some((f) => f.columns === 132 && f.rows === 40));
 	for (const frame of frames) { assert.ok(frame.lines.length <= Math.floor(frame.rows * .9)); assert.ok(frame.widths.every((w) => w <= frame.width)); assert.match(frame.lines.slice(-4).join("\n"), /Ctrl\+S.*aprobar.*Esc.*volver/); }

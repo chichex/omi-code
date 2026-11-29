@@ -23,6 +23,7 @@ export class ApprovalReview implements Component {
 	private lastOffset = 0;
 	private pageSize = 1;
 	private closed = false;
+	private selectedAction: number | undefined;
 	private readable = false;
 	private options: ReviewOptions;
 	private cache: { width: number; section: number; lines: ApprovalLine[] } | undefined;
@@ -36,8 +37,11 @@ export class ApprovalReview implements Component {
 		const inner = width - 4;
 		if (!this.cache || this.cache.width !== inner || this.cache.section !== this.section) this.cache = { width: inner, section: this.section, lines: reviewRows(section.lines, inner) };
 		const lines = this.cache.lines;
-		const footer = [modalHint(theme, "Ctrl+S", "aprobar") + " · " + modalHint(theme, "Esc", "volver"),
-			modalHint(theme, "←→/Tab", "secciones") + " · " + modalHint(theme, "↑↓", "scroll"), modalHint(theme, "PgUp/PgDn", "") + " · " + modalHint(theme, "Home/End", "") + " · 1–9 ir"];
+		const actions = ["Aprobar", "Volver sin aprobar"].map((label, index) => this.selectedAction === index ? theme.style(`› ${label}`, { fg: "accent", bold: true }) : theme.fg("muted", label)).join(" · ");
+		const footer = [actions,
+			width < 70 ? modalHint(theme, "Tab/⇧Tab · Enter · Ctrl+S · Esc", "")
+				: modalHint(theme, "Ctrl+S", "aprobar") + " · " + modalHint(theme, "Esc", "volver") + " · Tab/⇧Tab elegir · Enter confirmar",
+			modalHint(theme, "←→", "secciones") + " · " + modalHint(theme, "↑↓", "scroll") + (width < 70 ? "" : " · PgUp/PgDn · Home/End · 1–9 ir")];
 		this.pageSize = modalBodyRows(rows(), footer.length); this.lastOffset = Math.max(0, lines.length - this.pageSize); this.offset = Math.min(this.offset, this.lastOffset);
 		const position = `${this.offset + 1}–${Math.min(lines.length, this.offset + this.pageSize)}/${lines.length}`;
 		return modalLines(theme, document.title, lines.slice(this.offset, this.offset + this.pageSize).map((l) => l.kind === "heading" ? theme.style(l.text, { fg: "accent", bold: true }) : theme.fg(l.kind === "command" ? "toolOutput" : "text", l.text)), width,
@@ -47,8 +51,14 @@ export class ApprovalReview implements Component {
 		if (this.closed) return;
 		if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c") || matchesKey(data, "ctrl+d")) { this.finish(false); return; }
 		if (matchesKey(data, "ctrl+s")) { if (this.canApprove) this.finish(true); return; }
-		if (matchesKey(data, "right") || matchesKey(data, "tab")) this.select(this.section + 1);
-		else if (matchesKey(data, "left") || matchesKey(data, "shift+tab")) this.select(this.section - 1);
+		if (matchesKey(data, "return")) { if (this.selectedAction === 1) this.finish(false); else if (this.selectedAction === 0 && this.canApprove) this.finish(true); return; }
+		if (matchesKey(data, "tab") || matchesKey(data, "shift+tab")) {
+			if (!this.canApprove) return;
+			this.selectedAction = this.selectedAction === undefined ? (matchesKey(data, "tab") ? 0 : 1) : 1 - this.selectedAction;
+			this.options.redraw(); return;
+		}
+		if (matchesKey(data, "right")) this.select(this.section + 1);
+		else if (matchesKey(data, "left")) this.select(this.section - 1);
 		else if (/^[1-9]$/.test(data)) this.select(Number(data) - 1);
 		else if (matchesKey(data, "up")) this.move(-1);
 		else if (matchesKey(data, "down")) this.move(1);
