@@ -45,12 +45,12 @@ export function parseIssueTriage(text: string): IssueTriage {
 	if (!Value.Check(TriageSchema, value)) throw new Error("El triage no tiene un tipo o formato válido. Reintentá; no se creó ningún worktree.");
 	return value;
 }
-export async function classifyIssue(ctx: ExtensionContext, issue: GithubItem, body: string, signal: AbortSignal) {
-	if (!ctx.model) throw new Error("Elegí un modelo con /omi-model antes de iniciar el triage");
+export async function classifyIssue(ctx: ExtensionContext, issue: GithubItem, body: string, signal: AbortSignal, model = ctx.model) {
+	if (!model) throw new Error("Elegí un modelo con /omi-model antes de iniciar el triage");
 	// Acotar sin enviar un issue parcial que parezca completo.
 	if (body.length > 100_000) throw new Error("El issue es demasiado grande para el triage (máximo 100.000 caracteres)");
 	signal.throwIfAborted();
-	const response = await ctx.modelRegistry.complete(ctx.model, {
+	const response = await ctx.modelRegistry.complete(model, {
 		systemPrompt: SYSTEM_PROMPT,
 		messages: [{ role: "user", content: [{ type: "text", text: JSON.stringify({ number: issue.number, title: issue.title, labels: issue.labels, body }) }], timestamp: Date.now() }],
 	}, { signal, maxTokens: 4096, cacheRetention: "none" });
@@ -67,11 +67,11 @@ export function decideDevelopmentRequest(value: unknown, policy?: TriagePolicy) 
 	if (!Value.Check(RequestTriageSchema, evaluation)) throw new Error("Evaluación de clasificación inválida");
 	return decideAssessment(evaluation.assessment, policy);
 }
-export async function classifyDevelopmentRequest(ctx: ExtensionContext, request: { title: string; body: string }, signal: AbortSignal) {
-	if (!ctx.model) throw new Error("Elegí un modelo antes de clasificar el pedido");
+export async function classifyDevelopmentRequest(ctx: ExtensionContext, request: { title: string; body: string }, signal: AbortSignal, model = ctx.model) {
+	if (!model) throw new Error("Elegí un modelo antes de clasificar el pedido");
 	if (request.body.length > 100_000) throw new Error("El pedido es demasiado grande para la clasificación");
 	signal.throwIfAborted();
-	const response = await ctx.modelRegistry.complete(ctx.model, {
+	const response = await ctx.modelRegistry.complete(model, {
 		systemPrompt: REQUEST_PROMPT,
 		messages: [{ role: "user", content: [{ type: "text", text: JSON.stringify(request) }], timestamp: Date.now() }],
 	}, { signal, maxTokens: 4096, cacheRetention: "none" });

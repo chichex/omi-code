@@ -16,6 +16,7 @@ import { DevelopmentSession, type DevelopmentDeps } from "./development-session.
 import { registerDevelopmentTools } from "./development-tools.ts";
 import { trackExtensionMessages } from "./development-agreement.ts";
 import { beginDevelopment, registerBeginTool, type BeginChatResult } from "./development-begin.ts";
+import { developmentProfiles, type DevelopmentProfiles } from "./development-profile-selection.ts";
 import { beginCommand, BEGIN_SUBCOMMAND, holdSessionSwitch, revokeDevelopmentTicket, sessionSwitchOwner, takeDevelopmentTicket } from "./development-tickets.ts";
 import { restoreIssueTriage } from "./workspace/issue-triage.ts";
 import { IssuePreparationBusyError } from "./workspace/issue-registry.ts";
@@ -54,7 +55,8 @@ async function checkWriteTarget(root: string, path: string): Promise<void> {
 		}
 	}
 }
-export function developmentHarnessExtension(io: Io, args: readonly string[], deps: DevelopmentDeps & ConfigSetupDeps = {}): InlineExtension {
+export function developmentHarnessExtension(io: Io, args: readonly string[], deps: DevelopmentDeps & ConfigSetupDeps & { profiles?: DevelopmentProfiles } = {}): InlineExtension {
+	const profiles = deps.profiles ?? developmentProfiles(io.homeDir);
 	return { name: "omi-development", factory: async (pi: ExtensionAPI) => {
 		const session = new DevelopmentSession(pi, io, args, deps);
 		const onboarding = new LifecycleOnboarding(session);
@@ -77,7 +79,7 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 		// El arranque del harness también queda guardado como mensaje "user": no es una cita de la persona.
 		trackExtensionMessages(pi, session, [KICKOFF]);
 		let pendingBegin: string | undefined;
-		registerBeginTool(pi, { offline: session.offline, busy: () => !!session.state || !!session.lockedReason, onRequest: (token) => { pendingBegin = token; } });
+		registerBeginTool(pi, { offline: session.offline, profiles, busy: () => !!session.state || !!session.lockedReason, onRequest: (token) => { pendingBegin = token; } });
 		// Sin arrancar no se llama al modelo: un trabajo pausado o terminado sólo informa su estado.
 		const proceed = (ctx: ExtensionContext) => {
 			if (!session.state || session.state.status === "paused" || session.state.status === "complete") { ctx.ui.notify(session.status(), "info"); return; }
@@ -108,7 +110,7 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 			try {
 				outcome = await beginDevelopment(ctx, { origin: ticket.origin, request: ticket.request }, {
 					runner: session.runner, offline: session.offline, signal: session.lifecycle.signal, now: session.now, loader: session.loader,
-					sessionDir: cli.sessionDir, startHere: () => startHere(ctx), triagePolicy: (context) => session.foundations.triage(context),
+					sessionDir: cli.sessionDir, profiles, startHere: () => startHere(ctx), triagePolicy: (context) => session.foundations.triage(context),
 					...(deps.classifyTimeoutMs === undefined ? {} : { classifyTimeoutMs: deps.classifyTimeoutMs }),
 					// Foundations se decide recién acá: después de las guardas sin efectos y antes del sí del arranque.
 					// Si la persona ya eligió el harness en la TUI (needs-info), esa elección es el sí: no se pregunta dos veces.
