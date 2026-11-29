@@ -179,7 +179,9 @@ export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentS
 			const target = stage && profile?.models[stage];
 			const prefix = profile ? `Perfil ${profile.name} · ` : "";
 			const model = required && stage !== "reviewLocal" ? loopModel(ctx, stage) : isolatedProfileModel(ctx, profile, stage);
-			const detail = model ? profileModelKey(model) : "no disponible";
+			// Sin asignación el modelo es el base: si perdió la autenticación, no se muestra como disponible.
+			const unauthenticated = !!model && !(stage && target) && stage !== "reviewLocal" && !ctx.modelRegistry.hasConfiguredAuth(model);
+			const detail = model && !unauthenticated ? profileModelKey(model) : "no disponible";
 			const label = stage && PROFILE_STAGE_LABELS[stage];
 			if (stage === "reviewLocal") {
 				const reason = localReviewModelBlock(model);

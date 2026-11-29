@@ -60,3 +60,13 @@ test("status y progreso muestran modelo efectivo base en trabajos legados y asig
 	await f.command("status"); assert.match(f.messages.at(-1) ?? "", /Planificar.*mock\/mock.*autenticado/);
 	assert.match(JSON.stringify(f.progress.at(-1)), /Planificar.*mock\/mock.*autenticado/);
 });
+
+test("sin asignación del loop, status no muestra un modelo base sin autenticación como disponible", async t => {
+	const f = await developmentFixture(t); await f.start();
+	const state = await f.state();
+	await modelProfileStore(agentDir(f.home)).pinSelection({ commonDir: f.checkout.commonDir, issue: state.source.number, url: state.source.url }, { name: "Sólo clasifica", models: { classify: { provider: "two", id: "target" } } });
+	await f.attach();
+	await f.command("status"); assert.match(f.messages.at(-1) ?? "", /Sólo clasifica · Modelo base: mock\/mock/);
+	Reflect.set(f.context.modelRegistry, "hasConfiguredAuth", (m: { provider: string }) => m.provider !== "mock");
+	await f.command("status"); assert.match(f.messages.at(-1) ?? "", /Sólo clasifica · Modelo base: no disponible/);
+});
