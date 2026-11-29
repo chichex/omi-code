@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -60,7 +60,7 @@ async function runtime(t: TestContext, profile?: ModelProfile) {
 		for (let i = 0; !requests.length && i < 300; i++) await new Promise(resolve => setTimeout(resolve, 10));
 		await session.waitForIdle();
 	};
-	return { requests, steps, notices, open, begin, manager: f.manager, restore: () => open(SessionManager.open(f.manager.getSessionFile()!)) };
+	return { home: f.home, requests, steps, notices, open, begin, manager: f.manager, restore: () => open(SessionManager.open(f.manager.getSessionFile()!)) };
 }
 
 test("Pi real: continuación tras tool cambia de proveedor; el subagente usa el físico de Planificar", async t => {
@@ -147,4 +147,19 @@ test("Pi real: sin perfil no se cambia la selección de sesión", async t => {
 	await r.begin(session);
 	assert.equal(session.model?.provider, "base");
 	assert.ok(r.requests.length && r.requests.every(provider => provider === "base"));
+});
+
+test("Pi real: un trabajo con perfil fijado cuyo archivo desapareció falla cerrado en lugar de usar el base", async t => {
+	const r = await runtime(t, normal);
+	r.steps.push(toolCall("read", { path: "value.cjs" }, 1), toolCall("omi_workflow", { action: "explored", exploration: explored }, 2), toolCall("omi_workflow", { action: "inferences", inferences: [] }, 3));
+	const first = await r.open(r.manager);
+	await r.begin(first);
+	first.dispose();
+	const dir = join(agentDir(r.home), "development-model-profiles");
+	for (const name of await readdir(dir)) if (name.startsWith("work-")) await rm(join(dir, name));
+	const second = await r.restore();
+	const before = r.requests.length;
+	await second.prompt("Continuar planificación");
+	assert.equal(r.requests.length, before);
+	assert.match(r.notices.join(" | "), /perfil fijado/i);
 });
