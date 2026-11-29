@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { updateWorkflow } from "../src/harness/store.ts";
 import { developmentFixture } from "./helpers/development.ts";
+import { KEYS, typed } from "./helpers/questions.ts";
 
 const KICKOFF = /Continuá el harness de desarrollo activo/;
 /** Como #99: la vuelta 3 de 3 (0 retry), pausada. */
@@ -19,6 +20,7 @@ async function lastRound(t: TestContext) {
 	const s = await f.state();
 	await updateWorkflow(s.checkout, s.source.number, s.revision, (saved) => ({ ...saved!, revision: saved!.revision + 1, round: 3 }));
 	f.messages.length = 0;
+	f.uiControl.questions = () => ["2", KEYS.enter, ...typed(f.remote.answer), KEYS.enter];
 	return f;
 }
 
@@ -30,6 +32,8 @@ test("development_extra_round la persona suma una vuelta desde la TUI con motivo
 	assert.match(f.confirmationDetails.at(-1)!, /Vuelta 3 de 3 → de 4: suma 1 retry\. No borra evidencia, pasos ni aprobación; no acepta riesgos ni corrige nada\. Tope: 10 vueltas\./);
 	const state = await f.state();
 	assert.equal(state.maxRounds, 4); assert.equal(state.round, 3); assert.equal(state.status, "paused");
+	assert.match(f.asked.at(-1)![0]!, /Cancelar/);
+	assert.match(f.asked.at(-1)![0]!, /Escribir otra respuesta/);
 	assert.ok(state.history.some((h) => h.activity === "round_added: Falta cerrar el destino del proveedor"));
 	assert.ok(f.messages.some((m) => /Vuelta sumada: vuelta 3 de 4, queda 1 retry\. Seguí con \/omi-work resume\./.test(m)), JSON.stringify(f.messages));
 	assert.ok(!f.messages.some((m) => KICKOFF.test(m)), "un trabajo pausado no se relanza");
@@ -47,7 +51,7 @@ test("development_extra_round sin TUI interactiva, con No o sin motivo no se sum
 	assert.equal(f.prompts.at(-1), "Sumar una vuelta");
 	f.remote.confirmations = true; f.remote.answer = "   "; await f.command("extra-round");
 	f.remote.answer = "x".repeat(2001); f.messages.length = 0; await f.command("extra-round");
-	assert.ok(f.messages.some((m) => /demasiado largo/.test(m)), JSON.stringify(f.messages));
+	assert.match(f.asked.at(-1)!.join("\n"), /demasiado largo/, "la validación se muestra inline y no aplica el motivo");
 	assert.equal((await f.state()).maxRounds, 3);
 });
 

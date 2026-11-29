@@ -15,6 +15,7 @@ import { pendingShipTargets } from "../harness/lifecycle-continuity-gates.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 import { currentSubject, decide, enabledWork, freshPin, githubClient, newIntent, OWN_REPO } from "./development-lifecycle.ts";
 import type { ChainConsent } from "./development-lifecycle-chain.ts";
+import { askDeployedVersion } from "./development-question-inputs.ts";
 
 const SHIP_TIMEOUT_SECONDS = 1800;
 const OUTCOMES = { verified: "Entrega verificada en todos los destinos aplicables.", "externally-attested": "Entrega atestiguada por una persona; el origen no quedó demostrado.", "not-applicable": "Ship no aplica: el lifecycle terminó sin entrega que verificar.", "manual-attested": "Entrega declarada a mano por una persona; OMI no la verificó." } as const;
@@ -23,13 +24,13 @@ function describe(target: LifecycleTarget): string {
 	return p.kind === "gha" ? `${p.mode === "dispatch" ? "Dispara" : "Observa"} ${p.workflow}@${p.ref} · evidencia ${target.evidence.kind}` : `OMI ${p.service}/${p.environment} · ${p.mode} · health/version y origen del commit`;
 }
 async function verify(session: DevelopmentSession, ctx: ExtensionContext, reserved: WorkflowV2, operationId: string, target: LifecycleTarget): Promise<ShipVerification> {
-	const signal = session.lifecycle.signal, store = { checkout: reserved.checkout, issue: reserved.source.number, operationId };
+	const signal = AbortSignal.any([session.lifecycle.signal, ...(ctx.signal ? [ctx.signal] : [])]), store = { checkout: reserved.checkout, issue: reserved.source.number, operationId };
 	if (target.provider.kind === "gha") {
 		const ports = session.lifecyclePorts.ghaShip?.(reserved, operationId) ?? createGhaShipPorts(reserved, operationId, { client: githubClient(session, reserved), signal, ...(session.githubRunner ? { runner: session.githubRunner } : {}), beforeDispatch: async () => {}, workflowStore: store });
 		if (target.evidence.kind === "github-release") return verifyGhaRelease(reserved, operationId, ports);
 		return target.provider.mode === "dispatch" ? dispatchGhaShip(reserved, operationId, ports) : observeGhaShipReceipt(reserved, operationId, ports);
 	}
-	const version = (await ctx.ui.input(`Versión OMI desplegada en ${target.provider.service}/${target.provider.environment}`, "por ejemplo 1.1.0", { signal }))?.trim();
+	const version = await askDeployedVersion(ctx, `${target.provider.service}/${target.provider.environment}`, signal);
 	if (!version) return { state: "unknown", proof: null, reason: "Sin versión a verificar: no se consultó OMI" };
 	const omi = session.lifecyclePorts.omi?.(ctx);
 	const runtime = omi?.runtime ?? { io: { ...session.io, cwd: reserved.checkout.root }, runner: session.runner, guard: tuiGuard({ stageAuthorized: false }, ctx.hasUI ? ctx.ui : undefined), signal };

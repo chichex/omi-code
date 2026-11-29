@@ -9,6 +9,7 @@ import { developmentFixture } from "./helpers/development.ts";
 import { acceptRiskDocument } from "../src/tui/development-accept-risk.ts";
 import { createWorkflow } from "../src/harness/state.ts";
 import { sourceHash, type Review } from "../src/harness/model.ts";
+import { KEYS, typed } from "./helpers/questions.ts";
 
 const SECRET = "value.cjs:1 · expone un secreto";
 const KICKOFF = /Continuá el harness de desarrollo activo/;
@@ -29,6 +30,7 @@ async function insecure(t: TestContext) {
 	f.modelControl.reply = () => JSON.stringify({ verdict: "fail", findings: [SECRET] });
 	const result = await f.invoke("omi_workflow_lens", { lens: "security" });
 	assert.equal(result.isError, true);
+	f.uiControl.questions = () => ["2", KEYS.enter, ...typed(f.remote.answer), KEYS.enter];
 	return f;
 }
 const accepted = (s: Workflow) => s.version === 2 ? s.acceptedRisks : undefined;
@@ -49,6 +51,8 @@ test("development_accept_risk la persona revisa los hallazgos en la TUI, da el m
 	assert.doesNotMatch(screen, /Con el PR adoptado/, "sin PR adoptado, esa regla no le aplica");
 	const state = await f.state();
 	assert.deepEqual(accepted(state)?.map((a) => [a.findings, a.reason]), [[[SECRET], "Preexistente en main; se sigue en otro issue"]]);
+	assert.match(f.asked.at(-1)![0]!, /Cancelar/);
+	assert.match(f.asked.at(-1)![0]!, /Escribir otra respuesta/);
 	assert.ok(f.messages.some((m) => /^Riesgo aceptado sobre /.test(m)), JSON.stringify(f.messages));
 	assert.match(f.remote.body, /### Riesgos aceptados por una persona/);
 	await f.action({ action: "verified" });
@@ -80,11 +84,26 @@ test("development_accept_risk sin TUI interactiva, con Esc o sin motivo no se ac
 	}
 	Object.assign(f.context, { mode: "tui", hasUI: true });
 	const reviews = f.reviews();
-	f.remote.confirmations = false; await f.command("accept-risk");
+	f.remote.confirmations = false; const questions = f.asked.length; await f.command("accept-risk");
 	assert.equal(f.reviews(), reviews + 1, "Esc cierra la revisión");
+	assert.equal(f.asked.length, questions, "el motivo no reemplaza la revisión previa");
 	f.remote.confirmations = true; f.remote.answer = "   "; await f.command("accept-risk");
 	f.remote.answer = "x".repeat(2001); f.messages.length = 0; await f.command("accept-risk");
-	assert.ok(f.messages.some((m) => /demasiado largo/.test(m)), JSON.stringify(f.messages));
+	assert.match(f.asked.at(-1)!.join("\n"), /demasiado largo/, "la validación se muestra inline y no acepta el riesgo");
+	assert.equal(accepted(await f.state()), undefined);
+});
+
+test("development_accept_risk cancelar el selector o abortar el contexto no acepta un riesgo", async (t) => {
+	const f = await insecure(t);
+	for (const keys of [["1", KEYS.enter], [KEYS.esc], [KEYS.enter]]) {
+		f.uiControl.questions = () => keys;
+		await f.command("accept-risk");
+		assert.equal(accepted(await f.state()), undefined);
+	}
+	const controller = new AbortController();
+	Object.assign(f.context, { signal: controller.signal });
+	f.uiControl.questions = () => { controller.abort(); return ["2", KEYS.enter, ...typed("motivo"), KEYS.enter]; };
+	await f.command("accept-risk");
 	assert.equal(accepted(await f.state()), undefined);
 });
 
