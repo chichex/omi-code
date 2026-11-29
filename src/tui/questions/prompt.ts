@@ -74,6 +74,7 @@ export class QuestionBatchPrompt implements Component, Focusable {
 	}
 
 	private questionKey(question: Question, draft: Draft, data: string): void {
+		this.error = "";
 		const rows = question.options.length + (question.freeText ? 1 : 0);
 		const free = question.freeText ? question.options.length : -1;
 		if (matchesKey(data, "up")) draft.cursor = Math.max(0, draft.cursor - 1);
@@ -129,7 +130,7 @@ export class QuestionBatchPrompt implements Component, Focusable {
 		if (!question.multiSelect) { draft.checked = new Set(); draft.answered = true; this.advance(); }
 	}
 
-	private go(tab: number): void { this.tab = (tab + this.count + 1) % (this.count + 1); this.detailOffset = 0; }
+	private go(tab: number): void { this.error = ""; this.tab = (tab + this.count + 1) % (this.count + 1); this.detailOffset = 0; }
 	/** A la próxima sin responder; si no queda ninguna, a Enviar. Con una sola pregunta, responder envía. */
 	private advance(): void {
 		if (this.count === 1) { this.submitAll(); return; }

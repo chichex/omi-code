@@ -161,3 +161,11 @@ test("aprobación: Ctrl+S explícito aprueba, Esc/Ctrl+C/cierre cancelan una sol
 		assert.deepEqual(decisions, [key === "\x13"], key);
 	}
 });
+
+test("aprobación: Tab no deja elegido Aprobar mientras la vista no permite aprobar", () => {
+	let rows = 10; const decisions: boolean[] = [];
+	const modal = new ApprovalReview({ document: approvalDocument(proposal()), theme: () => getThemeByName("dark")!, rows: () => rows, redraw() {}, done: (v) => decisions.push(v) });
+	modal.render(72); modal.handleInput("\t");
+	rows = 24; modal.render(72); modal.handleInput("\r");
+	assert.deepEqual(decisions, [], "Enter no aprueba una selección que nadie vio");
+});

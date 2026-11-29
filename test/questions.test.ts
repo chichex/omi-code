@@ -246,3 +246,11 @@ test("preguntas: una tanda inválida se rechaza con el motivo", () => {
 	assert.match(batchProblem(one({ ...scope, initial: { options: ["Otra"], text: null } })) ?? "", /no es una opción/);
 	assert.match(batchProblem(one({ ...scope, recommended: true, options: [] })) ?? "", /recomendada/);
 });
+
+test("preguntas: el error de validateAnswer se limpia al cambiar la selección", () => {
+	const q = mountQuestions(one({ ...gates, validateAnswer: (answer) => answer.options.length ? undefined : "Elegí una opción" }));
+	q.press(KEYS.enter);
+	assert.match(q.screen(), /Elegí una opción/);
+	q.press(KEYS.space);
+	assert.doesNotMatch(q.screen(), /Elegí una opción/);
+});

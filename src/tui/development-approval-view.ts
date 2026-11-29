@@ -53,6 +53,7 @@ export class ApprovalReview implements Component {
 		if (matchesKey(data, "ctrl+s")) { if (this.canApprove) this.finish(true); return; }
 		if (matchesKey(data, "return")) { if (this.selectedAction === 1) this.finish(false); else if (this.selectedAction === 0 && this.canApprove) this.finish(true); return; }
 		if (matchesKey(data, "tab") || matchesKey(data, "shift+tab")) {
+			if (!this.canApprove) return;
 			this.selectedAction = this.selectedAction === undefined ? (matchesKey(data, "tab") ? 0 : 1) : 1 - this.selectedAction;
 			this.options.redraw(); return;
 		}
