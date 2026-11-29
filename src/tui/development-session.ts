@@ -50,6 +50,7 @@ export class DevelopmentSession {
 	state: Workflow | undefined;
 	onChange: (() => void) | undefined;
 	isolatedModel: (ctx: ExtensionContext, stage: ProfileStage) => ExtensionContext["model"] = ctx => ctx.model;
+	profileLine?: (ctx: ExtensionContext) => string | undefined;
 	lockedReason = "";
 	/** Una tool del harness cerró el turno a propósito (pausa, PR, un no de la persona): no se retoma solo. */
 	turnYielded = false;
@@ -119,6 +120,8 @@ export class DevelopmentSession {
 	emit(activity?: string, waiting = false): void {
 		if (!this.alive) return;
 		const progress = this.state ? developmentProgress(this.state, activity, foundationsLines(this.context && this.foundations.current(this.context))) : undefined;
+		const model = this.context && !this.lockedReason && this.profileLine?.(this.context);
+		if (progress && model) progress.details.splice(2, 0, model);
 		if (progress && (this.lockedReason || waiting)) {
 			progress.status = "waiting"; progress.blockedReason = this.lockedReason;
 			if (progress.stages) progress.stages = progress.stages.map(s => s.current ? { ...s, status: "waiting" } : s);

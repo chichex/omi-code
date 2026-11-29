@@ -1,5 +1,7 @@
 import type { ExtensionAPI, ExtensionContext, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
-import { profileModelKey, profileStage, resolveProfileModel, type ProfileModelId, type ProfileSelection, type ProfileStage } from "../harness/model-profiles.ts";
+import { PROFILE_STAGE_LABELS, profileModelKey, profileStage, resolveProfileModel, type ProfileModelId, type ProfileSelection, type ProfileStage } from "../harness/model-profiles.ts";
+import { localReviewModelBlock } from "../harness/lifecycle-local-review.ts";
+import { currentLifecyclePin } from "../harness/lifecycle-budget.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 import { profileWork, type DevelopmentProfiles } from "./development-profile-selection.ts";
 
@@ -93,6 +95,7 @@ export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentS
 	};
 	const sync = async (ctx: ExtensionContext): Promise<boolean> => {
 		const state = session.state;
+		const refresh = !!state && (state.id !== identity || !!blocked);
 		try {
 			if (state && state.id !== identity) {
 				blocked = routeFailure;
@@ -134,12 +137,15 @@ export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentS
 			}
 			ctx.ui.notify(blocked, "error");
 			return false;
+		} finally {
+			if (refresh) session.emit();
 		}
 	};
 	pi.on("model_select", async (event, ctx) => {
 		if (changing || !required || isRouter(event.model)) return;
 		remember(ctx, event.model);
 		await sync(ctx);
+		session.emit();
 	});
 	pi.on("input", async (_event, ctx) => {
 		if (!blocked && session.state?.id !== identity) await sync(ctx);
@@ -152,6 +158,28 @@ export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentS
 		const state = session.current(ctx);
 		if (blocked || state.id !== identity) throw new Error(blocked ?? routeFailure);
 		return isolatedProfileModel(ctx, profile, stage);
+	};
+	session.profileLine = ctx => {
+		const state = session.state;
+		if (!state || (state.id !== identity && !blocked)) return;
+		if (blocked) return blocked;
+		try {
+			const review = state.phase === "review" && state.version === 2 && state.lifecycle.status === "enabled"
+				? currentLifecyclePin(state.lifecycle).accepted.block.review.provider.kind : undefined;
+			if (review && review !== "local") return profile ? `Perfil ${profile.name} · Review ${review === "gha" ? "GitHub Actions" : "GitHub"} no usa el perfil` : undefined;
+			const stage = review === "local" ? "reviewLocal" : profileStage(state.phase);
+			const target = stage && profile?.models[stage];
+			const prefix = profile ? `Perfil ${profile.name} · ` : "";
+			const fallback = required ? baseModel(ctx) : ctx.model;
+			const model = resolveProfileModel(ctx.modelRegistry, fallback, profile, stage);
+			const detail = model ? profileModelKey(model) : "no disponible";
+			const label = stage && PROFILE_STAGE_LABELS[stage];
+			if (stage === "reviewLocal") {
+				const reason = localReviewModelBlock(model);
+				if (reason) return `${prefix}${label} · ${detail}: ${reason}`;
+			}
+			return stage && target ? `${prefix}${label}: ${detail}` : `${prefix}${review === "local" ? `${label} · ` : ""}Modelo base: ${detail}`;
+		} catch (error) { return error instanceof Error ? error.message : routeFailure; }
 	};
 	return { sync };
 }

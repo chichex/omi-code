@@ -35,11 +35,12 @@ import { sessionConfigView } from "./development-config-view.ts";
 import { configGuide } from "../harness/config-guide.ts";
 import { continueDevelopment } from "./development-continue.ts";
 import { acceptRisk } from "./development-accept-risk.ts";
+import { showDevelopmentProfiles } from "./development-profile-menu.ts";
 import { extraRound } from "./development-extra-round.ts";
 import { offerResumeOnInput, resumeWork } from "./development-resume.ts";
 
 const KICKOFF = "Continuá el harness de desarrollo activo desde su etapa persistida. Respetá sus bloqueos y pedí los permisos pendientes; no saltees etapas.";
-const USAGE = "Uso: /omi-work resume | approve | accept-risk | extra-round | pause | refresh | pr | stack | status | foundations | stop · después del PR draft: adopt | review | fix | land | ship";
+const USAGE = "Uso: /omi-work resume | approve | accept-risk | extra-round | pause | refresh | pr | stack | status | profiles | foundations | stop · después del PR draft: adopt | review | fix | land | ship";
 // Otra ventana preparando el mismo issue es una espera, no un error; también envuelto en un aviso.
 const busy = (error: unknown): boolean => error instanceof IssuePreparationBusyError || (error instanceof Error && error.cause instanceof IssuePreparationBusyError);
 
@@ -148,8 +149,13 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 			handler: async (input, ctx) => {
 				try {
 					const command = input.trim() || "status";
-					if (command === "status") { ctx.ui.notify([session.status(), ...foundationsLines(session.foundations.current(ctx))].join("\n"), "info"); return; }
+					if (command === "status") {
+						const file = ctx.sessionManager.getSessionFile(), pending = file && profiles.pendingName(file);
+						ctx.ui.notify([session.status(), !session.lockedReason && session.profileLine?.(ctx), pending && `Próximo trabajo: ${pending} · /omi-work profiles`, ...foundationsLines(session.foundations.current(ctx))].filter(Boolean).join("\n"), "info");
+						return;
+					}
 					if (!ctx.isIdle() || ctx.hasPendingMessages()) throw new Error("Esperá a que termine el turno antes de cambiar el trabajo");
+					if (command === "profiles") { await showDevelopmentProfiles(ctx, profiles); return; }
 					if (command === "foundations") { await setup.foundationsCommand(ctx); loadout(); return; }
 					const [verb, ...rest] = command.split(/\s+/);
 					if (verb === BEGIN_SUBCOMMAND) { await begin(rest.join(" "), ctx); return; }
