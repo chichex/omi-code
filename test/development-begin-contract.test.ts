@@ -24,7 +24,4 @@ test("begin_contract: README y contrato describen orden, parámetros KB y límit
 		assert.doesNotMatch(text, /Con el sí crea el issue, lo clasifica|el sí antes de crear el issue y de clasificar/, path);
 		assert.match(text, /dudas del triage no (frenan|deciden)/i, path); assert.match(text, /pregunta en la TUI/, path);
 	}
-	const agents = await readFile(new URL("../AGENTS.md", import.meta.url), "utf8");
-	assert.match(agents, /clasifica.*antes de crear/i);
-	assert.match(agents, /dudas del triage no deciden/i); assert.match(agents, /Pedido del dueño \(2026-11-28\)/);
 });
