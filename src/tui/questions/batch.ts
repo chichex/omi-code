@@ -28,6 +28,8 @@ export interface Question {
 	readonly validateAnswer?: (answer: QuestionAnswer) => string | undefined;
 	/** La primera opción es la recomendada: se marca y recibe el cursor, pero nunca se elige sola. */
 	readonly recommended: boolean;
+	/** La marca de esa primera opción; por defecto «(Recomendada)». Por ejemplo «(actual)»; vacía, sin marca. */
+	readonly tag?: string;
 	/** `false` sólo en preguntas internas de respuesta cerrada; las del agente siempre la tienen. */
 	readonly freeText: FreeTextInput | false;
 	/** Lo que la persona ya había respondido, al volver a una tanda. Nunca una recomendación. */
