@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FeedbackDetector, feedbackReport } from "../src/feedback/signal.ts";
+import { isFeedbackCategory } from "../src/feedback/protocol.ts";
+import { FeedbackDetector } from "../src/feedback/signal.ts";
+import { feedbackReport } from "../src/feedback/template.ts";
 
 const human = (text: string) => ({ source: "interactive", text });
 const fail = (toolName: string) => ({ toolName, isError: true, durationMs: 5 });
@@ -83,11 +85,12 @@ test("builds actionable issues from a closed set, never from tool or chat conten
 	detector.tool(observed, 2);
 	detector.tool(observed, 3);
 	const category = detector.input(human("This still keeps failing!"), 4);
-	assert.equal(category, "commands");
-	assert.deepEqual(feedbackReport(category), feedbackReport("commands"));
-	assert.match(feedbackReport(category)?.body ?? "", /timeout|exit status/i);
-	assert.doesNotMatch(JSON.stringify(feedbackReport(category)), /ana|example|private|still keeps failing/);
-	assert.equal(feedbackReport("/home/ana/.env"), undefined);
-	assert.equal(feedbackReport("__proto__"), undefined);
-	assert.equal(feedbackReport({ category: "commands", body: "untrusted" }), undefined);
+	assert.ok(category === "commands");
+	const report = feedbackReport(category);
+	assert.equal(report.title, "[Automatic feedback] Command execution failures");
+	assert.match(report.body, /timeout|exit status/i);
+	assert.doesNotMatch(JSON.stringify(report), /ana|example|private|still keeps failing/);
+	assert.equal(isFeedbackCategory("/home/ana/.env"), false);
+	assert.equal(isFeedbackCategory("__proto__"), false);
+	assert.equal(isFeedbackCategory({ category: "commands", body: "untrusted" }), false);
 });

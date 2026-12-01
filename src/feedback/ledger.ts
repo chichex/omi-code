@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, realpath, rename, unlink, type FileHandle } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { isFeedbackCategory, type FeedbackCategory } from "./signal.ts";
+import { isFeedbackCategory, type FeedbackCategory } from "./protocol.ts";
 
 const DAY = 86_400_000;
 const DEDUP = 7 * DAY;
@@ -55,7 +55,7 @@ async function writeAttempts(dir: string, path: string, attempts: Attempts, sign
 	} finally { await unlink(temp).catch(() => {}); }
 }
 
-/** Reserva antes del preflight remoto. Un intento fallido o sin respuesta consume cuota. */
+/** Reserva antes del envío. Un intento fallido o sin respuesta consume cuota. */
 export async function reserveFeedbackAttempt(agentDir: string, category: unknown, now: number, signal?: AbortSignal): Promise<boolean> {
 	if (!isFeedbackCategory(category) || !timestamp(now) || signal?.aborted) return false;
 	const dir = join(agentDir, "feedback");

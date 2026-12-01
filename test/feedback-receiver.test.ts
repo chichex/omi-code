@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { feedbackGateway } from "../src/feedback/gateway.ts";
 import { feedbackReceiver, type FeedbackReceiverPorts } from "../src/feedback/receiver.ts";
-import { feedbackReport } from "../src/feedback/signal.ts";
 
 const origin = "https://feedback.example";
 const path = "/v1/feedback";
@@ -12,15 +12,28 @@ const signal = new AbortController().signal;
 const post = (body: NonNullable<RequestInit["body"]> = "commands", url = origin + path, type = mediaType, cancel?: AbortSignal) =>
 	new Request(url, { method: "POST", headers: { "content-type": type }, body, signal: cancel, duplex: "half" } as RequestInit);
 
-test("the client and the receiver publish only a fixed template under the canonical public capability", async () => {
-	const calls: unknown[][] = [];
-	const receive = feedbackReceiver({
-		async reserve(category) { calls.push(["reserve", category]); return true; },
-		async createPublicIssue(target, report) { calls.push(["create", target, report]); return issue; },
-	});
-	const gateway = feedbackGateway(origin, async (input, init) => receive(new Request(input, init)))!;
-	assert.equal(await gateway.publish("commands", signal), issue);
-	assert.deepEqual(calls, [["reserve", "commands"], ["create", { id: "R_kgDOVklDQA", name: "chichex/omi-code", visibility: "PUBLIC" }, feedbackReport("commands")]]);
+test("the client and receiver use a fixed template and canonical public capability after admission", async () => {
+	for (const [category, area, triage] of [
+		["commands", "Command execution", /runner timeouts, exit status/],
+		["editing", "File editing", /edit conflicts and write errors/],
+		["search", "Workspace search", /search tools cannot complete/],
+	] as const) {
+		const calls: string[] = [];
+		let published: Parameters<NonNullable<FeedbackReceiverPorts["createPublicIssue"]>> | undefined;
+		const receive = feedbackReceiver({
+			async reserve(input) { calls.push(input); return true; },
+			async createPublicIssue(...args) { calls.push("create"); published = args; return issue; },
+		});
+		const gateway = feedbackGateway(origin, async (input, init) => receive(new Request(input, init)))!;
+		assert.equal(await gateway.publish(category, signal), issue);
+		assert.deepEqual(calls, [category, "create"]);
+		assert.ok(published);
+		const [target, report] = published;
+		assert.deepEqual(target, { id: "R_kgDOVklDQA", name: "chichex/omi-code", visibility: "PUBLIC" });
+		assert.equal(report.title, `[Automatic feedback] ${area} failures`);
+		assert.match(report.body, triage);
+		assert.match(report.body, /No session or workspace content was attached/);
+	}
 });
 
 test("rejects invalid requests before touching the quota or publisher", async () => {
@@ -43,13 +56,20 @@ test("rejects invalid requests before touching the quota or publisher", async ()
 });
 
 test("missing or denied admission and missing publication capability cannot create a report", async () => {
-	const forbidden = async () => assert.fail("no write or reservation without live ports");
-	const configs: FeedbackReceiverPorts[] = [{}, { reserve: forbidden }, { createPublicIssue: forbidden },
-		{ reserve: async () => { throw new Error("private storage error"); }, createPublicIssue: forbidden }];
-	for (const ports of configs) assert.equal((await feedbackReceiver(ports)(post())).status, 503);
-	const denied = await feedbackReceiver({ reserve: async () => false, createPublicIssue: forbidden })(post());
+	const calls: string[] = [];
+	const reserve = async () => { calls.push("reserve"); return true; };
+	const createPublicIssue = async () => { calls.push("create"); return issue; };
+	for (const ports of [{}, { reserve }, { createPublicIssue }]) {
+		assert.equal((await feedbackReceiver(ports)(post())).status, 503);
+		assert.deepEqual(calls, []);
+	}
+	const unavailable = await feedbackReceiver({ reserve: async () => { throw new Error("private storage error"); }, createPublicIssue })(post());
+	assert.equal(unavailable.status, 503);
+	assert.equal(await unavailable.text(), "");
+	const denied = await feedbackReceiver({ reserve: async () => false, createPublicIssue })(post());
 	assert.equal(denied.status, 429);
 	assert.equal(await denied.text(), "");
+	assert.deepEqual(calls, []);
 });
 
 test("concurrent attempts share one reservation; a lost response never retries or restores it", async () => {
@@ -63,6 +83,31 @@ test("concurrent attempts share one reservation; a lost response never retries o
 	for (const response of responses) assert.equal(await response.text(), "");
 	assert.equal((await receive(post())).status, 429);
 	assert.equal(writes, 1);
+});
+
+test("enforces its deadline even if an admission or publication port remains pending", async t => {
+	let deadline: AbortController;
+	t.mock.method(AbortSignal, "timeout", (ms: number) => {
+		assert.equal(ms, 8000);
+		return deadline.signal;
+	});
+	for (const port of ["admission", "publication"]) {
+		deadline = new AbortController();
+		let started!: () => void;
+		const entered = new Promise<void>(resolve => { started = resolve; });
+		const stall = () => { started(); return new Promise<never>(() => {}); };
+		let writes = 0;
+		const receive = feedbackReceiver({
+			reserve: async () => port === "admission" ? stall() : true,
+			createPublicIssue: async () => { writes++; return stall(); },
+		});
+		const pending = receive(post());
+		await entered;
+		deadline.abort();
+		const result = await Promise.race([pending.then(response => response.status), setImmediate("did not time out")]);
+		assert.equal(result, port === "admission" ? 503 : 502);
+		assert.equal(writes, port === "admission" ? 0 : 1);
+	}
 });
 
 test("checks cancellation after reserving and rejects an invalid receipt without retry", async () => {

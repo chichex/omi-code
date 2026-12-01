@@ -1,6 +1,5 @@
 import { boundedResponseText } from "../client/response-body.ts";
-import { FEEDBACK_MEDIA_TYPE, FEEDBACK_PATH, isFeedbackIssueUrl } from "./protocol.ts";
-import { isFeedbackCategory } from "./signal.ts";
+import { FEEDBACK_MEDIA_TYPE, FEEDBACK_PATH, isFeedbackCategory, isFeedbackIssueUrl } from "./protocol.ts";
 
 // No configurar hasta verificar el receptor oficial y su autoridad de publicación.
 // No se lee del entorno, del workspace ni de las preferencias de la sesión.

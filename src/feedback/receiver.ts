@@ -1,8 +1,9 @@
-import { FEEDBACK_MEDIA_TYPE, FEEDBACK_PATH, FEEDBACK_REPO, FEEDBACK_REPO_ID, isFeedbackIssueUrl } from "./protocol.ts";
-import { feedbackReport, isFeedbackCategory, type FeedbackCategory } from "./signal.ts";
+import { addAbortListener } from "node:events";
+import { FEEDBACK_MEDIA_TYPE, FEEDBACK_PATH, FEEDBACK_REPO, FEEDBACK_REPO_ID, isFeedbackCategory, isFeedbackIssueUrl, type FeedbackCategory } from "./protocol.ts";
+import { feedbackReport } from "./template.ts";
 
 const TARGET = Object.freeze({ id: FEEDBACK_REPO_ID, name: FEEDBACK_REPO, visibility: "PUBLIC" as const });
-type FeedbackReport = NonNullable<ReturnType<typeof feedbackReport>>;
+type FeedbackReport = ReturnType<typeof feedbackReport>;
 
 export interface FeedbackReceiverPorts {
 	/** Atomically apply admission and the shared global and per-category attempt limits. */
@@ -43,6 +44,16 @@ async function readCategory(body: ReadableStream<Uint8Array> | null, signal: Abo
 	}
 }
 
+async function untilAbort<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
+	signal.throwIfAborted();
+	let listener!: ReturnType<typeof addAbortListener>;
+	const aborted = new Promise<never>((_, reject) => { listener = addAbortListener(signal, () => reject(signal.reason)); });
+	try {
+		const operation = Promise.resolve().then(() => { signal.throwIfAborted(); return run(); });
+		return await Promise.race([operation, aborted]);
+	} finally { listener[Symbol.dispose](); }
+}
+
 /** Un manejador, no un servidor desplegable: no conecta puertos de producción por defecto. */
 export function feedbackReceiver({ reserve, createPublicIssue }: FeedbackReceiverPorts = {}) {
 	return async (request: Request): Promise<Response> => {
@@ -57,21 +68,18 @@ export function feedbackReceiver({ reserve, createPublicIssue }: FeedbackReceive
 		if (!reserve || !createPublicIssue) return reject(503);
 
 		const signal = AbortSignal.any([request.signal, AbortSignal.timeout(8000)]);
-		let report: FeedbackReport;
+		let admitted: FeedbackCategory;
 		try {
 			const category = await readCategory(request.body, signal);
 			if (typeof category === "number") return empty(category);
-			const fixed = feedbackReport(category);
-			if (!fixed) return empty(400);
+			if (await untilAbort(signal, () => reserve(category, signal)) !== true) return empty(429);
 			signal.throwIfAborted();
-			if (await reserve(category, signal) !== true) return empty(429);
-			signal.throwIfAborted();
-			report = fixed;
+			admitted = category;
 		} catch { return reject(503); }
 
 		try {
 			// El puerto debe imponer la identidad y visibilidad al escribir. Una URL válida no las demuestra.
-			const issueUrl = await createPublicIssue(TARGET, report, signal);
+			const issueUrl = await untilAbort(signal, () => createPublicIssue(TARGET, feedbackReport(admitted), signal));
 			if (signal.aborted || !isFeedbackIssueUrl(issueUrl)) return empty(502);
 			return new Response(issueUrl, { status: 201, headers: { "Content-Type": FEEDBACK_MEDIA_TYPE } });
 		} catch { return empty(502); } // La reserva queda consumida: el issue pudo haberse creado.

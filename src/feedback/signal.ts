@@ -1,19 +1,6 @@
-// No hay clasificación emocional ni resumen libre: una señal sólo elige una categoría técnica.
-const CATEGORIES = {
-	commands: { area: "Command execution", symptom: "Commands run through OMI Code failed repeatedly.", investigate: "Check command runner timeouts, exit status handling and how failures are surfaced in the chat." },
-	editing: { area: "File editing", symptom: "OMI Code could not complete file edits or writes after repeated attempts.", investigate: "Check whether edit conflicts and write errors give the agent and user enough information to recover." },
-	search: { area: "Workspace search", symptom: "OMI Code's search or file discovery failed repeatedly.", investigate: "Check error handling and guidance when the search tools cannot complete." },
-} as const;
-export type FeedbackCategory = keyof typeof CATEGORIES;
-export function isFeedbackCategory(value: unknown): value is FeedbackCategory {
-	return typeof value === "string" && Object.hasOwn(CATEGORIES, value);
-}
-export function feedbackReport(category: unknown): { title: string; body: string } | undefined {
-	if (!isFeedbackCategory(category)) return undefined;
-	const { area, symptom, investigate } = CATEGORIES[category];
-	return { title: `[Automatic feedback] ${area} failures`, body: `**Possible symptom:** ${symptom}\n\n**Suggested triage:** ${investigate}\n\nThis is an estimated signal, not a confirmed defect. No session or workspace content was attached.` };
-}
+import type { FeedbackCategory } from "./protocol.ts";
 
+// No hay clasificación emocional ni resumen libre: una señal sólo elige una categoría técnica.
 // Reconocer sólo enunciados completos; nunca extraer un fragmento de un ejemplo, cita o bloque de datos.
 const EXPLICIT: ReadonlyArray<readonly [RegExp, FeedbackCategory]> = [
 	[/^omi(?: code)? (?:sigue fallando al ejecutar comandos|keeps failing to run commands)$/, "commands"],

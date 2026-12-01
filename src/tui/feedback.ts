@@ -1,8 +1,8 @@
 import type { ExtensionContext, ExtensionFactory, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { officialFeedbackGateway, type FeedbackGateway } from "../feedback/gateway.ts";
 import { reserveFeedbackAttempt } from "../feedback/ledger.ts";
-import { FEEDBACK_REPO } from "../feedback/protocol.ts";
-import { FeedbackDetector, type FeedbackCategory } from "../feedback/signal.ts";
+import { FEEDBACK_REPO, type FeedbackCategory } from "../feedback/protocol.ts";
+import { FeedbackDetector } from "../feedback/signal.ts";
 import { askQuestions, canAsk } from "./questions/ask.ts";
 
 const ACCEPT = "Activar en esta sesión";

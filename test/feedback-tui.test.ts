@@ -72,6 +72,9 @@ test("defaults to off, only explicit TUI consent enables a category without taki
 	assert.match(app.screens.join("\n"), /(?:público|cualquiera)/i);
 	assert.match(app.screens.join("\n"), /identidad de servicio/);
 	assert.match(app.screens.join("\n"), /no tu cuenta de GitHub/);
+	const copy = app.screens.join("\n").replace(/\s+/g, " ");
+	assert.match(copy, /Sólo envía una categoría al receptor oficial/);
+	assert.match(copy, /No envía mensajes, código, rutas, datos personales ni credenciales/);
 	assert.deepEqual(app.sent, []);
 	app.input(text, "extension");
 	app.input(`${text}\n/home/ana/private.ts ghp_example ana@example.com`);

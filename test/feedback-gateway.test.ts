@@ -53,6 +53,24 @@ test("rejects unexpected status, redirects, wrong issue URLs and oversized or ma
 	}
 });
 
+test("passes its own deadline to the transport and never retries when it expires", async t => {
+	const clock = new AbortController();
+	t.mock.method(AbortSignal, "timeout", (ms: number) => { assert.equal(ms, 8000); return clock.signal; });
+	let calls = 0;
+	const gateway = feedbackGateway(origin, async (_input, init) => {
+		calls++;
+		const transportSignal = init?.signal;
+		assert.ok(transportSignal && !transportSignal.aborted);
+		return new Promise<Response>((_resolve, reject) => {
+			transportSignal.addEventListener("abort", () => reject(transportSignal.reason), { once: true });
+		});
+	})!;
+	const result = assert.rejects(gateway.publish("commands", signal), /No se pudo confirmar/);
+	clock.abort();
+	await result;
+	assert.equal(calls, 1);
+});
+
 test("honors cancellation before sending and discards a receipt that arrives after cancellation", async () => {
 	const control = new AbortController();
 	let calls = 0;
