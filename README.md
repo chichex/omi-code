@@ -152,11 +152,11 @@ omi trae `fd` y `rg` (ripgrep) en `~/.omi/runtime/bin`, con sus licencias en `~/
 
 ### Feedback automático (opcional)
 
-En la TUI, `/omi-feedback activar` muestra el destino y la cuenta de GitHub antes de pedir confirmación. Está **desactivado por defecto**, sólo vale para la sesión actual y requiere `gh` autenticado en `github.com`. **Cualquiera puede leer los issues de feedback en [`chichex/omi-code`](https://github.com/chichex/omi-code/issues) y ver la cuenta que los publicó.** El destino nunca es el repo abierto. Si no se puede volver a verificar la cuenta o el repo público, no se envía nada.
+El envío **no está disponible hasta aprovisionar y verificar el receptor oficial**. Cuando esté disponible, `/omi-feedback activar` pedirá consentimiento en la TUI. Está **desactivado por defecto** y el consentimiento sólo vale para esa sesión. El receptor publica mediante una identidad de servicio, no tu cuenta de GitHub: cualquiera puede leer los issues en [`chichex/omi-code`](https://github.com/chichex/omi-code/issues). El destino nunca es el repo abierto y OMI no usa `gh` para enviar feedback.
 
-OMI estima señales claras de problemas repetidos al ejecutar comandos, editar o buscar archivos. Analiza localmente mensajes nuevos y metadatos de fallos; no usa el historial ni hace llamadas adicionales al modelo. El issue contiene sólo un título y un cuerpo de plantilla: no incluye texto del chat, código, rutas, datos personales ni credenciales. Lo ambiguo o mixto no se reporta.
+OMI estima señales claras de problemas repetidos al ejecutar comandos, editar o buscar archivos. Analiza localmente mensajes nuevos y metadatos de fallos; no usa el historial ni hace llamadas adicionales al modelo. OMI sólo envía una categoría técnica al receptor oficial; éste usa un título y cuerpo de plantilla. No se envía texto del chat, código, rutas, datos personales ni credenciales. Lo ambiguo o mixto no se reporta.
 
-Por instalación se admite un intento cada 24 horas, y por categoría uno cada 7 días, incluso si el envío falla. Sólo se guardan localmente la categoría y la hora del intento. No hay cola ni reintentos. `/omi-feedback` consulta el estado; `/omi-feedback desactivar` impide nuevos envíos y cancela los pendientes, pero no elimina lo que GitHub ya recibió. También se apaga al recargar, cambiar de sesión o navegar el árbol. No funciona en offline ni en modos sin TUI.
+Por instalación se admite un intento cada 24 horas, y por categoría uno cada 7 días, incluso si el envío falla. Sólo se guardan localmente la categoría y la hora del intento. No hay cola ni reintentos. `/omi-feedback` consulta el estado; `/omi-feedback desactivar` impide nuevos envíos y cancela lo que todavía está pendiente en OMI, pero no retira lo que ya aceptó el receptor. También se apaga al recargar, cambiar de sesión o navegar el árbol. No funciona en offline ni en modos sin TUI.
 
 ### Workspace de terminal
 
