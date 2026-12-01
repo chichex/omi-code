@@ -29,7 +29,7 @@ import { discoverLegacyPreparations, loadIssuePreparations, rememberIssueSession
 import { developmentOffline, holdSessionSwitch, requestDevelopmentBegin, sessionSwitchOwner } from "../development-tickets.ts";
 import { sessionFoundationsPin } from "../development-foundations.ts";
 import { CONFIG_EVENT, CONFIG_REFRESH_EVENT, sessionConfigView } from "../development-config-view.ts";
-import { PROFILE_EDIT_EVENT, PROFILE_EVENT, PROFILE_REFRESH_EVENT, sessionProfileView } from "../development-profile-view.ts";
+import { PROFILE_EDIT_EVENT, PROFILE_EVENT, PROFILE_REFRESH_EVENT, profileViewError, sessionProfileView } from "../development-profile-view.ts";
 import { preparePrincipalSession, PrincipalSessionBusyError } from "./main-workspace.ts";
 
 type View = WorkspaceView | "profiles";
@@ -362,7 +362,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 		}, changed, () => rows() - 6);
 		const profilesPane = new ReadView((width) => {
 			const file = ctx.sessionManager.getSessionFile();
-			return profilesViewLines(theme(), file ? sessionProfileView(file) : undefined, width);
+			return profilesViewLines(theme(), file ? sessionProfileView(file) : undefined, width, file ? profileViewError(file) : undefined);
 		}, (data) => {
 			if (matchesKey(data, "escape")) { switchView("omi"); return true; }
 			if (matchesKey(data, "return")) { const file = ctx.sessionManager.getSessionFile(); if (file) pi.events.emit(PROFILE_EDIT_EVENT, { sessionFile: file }); return true; }

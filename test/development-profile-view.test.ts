@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { ProfileCatalog } from "../src/harness/model-profiles.ts";
 import { editLocalProfiles } from "../src/tui/development-profile-editor.ts";
 import { developmentProfiles } from "../src/tui/development-profile-selection.ts";
-import { PROFILE_EDIT_EVENT, PROFILE_EVENT, clearProfileView, sessionProfileView, storeProfileView } from "../src/tui/development-profile-view.ts";
+import { PROFILE_EDIT_EVENT, PROFILE_EVENT, clearProfileView, profileViewError, sessionProfileView, storeProfileView } from "../src/tui/development-profile-view.ts";
 import { profilesViewLines } from "../src/tui/workspace/profiles-view.ts";
 import { tempDir } from "./helpers/io.ts";
 import { optionKey, scriptedAsk } from "./helpers/process-flow.ts";
@@ -30,19 +30,23 @@ function editKeys(save: boolean) {
 	}).ask;
 }
 
-test("contrato de perfiles conserva catálogo, next y la diferencia entre null y undefined por sessionFile", () => {
-	const file = "/tmp/omi-profile-view/../profile.json";
+test("contrato de perfiles conserva catálogo, next, errores y aislamiento por sessionFile", () => {
+	const first = "/tmp/omi-profile-view/../profile.json", second = "/tmp/other-profile.json";
 	const snapshot = { catalog, next: "Cuidadoso", work: { selection: null } };
-	storeProfileView(file, snapshot);
+	storeProfileView(first, snapshot);
+	storeProfileView(second, { catalog, next: undefined, work: { selection: undefined } });
 	assert.deepEqual(sessionProfileView("/tmp/profile.json"), snapshot);
 	assert.equal(PROFILE_EVENT, "omi:profiles");
 	assert.equal(PROFILE_EDIT_EVENT, "omi:profiles:edit");
-	storeProfileView(file, { catalog, next: undefined, work: { selection: undefined } });
-	const current = sessionProfileView(file);
-	assert.equal(current?.next, undefined, "sin elección one-shot conserva undefined");
-	assert.equal(current?.work?.selection, undefined, "trabajo legado no se interpreta como ningún perfil");
-	clearProfileView(file);
-	assert.equal(sessionProfileView(file), undefined, "una lectura fallida no conserva un snapshot viejo como estado actual");
+	assert.equal(sessionProfileView(second)?.next, undefined, "otra sesión conserva su propio snapshot");
+	assert.equal(sessionProfileView(second)?.work?.selection, undefined, "trabajo legado no se interpreta como ningún perfil");
+	clearProfileView(first, "falló la lectura");
+	assert.equal(sessionProfileView(first), undefined, "una lectura fallida no conserva un snapshot viejo como estado actual");
+	assert.equal(profileViewError(first), "falló la lectura", "la vista explica que r permite reintentar");
+	assert.equal(profileViewError(second), undefined, "el error de una sesión no contamina otra");
+	assert.equal(sessionProfileView(second)?.next, undefined, "borrar una sesión no altera la otra");
+	storeProfileView(first, snapshot);
+	assert.equal(profileViewError(first), undefined, "una recarga exitosa borra el error anterior");
 });
 
 test("presenter de Perfiles distingue predeterminado, next, captura fijada, legado y catálogo", () => {
@@ -51,6 +55,8 @@ test("presenter de Perfiles distingue predeterminado, next, captura fijada, lega
 	assert.match(named, /Predeterminado local: Rápido/); assert.match(named, /Próximo trabajo: usa el predeterminado local/); assert.match(named, /Trabajo activo: Cuidadoso · fijado/);
 	const legacy = profilesViewLines(theme, { catalog: { ...catalog, defaultProfile: null }, next: undefined, work: { selection: undefined } }, 132).join("\n");
 	assert.match(legacy, /Predeterminado local: ningún perfil/); assert.match(legacy, /sin selección guardada · legado/); assert.match(legacy, /Un perfil disponible no queda seleccionado por existir/);
+	const failed = profilesViewLines(theme, undefined, 132, "lectura local fallida").join("\n");
+	assert.match(failed, /No se pudieron leer los perfiles: lectura local fallida\. r vuelve a intentar/);
 });
 
 test("editor local guarda default ninguno y la elección one-shot sin KB", async t => {

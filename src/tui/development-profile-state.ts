@@ -68,9 +68,10 @@ export class DevelopmentProfileState {
 			void Promise.resolve(this.pi.events.emit(PROFILE_EVENT, { sessionFile: file })).catch(() => {});
 		} catch (error) {
 			if (current()) {
-				clearProfileView(file);
+				const reason = error instanceof Error ? error.message : "falló la lectura";
+				clearProfileView(file, reason);
 				void Promise.resolve(this.pi.events.emit(PROFILE_EVENT, { sessionFile: file })).catch(() => {});
-				ctx.ui.notify(`No se pudieron leer los perfiles locales: ${error instanceof Error ? error.message : "falló la lectura"}.`, "warning");
+				ctx.ui.notify(`No se pudieron leer los perfiles locales: ${reason}.`, "warning");
 			}
 		}
 	}

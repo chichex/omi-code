@@ -10,9 +10,9 @@ function wrap(lines: readonly string[], width: number): string[] {
 const profileName = (name: string | null): string => name === null ? "ningún perfil" : text(name);
 
 /** Catálogo local, prioridades y captura inmutable del trabajo actual. */
-export function profilesViewLines(theme: Theme, profile: ProfileSnapshot | undefined, width: number): string[] {
+export function profilesViewLines(theme: Theme, profile: ProfileSnapshot | undefined, width: number, error?: string): string[] {
 	const lines: string[] = [theme.bold(" PERFILES DE MODELOS"), theme.fg("dim", " Enter editar · Esc volver a OMI")];
-	if (!profile) lines.push("", theme.fg("muted", "Todavía no hay datos de perfiles para esta sesión."));
+	if (!profile) lines.push("", theme.fg(error ? "warning" : "muted", error ? `No se pudieron leer los perfiles: ${text(error)}. r vuelve a intentar.` : "Todavía no hay datos de perfiles para esta sesión."));
 	else {
 		const { catalog, next, work } = profile;
 		lines.push("", theme.fg("accent", " ESTADO LOCAL"));

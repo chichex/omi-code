@@ -23,13 +23,19 @@ export interface ProfileSnapshot {
 }
 
 const views = new Map<string, ProfileSnapshot>();
+const errors = new Map<string, string>();
 /** Lo último que publicó el harness para esa sesión. Sin I/O ni efectos. */
 export function sessionProfileView(sessionFile: string): ProfileSnapshot | undefined { return views.get(resolve(sessionFile)); }
+/** El error de lectura vigente para esa sesión; la vista lo muestra junto a la opción de recargar. */
+export function profileViewError(sessionFile: string): string | undefined { return errors.get(resolve(sessionFile)); }
 /** Guarda sin avisar: el harness emite PROFILE_EVENT después. */
 export function storeProfileView(sessionFile: string, view: ProfileSnapshot): void {
 	const file = resolve(sessionFile);
-	views.delete(file); views.set(file, view);
-	for (const oldest of views.keys()) { if (views.size <= MAX_SESSIONS) break; views.delete(oldest); }
+	views.delete(file); views.set(file, view); errors.delete(file);
+	for (const oldest of views.keys()) { if (views.size <= MAX_SESSIONS) break; views.delete(oldest); errors.delete(oldest); }
 }
 /** Invalida un snapshot cuando su lectura falla: la vista nunca presenta datos viejos como actuales. */
-export function clearProfileView(sessionFile: string): void { views.delete(resolve(sessionFile)); }
+export function clearProfileView(sessionFile: string, reason?: string): void {
+	const file = resolve(sessionFile); views.delete(file);
+	if (reason) errors.set(file, reason); else errors.delete(file);
+}
