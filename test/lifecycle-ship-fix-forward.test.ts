@@ -89,3 +89,29 @@ test("fix-forward: si el issue se abrió y no se pudo registrar, /omi-work ship 
 	assert.equal(state.status, "paused"); assert.equal(s.stage, "paused");
 	assert.match(f.messages.at(-1) ?? "", new RegExp(`Fix-forward: ${gh.issues[0]?.url}`));
 });
+
+// Review #118: sin poder leer GitHub, el fix-forward ya reservado (gastó su PR de recuperación) no deja la Ship activa con
+// una operación sin cerrar y sólo «repetí /omi-work ship». Pausa; el fix-forward queda pendiente y ship lo reconcilia después.
+for (const failing of ["la cuenta de gh", "la lista de issues"] as const) test(`fix-forward: si no se puede leer ${failing}, pausa con el fix-forward sin cerrar y /omi-work ship lo cierra después`, async t => {
+	const { f, gh, world } = await mergedWithFixForward(t);
+	const handle = gh.handle; let broken = true;
+	const read = (args: string[]) => failing === "la cuenta de gh" ? args.at(-1) === "user" : args.some(a => a.startsWith("repos/acme/app/issues?"));
+	gh.handle = (args, input) => broken && read(args) ? { code: 1, stdout: "HTTP/2.0 403 Forbidden\r\nContent-Type: application/json\r\n\r\n{}" } : handle(args, input);
+	await f.command("ship");
+	let state = await f.state(), s = enabled(state);
+	assert.equal(gh.issues.length, 0, "sin saber si ya está, no abre otro");
+	assert.equal(fixForwards(state)[0]?.status, "pending", "el fix-forward queda sin cerrar");
+	assert.equal(s.budget.fixForwardPRsUsed, 1);
+	assert.equal(state.status, "paused"); assert.equal(s.stage, "paused", "no queda en ship, activa");
+	assert.ok(f.messages.some(m => /no se pudo leer GitHub[\s\S]*en pausa con el fix-forward sin cerrar[\s\S]*\/omi-work ship/.test(m)), f.messages.at(-1));
+
+	broken = false;
+	await f.command("ship");
+	state = await f.state(); s = enabled(state);
+	const ops = fixForwards(state);
+	assert.equal(gh.issues.length, 1, "ahora lo abre");
+	assert.equal(ops.length, 1, "la misma reserva"); assert.equal(ops[0]?.status === "confirmed" && ops[0].receipt.externalId, gh.issues[0]?.url);
+	assert.equal(world.dispatches().length, 1, "no repite la entrega"); assert.equal(s.budget.fixForwardPRsUsed, 1);
+	assert.equal(state.status, "paused"); assert.equal(s.stage, "paused");
+	assert.match(f.messages.at(-1) ?? "", new RegExp(`Fix-forward: ${gh.issues[0]?.url}`));
+});

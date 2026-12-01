@@ -59,20 +59,21 @@ export async function settleFixForward(session: DevelopmentSession, ctx: Extensi
 	return openFixForwardIssue(session, ctx, operationId, delivery.id);
 }
 /** Antes de abrir, busca el issue por su marcador (de la cuenta de `gh`). Abierto o encontrado: recibo con su URL y pausa,
- * en un solo registro. Sin poder leer GitHub, o sin poder registrar, el fix-forward queda sin cerrar para `/omi-work ship`. */
+ * en un solo registro. Sin poder leer GitHub, pausa con el fix-forward sin cerrar; sin poder registrar, queda sin cerrar.
+ * En los dos casos `/omi-work ship` lo reconcilia después. */
 async function openFixForwardIssue(session: DevelopmentSession, ctx: ExtensionContext, operationId: string, deliveryId: string): Promise<string> {
 	const { state, s } = enabledWork(session, ctx), op = s.operations.find((o) => o.id === operationId), issue = fixForwardIssue(state, deliveryId);
 	if (!op || !issue) return "Frenó: falta la reserva o la entrega fallida del fix-forward; no se abrió nada.";
 	const client = githubClient(session, state), signal = session.lifecycle.signal, runner = session.githubRunner ?? session.runner;
 	const lookup = () => findFixForwardIssue(client, issue.marker, issue.since, signal).catch(() => undefined);
-	const unread = "Fix-forward: no se pudo leer GitHub para saber si su issue ya está; no se abrió otro. Corré /omi-work ship para reintentar.";
+	const unread = () => pauseUnreadFixForward(session, ctx, deliveryId);
 	let url = await lookup();
-	if (url === undefined) return unread;
+	if (url === undefined) return unread();
 	if (url === null) {
 		const created = await runner.run("gh", ["issue", "create", "--repo", client.repo, "--title", issue.title, "--body-file", "-"], { cwd: state.checkout.root, input: issue.body, env: GH_ENV, signal }).catch(() => undefined);
 		url = created?.code === 0 ? created.stdout.trim().split("\n").at(-1) || null : null;
 		// Una respuesta perdida pudo haberlo abierto igual: se busca otra vez antes de darlo por fallido.
-		if (!url) { url = await lookup(); if (url === undefined) return unread; }
+		if (!url) { url = await lookup(); if (url === undefined) return unread(); }
 	}
 	const outcome = url ? "succeeded" : "failed";
 	try {
@@ -82,6 +83,15 @@ async function openFixForwardIssue(session: DevelopmentSession, ctx: ExtensionCo
 			: `Fix-forward: no se pudo abrir el issue del arreglo ni registrarlo (${message(error)}). Corré /omi-work ship para reintentar.`;
 	}
 	return url ? `Fix-forward: ${url}. Empezalo como un trabajo nuevo; pasa por todo el proceso.` : "Fix-forward: no se pudo abrir el issue del arreglo; abrilo a mano.";
+}
+/** Sin poder leer GitHub no se sabe si el issue ya está: no se abre otro. Pausa y deja el fix-forward pendiente; el
+ * chequeo de un fix-forward sin cerrar corre antes que el de etapa, así `/omi-work ship` lo reconcilia también en pausa.
+ * Ej.: un token sin permiso para listar issues no deja la Ship activa repitiendo el mismo aviso. */
+async function pauseUnreadFixForward(session: DevelopmentSession, ctx: ExtensionContext, deliveryId: string): Promise<string> {
+	const unread = "Fix-forward: no se pudo leer GitHub para saber si su issue ya está; no se abrió otro.";
+	try { await session.update(ctx, (saved) => stopShipRecovery(saved, deliveryId, session.now())); }
+	catch (error) { return `${unread} Tampoco se pudo pausar (${message(error)}). Corré /omi-work ship para reintentar.`; }
+	return `${unread} El lifecycle queda en pausa con el fix-forward sin cerrar: corré /omi-work ship para reintentar.`;
 }
 /** Decisión → reserva → un dispatch del workflow de rollback → resultado registrado. `paused`: el registro ya pausó. */
 async function rollbackShipFailure(session: DevelopmentSession, ctx: ExtensionContext, deliveryId: string, step: Extract<ShipRecoveryStep, { kind: "rollback" }>, chain: ChainConsent | undefined): Promise<{ text: string; paused: boolean }> {
