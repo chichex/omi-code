@@ -150,6 +150,14 @@ omi apaga la telemetría de Pi, aunque el shell diga `PI_TELEMETRY=1` o los ajus
 
 omi trae `fd` y `rg` (ripgrep) en `~/.omi/runtime/bin`, con sus licencias en `~/.omi/runtime/licenses`: Pi ya no los descarga de GitHub al arrancar. Si tenés los tuyos en el `PATH`, se usan los tuyos. Por ejemplo, con `brew install ripgrep`, el agente usa ese `rg` y el `fd` de omi.
 
+### Feedback automático (opcional)
+
+El envío **no está disponible hasta aprovisionar y verificar el receptor oficial**. Cuando esté disponible, `/omi-feedback activar` pedirá consentimiento en la TUI. Está **desactivado por defecto** y el consentimiento sólo vale para esa sesión. El receptor publica mediante una identidad de servicio, no tu cuenta de GitHub: cualquiera puede leer los issues en [`chichex/omi-code`](https://github.com/chichex/omi-code/issues). El destino nunca es el repo abierto y OMI no usa `gh` para enviar feedback.
+
+OMI estima señales claras de problemas repetidos al ejecutar comandos, editar o buscar archivos. Analiza localmente mensajes nuevos y metadatos de fallos; no usa el historial ni hace llamadas adicionales al modelo. OMI sólo envía una categoría técnica al receptor oficial; éste usa un título y cuerpo de plantilla. El reporte no incluye texto del chat, código, rutas, datos personales ni credenciales. El receptor y su proveedor de infraestructura pueden ver la IP de conexión y otros metadatos de red; no forman parte del issue. Lo ambiguo o mixto no se reporta.
+
+Por instalación se admite un intento cada 24 horas, y por categoría uno cada 7 días, incluso si el envío falla. Sólo se guardan localmente la categoría y la hora del intento. No hay cola ni reintentos. `/omi-feedback` consulta el estado e indica si el último intento se descartó por un problema del registro local; `/omi-feedback desactivar` impide nuevos envíos y cancela lo que todavía está pendiente en OMI, pero no retira lo que ya aceptó el receptor. También se apaga al recargar, cambiar de sesión o navegar el árbol. No funciona en offline ni en modos sin TUI. Ver [el contrato y los requisitos del receptor oficial](docs/feedback-receiver.md).
+
 ### Workspace de terminal
 
 `omi` arranca con un layout fullscreen propio: cabecera con **1 Chat / 2 Issues / 3 PRs / 4 Cambios / 5 OMI**, conversación y editor,
