@@ -11,8 +11,10 @@ export function recoveryPlan(original: unknown, deliveryId: string) {
   if (target.onFailure.action === "stop") return { action: "stop" as const, reason: "Merge hecho; Ship fallido. Stop configurado, sin compensación ni entrega" };
   const cause = recoveryCause(state, deliveryId);
   if (target.onFailure.action === "fix-forward") {
-   lifecycleAssert(s.budget.fixForwardPRsUsed < config.budget.maxFixForwardPRs && s.budget.attemptsUsed < config.budget.maxAttempts && s.budget.activeMilliseconds < config.budget.activeSeconds * 1000, "presupuesto raíz agotado");
-   return { action: "fix-forward" as const, reason: "Nuevo checkout/PR con raíz y presupuesto compartidos; no reabrir PR mergeado" };
+   // Abre el issue del arreglo (#115): no reserva intentos ni tiempo, que Ship tampoco gasta. Sólo frena el tope de PRs de recuperación.
+   const used = s.budget.fixForwardPRsUsed, max = config.budget.maxFixForwardPRs;
+   if (used >= max) return { action: "blocked" as const, reason: `Fix-forward sin presupuesto: ${used} de ${max} PRs de recuperación usados; no se abre el issue del arreglo` };
+   return { action: "fix-forward" as const, reason: "Abre el issue del arreglo, un PR nuevo que pasa por todo el proceso; no reabre el PR mergeado" };
   }
   rollbackBaseline(cause);
   return { action: "rollback" as const, reason: "Previa y verificador identificados; falta autorización específica y guardrails antes de recuperar" };
