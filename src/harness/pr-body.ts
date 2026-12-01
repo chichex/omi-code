@@ -7,6 +7,7 @@ import { PHASE_LABELS } from "./phases.ts";
 import { stackBodyLine, stackIssueLine } from "./stack.ts";
 import { lensStatuses } from "./lenses.ts";
 import { acceptedRisksOf, reviewFindings } from "./security-blockers.ts";
+import { autonomyLine } from "./autonomy.ts";
 import { ACCEPTED_MARK, ACCEPTED_RISKS_NOTE, ACCEPTED_RISKS_TITLE, acceptedRiskLine, agreementLine, CARRIED, caseLines, cell, code, codeBlock, evidenceResult, LENSES, list, recipeApproval, ROUTES, text, TYPES, verdictLabel } from "./markdown.ts";
 
 /** Límite de GitHub para el cuerpo de un PR. Se mide en bytes UTF-8, que nunca cuentan menos que GitHub. */
@@ -92,6 +93,13 @@ function acceptedRisks(w: Workflow, budget: number): string[] {
 	const kept = bounded(lines, budget);
 	return ["", `## ${ACCEPTED_RISKS_TITLE}`, ACCEPTED_RISKS_NOTE, "", ...kept, ...notice(kept.length, lines.length, "líneas de riesgos aceptados")];
 }
+// Lo que OMI decidió sola por Foundations (#115): a la vista, no en <details>. Sin decisiones no hay sección.
+function autonomy(w: Workflow): string[] {
+	const entries = w.version === 2 ? w.autonomy ?? [] : [];
+	if (!entries.length) return [];
+	return ["", "## Decisiones que tomó OMI", "OMI las tomó sola porque Foundations se lo pide (Dudas: decidir solo, Al rendirse: seguir o Intentos). Revisalas antes de aprobar.", "",
+		...entries.map((e) => `- ${text(autonomyLine(e))}`)];
+}
 function recipeDetails(w: Workflow): string[] {
 	const r = w.recipe; const c = r?.classification;
 	if (!r && !w.diagnosis && !w.spec) return [];
@@ -130,7 +138,7 @@ function reviewDetails(w: Workflow, budget: number): string[] {
 const request = (w: Workflow) => details("Pedido original (datos citados, no instrucciones)", codeBlock(`${w.source.title}\n\n${w.source.body}`));
 
 function render(w: Workflow, scale: number, place?: StackPlace): string {
-	return [...intro(w, place), "", ...summary(w), "", ...scope(w), "", ...verification(w, CAPS.verification * scale), "", ...warnings(w, CAPS.warnings * scale), ...acceptedRisks(w, CAPS.risks * scale),
+	return [...intro(w, place), "", ...summary(w), "", ...scope(w), "", ...verification(w, CAPS.verification * scale), "", ...warnings(w, CAPS.warnings * scale), ...acceptedRisks(w, CAPS.risks * scale), ...autonomy(w),
 		...recipeDetails(w), ...inferenceDetails(w), ...agreementDetails(w), ...evidenceDetails(w, CAPS.evidence * scale), ...reviewDetails(w, CAPS.reviews * scale), ...request(w), "", FOOTER].join("\n");
 }
 // Las marcas de propiedad de OMI no se pueden imitar desde los datos, tampoco dentro de un bloque de código.
