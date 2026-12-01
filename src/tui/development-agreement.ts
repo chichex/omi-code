@@ -9,6 +9,8 @@ import { transition, type WorkflowEvent } from "../harness/state.ts";
 import type { Workflow } from "../harness/model.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 import { updateIssueSection } from "./development-issue.ts";
+import { decideAlone } from "./development-autonomy.ts";
+import { decidesAlone } from "../harness/process-rules.ts";
 
 const MAX_RECENT = 200;
 const normalize = (value: string) => value.normalize("NFC").replace(/\s+/g, " ").trim();
@@ -48,6 +50,8 @@ function meaningful(quote: string): boolean {
 /** La cita de un acuerdo que la persona confirmó en la TUI. La pone OMI: el modelo no puede citarla del chat.
  * Es texto fijo para no cambiar el esquema guardado (un binario anterior rechaza campos nuevos). */
 export const TUI_AGREEMENT_QUOTE = "Sí en la TUI";
+/** La cita de un acuerdo que OMI registró sola porque Foundations dice Dudas = decidir solo (#115). La pone OMI. */
+export const DECIDED_AGREEMENT_QUOTE = "Decidido por OMI (Dudas: decidir solo)";
 export const AGREEMENT_TITLE = "Confirmar acuerdo de alcance";
 export const AGREEMENT_DECLINED = "La persona no confirmó el acuerdo en la TUI: no se registró nada y la receta sigue como estaba. El turno termina acá: esperá lo que diga la persona en el chat.";
 // Con cambios sin commitear no hay base para la receta nueva y en Preparar receta el agente ya no puede commitearlos.
@@ -58,7 +62,7 @@ export interface AgreementInput { quote?: string | undefined; summary: string; r
 /** registered: false si la persona dijo que no en la TUI. note: el aviso de la sección del issue, o el del no. */
 export interface AgreementResult { registered: boolean; note: string }
 function checkQuote(session: DevelopmentSession, ctx: ExtensionContext, quote: string): void {
-	if (normalize(quote).toLowerCase() === TUI_AGREEMENT_QUOTE.toLowerCase()) throw new Error(`«${TUI_AGREEMENT_QUOTE}» la pone OMI cuando la persona confirma en la TUI: no vale como cita del chat. Mandá agreed sin quote y OMI le pregunta.`);
+	if ([TUI_AGREEMENT_QUOTE, DECIDED_AGREEMENT_QUOTE].some((fixed) => normalize(quote).toLowerCase() === fixed.toLowerCase())) throw new Error(`«${TUI_AGREEMENT_QUOTE}» la pone OMI cuando la persona confirma en la TUI: no vale como cita del chat. Mandá agreed sin quote y OMI le pregunta.`);
 	if (!meaningful(quote)) throw new Error(`La cita es demasiado corta: tiene que tener al menos ${MIN_WORDS} palabras o ${MIN_CHARS} letras o números del mensaje de la persona, para que un fragmento trivial no valide. Citá la frase que autoriza el cambio.`);
 	if (!personSaid(session, ctx, quote)) throw new Error("La cita no aparece textual en ningún mensaje de la persona en esta sesión. Citá un fragmento exacto de lo que escribió, sin comillas: no valen tu propio texto, resultados de tools, el issue ni mensajes de OMI.");
 }
@@ -69,9 +73,11 @@ function proposal(state: Workflow, input: AgreementInput): string {
 // Devuelve si se registró y el aviso de la sección del issue. Una cita trivial o que no aparece se rechaza.
 export async function registerAgreement(session: DevelopmentSession, input: AgreementInput, ctx: ExtensionContext): Promise<AgreementResult> {
 	const state = session.current(ctx);
+	// #115: un cambio de alcance sin cita es una duda. Con Dudas = decidir solo, OMI lo registra sin preguntar y lo anota.
+	const decided = input.quote === undefined && decidesAlone(await session.foundations.rules(ctx, state));
 	if (input.quote !== undefined) checkQuote(session, ctx, input.quote);
-	else if (!ctx.hasUI) throw new Error(NO_UI);
-	const quote = input.quote ?? TUI_AGREEMENT_QUOTE;
+	else if (!decided && !ctx.hasUI) throw new Error(NO_UI);
+	const quote = input.quote ?? (decided ? DECIDED_AGREEMENT_QUOTE : TUI_AGREEMENT_QUOTE);
 	// Un replan rehace la receta sobre el código de los pasos commiteados, que pasa a ser la base explorada.
 	const clean = async (): Promise<CheckoutSnapshot | undefined> => {
 		if (!input.replan) return undefined;
@@ -83,15 +89,16 @@ export async function registerAgreement(session: DevelopmentSession, input: Agre
 	const event = (): WorkflowEvent => ({ type: "agreed", quote, summary: input.summary, replan: input.replan, ...(snapshot ? { fingerprint: snapshot.fingerprint } : {}) });
 	// Lo que el reducer rechazaría (pausado, vueltas agotadas, tope de acuerdos) falla antes de preguntarle a la persona.
 	transition(state, event(), session.now());
-	if (input.quote === undefined) {
+	if (input.quote === undefined && !decided) {
 		// Sólo el sí de la UI registra el acuerdo; ni el texto del modelo ni una tool lo reemplazan.
 		if (!(await session.confirm(ctx, AGREEMENT_TITLE, proposal(state, input)))) return { registered: false, note: AGREEMENT_DECLINED };
 		await session.assertUnchanged(state, ctx);
 		snapshot = await clean();
 	}
 	await session.apply(event(), ctx);
+	if (decided) await decideAlone(session, ctx, { brake: "agreement", rule: "dudas", choice: "registrar el acuerdo que propone el agente", detail: input.summary });
 	const replanned = input.replan && state.recipe !== null;
-	const origin = input.quote === undefined ? "Acuerdo registrado con tu sí en la TUI" : `Acuerdo del chat registrado: «${plain(quote)}»`;
+	const origin = decided ? "Acuerdo registrado por OMI (Dudas: decidir solo)" : input.quote === undefined ? "Acuerdo registrado con tu sí en la TUI" : `Acuerdo del chat registrado: «${plain(quote)}»`;
 	ctx.ui.notify(`${origin} → ${plain(input.summary)}${replanned ? ". La receta se rehace y se vuelve a aprobar." : ""}`, "info");
 	return { registered: true, note: await updateIssueSection(session, ctx) };
 }

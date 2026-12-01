@@ -10,7 +10,8 @@ export { expectedFailure, missingCommand, successful } from "./check-reds.ts";
 
 export type WorkflowEvent =
  | { type: "explored"; exploration: Exploration }
- | { type: "inferences"; inferences: InferenceInput[] }
+ // assumeAll: Dudas = decidir solo (#115); cada pendiente toma su respuesta recomendada.
+ | { type: "inferences"; inferences: InferenceInput[]; assumeAll?: boolean }
  | { type: "answered"; id: string; answer: string }
  | { type: "planned"; plan: Plan }
  | { type: "diagnosed"; cause: string; reproduction: string; size: "small" | "large" }
@@ -52,6 +53,8 @@ export function createWorkflow(source: Workflow["source"], checkout: Workflow["c
   diagnosis: null, spec: null, steps: [], evidence: [], reviews: [], round: 0, maxRounds, approval: null, publication: { status: "none" }, attempts: [], agreements: [], history: [] });
 }
 
+/** Umbral de inferencias: con menos de 80 de confianza, irreversible o un «cómo» sin referencias, es una duda. */
+export const assumable = (i: InferenceInput): boolean => i.confidence >= 80 && !i.irreversible && (i.kind !== "how" || i.references.length > 0);
 export function recipeApprovalHash(state: Workflow): string {
  return artifactHash({ source: state.source, recipe: state.recipe, spec: state.spec });
 }
@@ -409,7 +412,7 @@ function applyEvent(state: WorkflowV2, event: WorkflowEvent, at: string): void {
    requireCondition(new Set(event.inferences.map(i => i.id)).size === event.inferences.length, "preguntas repetidas");
    requireCondition(!state.inferences.length, "las inferencias ya se registraron");
    state.inferences = event.inferences.map(i => {
-    const assume = i.confidence >= 80 && !i.irreversible && (i.kind !== "how" || i.references.length > 0);
+    const assume = event.assumeAll === true || assumable(i);
     return { ...i, resolution: assume ? "assumed" : "pending", answer: assume ? i.recommended : null };
    }); setBlock(state, decisionBlock(state));
    if (state.status === "active") state.phase = "recipe";
