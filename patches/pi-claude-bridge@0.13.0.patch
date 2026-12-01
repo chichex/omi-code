@@ -1,0 +1,91 @@
+diff --git a/src/index.ts b/src/index.ts
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -814,6 +814,12 @@
+ 	return undefined;
+ }
+ 
++/** What Claude Code sees of the pi tools a query serves: names, descriptions and
++ *  schemas. Compared at each tool-result call to catch a mid-run setActiveTools. */
++function digestTools(tools: readonly Tool[]): string {
++	return createHash("sha256").update(JSON.stringify(tools.map((tool) => [tool.name, tool.description, tool.parameters]))).digest("hex");
++}
++
+ function resolveMcpTools(context: Context): {
+ 	mcpTools: Tool[];
+ 	customToolNameToSdk: Map<string, string>;
+@@ -1677,6 +1683,12 @@
+ 	"[Your session was interrupted and resumed. What precedes this ends with the tool result "
+ 	+ "you were waiting for. Continue the task from there.]";
+ 
++/** The prompt a turn continues with after pi changed its active tools while the
++ *  query sat parked: the replacement query serves the new set. */
++const CONTINUE_AFTER_TOOLS_CHANGE_PROMPT =
++	"[Your available tools changed. What precedes this ends with the tool result you were "
++	+ "waiting for. Continue the task from there with the tools you have now.]";
++
+ /** Drop a Claude Code query parked at a tool boundary whose conversation pi has
+  *  since rewritten (/compact, tree navigation).
+  *
+@@ -1796,6 +1808,19 @@
+ 		activeQuery = activeQueryContexts.size > 0;
+ 	}
+ 
++	// pi changed its active tools while this query sat parked (an extension's
++	// setActiveTools between two turns of one run). Claude Code listed our MCP tools
++	// once, at launch: delivering the result here keeps a tool just enabled invisible,
++	// and a tool just removed callable, until the next prompt. Same cure as a rewrite.
++	const toolsChangedUnderQuery = Boolean(resultCtx?.toolsDigest && resultCtx.toolsDigest !== digestTools(context.tools ?? []));
++	if (resultCtx && toolsChangedUnderQuery) {
++		traceEvent("route", { callId: traceCallId, route: "discard-rewritten", queryId: resultCtx.traceQueryId, reason: "tools-changed" });
++		try { discardRewrittenQuery(resultCtx); }
++		catch (error) { return failBeforeQuery(error); }
++		resultCtx = undefined;
++		activeQuery = activeQueryContexts.size > 0;
++	}
++
+ 	const isReentrantUserQuery = activeQuery && lastMsgRole === "user" && allResults.length === 0;
+ 	if (isReentrantUserQuery) {
+ 		debug(`provider: active query user-only call treated as reentrant fresh query, ctx.msgs=${context.messages.length}`);
+@@ -1836,7 +1861,7 @@
+ 	// falls through to the fresh-query path, which resumes the CC session and
+ 	// delivers it.
+ 	const lastMsg = context.messages[context.messages.length - 1];
+-	const unparkedToolResult = lastMsg?.role === "toolResult" && !rewrittenUnderQuery;
++	const unparkedToolResult = lastMsg?.role === "toolResult" && !rewrittenUnderQuery && !toolsChangedUnderQuery;
+ 	if (unparkedToolResult && options?.signal?.aborted) {
+ 		debug(`provider: orphaned tool result after abort, emitting end_turn`);
+ 		traceEvent("route", { callId: traceCallId, route: "orphan-after-abort" });
+@@ -1868,6 +1893,7 @@
+ 	// failure here leaves no half-built query behind -- in particular no stream claimed on
+ 	// the shared context that nobody will ever end.
+ 	const { mcpTools, customToolNameToSdk, customToolNameToPi } = resolveMcpTools(context);
++	queryCtx.toolsDigest = digestTools(mcpTools);
+ 	// pi's own prompt, whole: toBridgeContext joined pi's sections via pi-ai. No
+ 	// capture lookup -- the prompt is forwarded as-is, as the preset's append by
+ 	// default or as a plain string when provider.systemPromptPreset is off.
+@@ -1919,6 +1945,10 @@
+ 			promptText = CONTINUE_AFTER_REWRITE_PROMPT;
+ 			debug(`provider: continuing the turn after a rewritten history, ${context.messages.length} msgs rebuilt`);
+ 		}
++		if (toolsChangedUnderQuery && !promptText && !promptBlocks) {
++			promptText = CONTINUE_AFTER_TOOLS_CHANGE_PROMPT;
++			debug(`provider: continuing the turn with the tools pi changed mid-run, ${mcpTools.length} tools`);
++		}
+ 		if (unparkedToolResult && !promptText && !promptBlocks) {
+ 			promptText = CONTINUE_AFTER_RESUME_PROMPT;
+ 			debug(`provider: resuming the turn at a tool result with no parked query, ${context.messages.length} msgs`);
+diff --git a/src/query-state.ts b/src/query-state.ts
+--- a/src/query-state.ts
++++ b/src/query-state.ts
+@@ -111,6 +111,10 @@
+ 	 *  the way a module flag does.
+ 	 */
+ 	historyStale = false;
++	/** Digest of the pi tools this query serves over MCP, taken at launch. Claude Code
++	 *  lists an MCP server's tools once per query, so a result delivered after pi
++	 *  changed its active tools would leave the model with the set it started with. */
++	toolsDigest: string | undefined;
+ 
+ 	// Per-turn (reset together)
+ 	turnOutput: AssistantMessage | null = null;
