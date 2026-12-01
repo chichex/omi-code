@@ -16,7 +16,7 @@ export function lifecycleConfig(repo: string, change: (block: LifecycleConfig) =
 	block.ship = { status: "configured", targets: [target.target] };
 	change(block); return block;
 }
-/** Guarda las perillas en la KB y la aceptación local, como lo haría `omi init --development`. Si ya hay una
+/** Guarda las perillas en la KB y la aceptación local, como lo haría Guardar de /omi-foundations. Si ya hay una
  * aceptación, la reemplaza sobre su revisión vigente, como una persona que vuelve a aceptar. */
 export async function acceptLifecycleConfig(kb: MemoryKb, home: string, cwd: string, block: LifecycleConfig): Promise<LifecycleKey> {
 	const key: LifecycleKey = { kbUrl: kb.url, product: block.repo.split("/")[1]!, repo: block.repo }, trustDir = lifecycleTrustDir(home);

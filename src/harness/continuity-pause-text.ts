@@ -41,7 +41,7 @@ export function continuityPauseGuide(reason: ContinuityPause, stage?: Stage, sta
   case "publication-required": return { message: "Todavía no hay un PR draft publicado", next: "publicalo con /omi-work pr" };
   case "entry-trigger-required": return { message: "La entrada sólo corre al publicar el PR", next: "adoptalo con /omi-work adopt" };
   case "manual": return { message: `${sentence(name)} está en manual`, next: `corré ${command}` };
-  case "config-required": return { message: "Falta configurar el lifecycle", next: "/omi-setup" };
+  case "config-required": return { message: "Falta configurar el lifecycle", next: "configuralo con /omi-foundations" };
   case "subject-required": return { message: "Falta el PR adoptado vigente", next: "revisá el estado con /omi-work status" };
   case "lifecycle-paused": return { message: "El lifecycle quedó en pausa", next: "la recuperación la decide una persona; el motivo está en /omi-progress" };
   case "operation-unsettled": return { message: "Hay una operación con resultado incierto", next: reconcileCommand(stage) ?? `no se repite sola; mirá /omi-progress y GitHub antes de repetir${stage ? ` con ${command}` : ""}` };
@@ -53,7 +53,7 @@ export function continuityPauseGuide(reason: ContinuityPause, stage?: Stage, sta
   case "correction-failed": return { message: "La última corrección falló", next: "no se reintenta sola; mirá el motivo en /omi-progress y corré /omi-work fix" };
   case "correction-facts-required": return { message: "Faltan los hechos de la corrección en curso", next: "revisá /omi-work status y seguí con /omi-work fix" };
   // Sigue valiendo después de configurar Ship: el pin nuevo se toma al correr /omi-work ship.
-  case "ship-unconfigured": return { message: "Ship no está configurado", next: "configuralo con /omi-setup y después corré /omi-work ship" };
+  case "ship-unconfigured": return { message: "Ship no está configurado", next: "configuralo con /omi-foundations y después corré /omi-work ship" };
   case "ship-manual": return { message: "Ship es manual y OMI no verifica la entrega", next: "declarala con /omi-work ship" };
   case "activity-unsettled": return { message: "Hay una actividad del lifecycle sin cerrar", next: "reconciliala antes de otro efecto; está en /omi-progress" };
   case "stack-unsupported": return stackUnsupportedGuide(stackPulls);

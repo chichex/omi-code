@@ -243,26 +243,17 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			if (!sessionFile) { ctx.ui.notify("El trabajo requiere una sesión persistente. Volvé a abrir OMI sin --no-session.", "warning"); return; }
 			switchView("chat"); requestDevelopmentBegin(pi, sessionFile, { issue: number });
 		}
-		// El editor es del harness, que tiene el pin, la KB y la sesión: se le despacha su comando.
+		// La configuración es del harness, que tiene el pin, la KB y la sesión: se le despacha /omi-foundations.
 		function editFoundations(): void {
-			if (!ctx.isIdle() || ctx.hasPendingMessages()) { ctx.ui.notify("Esperá a que termine el turno antes de editar Foundations.", "warning"); return; }
-			pi.sendUserMessage("/omi-foundations", { expandPromptTemplates: true });
-		}
-		// El setup también es del harness: corre lo que falta configurar (Foundations y lifecycle).
-		function configureMissing(): void {
 			if (!ctx.isIdle() || ctx.hasPendingMessages()) { ctx.ui.notify("Esperá a que termine el turno antes de configurar.", "warning"); return; }
-			pi.sendUserMessage("/omi-setup", { expandPromptTemplates: true });
+			pi.sendUserMessage("/omi-foundations", { expandPromptTemplates: true });
 		}
 		async function palette(): Promise<void> {
 			if (!active || finishModal) return;
 			const actions: [string, () => void | Promise<void>][] = [...WORKSPACE_VIEWS.map((item): [string, () => void] => [item.label, () => switchView(item.id)]),
-				["Progreso de desarrollo", showProgress], ["Perfiles del harness", () => {
-					if (!ctx.isIdle() || ctx.hasPendingMessages()) { ctx.ui.notify("Esperá a que termine el turno antes de editar perfiles.", "warning"); return; }
-					pi.sendUserMessage("/omi-work profiles", { expandPromptTemplates: true });
-				}], ["Foundations", editFoundations], ["PR de la rama actual", showBranchPr], ["GitHub Actions", showActions], ["Subagentes", showSubagents], ["Elegir modelo", showModel], ["Ventana de contexto", showContext], ["Ubicación / worktree", showWorkspace], ["Recursos del equipo", showResources], ["Mostrar / ocultar lateral", toggleSidebar], ["Personalizar lateral", customizeSidebar], ["Alternar detalle de herramientas", () => { ctx.ui.setToolsExpanded(!ctx.ui.getToolsExpanded()); }], ["Actualizar datos", () => { void refreshLocal(); void refreshRemote(); }],
+				["Progreso de desarrollo", showProgress], ["Foundations", editFoundations], ["PR de la rama actual", showBranchPr], ["GitHub Actions", showActions], ["Subagentes", showSubagents], ["Elegir modelo", showModel], ["Ventana de contexto", showContext], ["Ubicación / worktree", showWorkspace], ["Recursos del equipo", showResources], ["Mostrar / ocultar lateral", toggleSidebar], ["Personalizar lateral", customizeSidebar], ["Alternar detalle de herramientas", () => { ctx.ui.setToolsExpanded(!ctx.ui.getToolsExpanded()); }], ["Actualizar datos", () => { void refreshLocal(); void refreshRemote(); }],
 				["Trabajar en el issue seleccionado", workOnSelectedIssue]];
 			if (git?.linked) actions.splice(WORKSPACE_VIEWS.length, 0, ["Volver al repo principal", () => pi.sendUserMessage("/omi-main", { expandPromptTemplates: true })]);
-			actions.splice(actions.findIndex(([label]) => label === "Foundations") + 1, 0, ["Configurar lo que falta", configureMissing]);
 			let selected: string | undefined;
 			try {
 				selected = await ctx.ui.custom<string | undefined>((ui, _theme, keys, done) => {
@@ -364,7 +355,6 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 		const omiPane = new ReadView((width) => omiViewLines(theme(), omiSnapshot(), width), (data) => {
 			if (matchesKey(data, "escape")) { switchView("chat"); return true; }
 			if (data === "r") { void refreshRemote(); const file = ctx.sessionManager.getSessionFile(); if (file) pi.events.emit(CONFIG_REFRESH_EVENT, { sessionFile: file }); return true; }
-			if (data === "s") { configureMissing(); return true; }
 			if (data === "f") { editFoundations(); return true; }
 			return false;
 		}, changed, () => rows() - 6);

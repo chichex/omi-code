@@ -13,7 +13,7 @@ import type { LifecycleTrustReading } from "./lifecycle-trust.ts";
 export type ConfigStatus = "ok" | "falta" | "formato-anterior" | "pendiente" | "recomendado" | "opcional" | "invalido" | "no-disponible" | "postergado" | "no-aplica";
 export type ConfigArea = "foundations" | "lifecycle" | "omi-project";
 export interface ConfigItem { id: "foundations" | "lifecycle" | "lifecycle-continuity" | "lifecycle-review" | "omi-project"; area: ConfigArea; status: ConfigStatus; message: string; resolve: string }
-/** `run`: el setup la ofrece solo. `deferred`: la persona dijo «Más adelante» a esa revisión; sólo /omi-setup la corre. */
+/** `run`: se ofrece sola. `deferred`: la persona dijo «Más adelante» a esa revisión; sólo /omi-foundations la retoma. */
 export type SetupPart = { kind: "run" | "deferred"; revision: string } | { kind: "none" };
 export interface ConfigDiagnosis { items: ConfigItem[]; foundations: SetupPart; lifecycle: SetupPart }
 export interface ConfigDoctorInput {
@@ -26,7 +26,7 @@ export interface ConfigDoctorInput {
 export const FORMATO_ANTERIOR = "Tu configuración de Foundations es de un formato anterior que ya no se usa: configurala de nuevo.";
 const NONE: SetupPart = { kind: "none" };
 const LATER = " Postergado para esta revisión.";
-// Estados que el setup resuelve corriendo su parte; el resto informa.
+// Estados que /omi-foundations resuelve; el resto informa.
 const RESOLVABLE: readonly ConfigStatus[] = ["falta", "formato-anterior", "pendiente", "recomendado", "invalido"];
 
 type FoundationsItem = Omit<ConfigItem, "id" | "area">;
@@ -39,17 +39,17 @@ function invalidRevision(body: string): string {
 /** Sin bloque v2 aceptado (ni en la KB ni el último local) es lo que falta; la revisión identifica qué vio la persona. */
 function foundationsStatus(reading: FoundationsReading, local: TrustInspection): { item: FoundationsItem; revision: string | null } {
 	if (reading.kind === "none") return { item: { status: "no-aplica", message: `Foundations no aplica: ${reading.reason}.`, resolve: "Hace falta un origin en github.com cuyo nombre sea un producto tuyo en la KB." }, revision: null };
-	if (reading.kind === "unavailable") return { item: { status: "no-disponible", message: `No se pudo leer Foundations: ${reading.reason}.`, resolve: "Revisá el login de la KB en /mcp o la red, y volvé con /omi-setup." }, revision: null };
+	if (reading.kind === "unavailable") return { item: { status: "no-disponible", message: `No se pudo leer Foundations: ${reading.reason}.`, resolve: "Revisá el login de la KB en /mcp o la red, y volvé con /omi-foundations." }, revision: null };
 	if (reading.kind === "valid") return { item: { status: "ok", message: `Foundations en la KB · revisión ${reading.hash.slice(0, 8)}.`, resolve: "Para cambiarlo: /omi-foundations." }, revision: null };
 	const accepted = local.kind === "valid" && local.record.accepted !== null;
 	if (reading.kind === "invalid" && !reading.legacy) {
-		return { item: { status: "invalido", message: `El bloque de Foundations de la KB es inválido (${reading.reason}). ${accepted ? "Vale la última revisión aceptada." : "Rige el default: nada pregunta."}`, resolve: "Configuralo de nuevo con /omi-setup: empieza de cero, sin heredar permisos." }, revision: invalidRevision(reading.perillas.cuerpo) };
+		return { item: { status: "invalido", message: `El bloque de Foundations de la KB es inválido (${reading.reason}). ${accepted ? "Vale la última revisión aceptada." : "Rige el default: nada pregunta."}`, resolve: "Configuralo de nuevo con /omi-foundations: empieza de cero, sin heredar permisos." }, revision: invalidRevision(reading.perillas.cuerpo) };
 	}
 	const revision = reading.kind === "invalid" ? "foundations:legacy" : "foundations:missing";
 	if (accepted) return { item: { status: "ok", message: `La KB no tiene Foundations para ${reading.key.repo}: vale la última revisión aceptada en esta máquina.`, resolve: "Para guardarla en la KB: /omi-foundations." }, revision: null };
-	if (reading.kind === "invalid" || local.kind === "legacy") return { item: { status: "formato-anterior", message: FORMATO_ANTERIOR, resolve: "Con /omi-setup: empieza de cero, sin heredar comandos ni políticas." }, revision };
-	if (local.kind === "invalid") return { item: { status: "invalido", message: "El registro local de Foundations no se puede leer y la KB no tiene Foundations: rige el default, nada pregunta.", resolve: "Configuralo con /omi-setup." }, revision };
-	return { item: { status: "falta", message: `Sin Foundations para ${reading.key.repo}: rige el default, nada pregunta.`, resolve: "Con /omi-setup armás las reglas y políticas; sólo Guardar escribe." }, revision };
+	if (reading.kind === "invalid" || local.kind === "legacy") return { item: { status: "formato-anterior", message: FORMATO_ANTERIOR, resolve: "Con /omi-foundations: empieza de cero, sin heredar comandos ni políticas." }, revision };
+	if (local.kind === "invalid") return { item: { status: "invalido", message: "El registro local de Foundations no se puede leer y la KB no tiene Foundations: rige el default, nada pregunta.", resolve: "Configuralo con /omi-foundations." }, revision };
+	return { item: { status: "falta", message: `Sin Foundations para ${reading.key.repo}: rige el default, nada pregunta.`, resolve: "Con /omi-foundations configurás el proceso; sólo Guardar escribe." }, revision };
 }
 function foundationsPart(input: ConfigDoctorInput["foundations"]): { item: ConfigItem; part: SetupPart } {
 	const { item, revision } = foundationsStatus(input.reading, input.local);
@@ -59,14 +59,14 @@ function foundationsPart(input: ConfigDoctorInput["foundations"]): { item: Confi
 	return deferred ? { item: { ...base, status: "postergado", message: `${base.message}${LATER}` }, part: { kind: "deferred", revision } } : { item: base, part: { kind: "run", revision } };
 }
 
-const LIFECYCLE_RESOLVE = "/omi-setup u omi init --development.";
+const LIFECYCLE_RESOLVE = "/omi-foundations.";
 function lifecycleItems(state: LifecycleOnboardingState): ConfigItem[] {
 	const item = (status: ConfigStatus, message: string, resolve: string): ConfigItem => ({ id: "lifecycle", area: "lifecycle", status, message, resolve });
 	switch (state.status) {
 		case "unavailable": return [item("no-disponible", `No se pudo leer el lifecycle: ${state.reason}.`, "Revisá el login de la KB en /mcp o la red.")];
-		case "invalid": return [item("invalido", `${state.reason}.`, "Revisá el bloque lifecycle de las perillas en la KB o corré omi init --development en una terminal.")];
+		case "invalid": return [item("invalido", `${state.reason}.`, "Revisá el bloque lifecycle de las perillas en la KB.")];
 		case "unconfigured": return [item("falta", lifecycleMissing(state) ? "Sin lifecycle: el trabajo termina en el PR draft, sin Review, Land ni Ship." : "Lifecycle aceptado sin Ship: Review y Land corren, pero la entrega no se verifica.", LIFECYCLE_RESOLVE)];
-		case "pending": return [item("pendiente", "La KB tiene una revisión del lifecycle sin aceptar en esta máquina.", "/omi-setup muestra el resumen y pide el sí.")];
+		case "pending": return [item("pendiente", "La KB tiene una revisión del lifecycle sin aceptar en esta máquina.", "/omi-foundations muestra el resumen y Guardar lo acepta.")];
 		case "configured": case "manual": case "not-applicable": return [item("ok", `Lifecycle aceptado · Ship ${state.status}.`, `Para cambiarlo: ${LIFECYCLE_RESOLVE}`)];
 		default: { const unknown: never = state.status; throw new Error(`Estado lifecycle desconocido: ${String(unknown)}`); }
 	}
@@ -75,8 +75,8 @@ function recommendationItems(state: LifecycleOnboardingState): ConfigItem[] {
 	return state.recommendations.flatMap((recommendation): ConfigItem[] => {
 		switch (recommendation.kind) {
 			// Sin lifecycle, la continuidad es parte del mismo «falta».
-			case "continuity": return lifecycleMissing(state) ? [] : [{ id: "lifecycle-continuity", area: "lifecycle", status: "falta", message: `${recommendation.message}.`, resolve: "/omi-setup configura la entrada y cada etapa de la continuidad." }];
-			case "review-gha": return [{ id: "lifecycle-review", area: "lifecycle", status: "recomendado", message: `${recommendation.message}.`, resolve: "/omi-setup propone pasar la Review a GitHub Actions." }];
+			case "continuity": return lifecycleMissing(state) ? [] : [{ id: "lifecycle-continuity", area: "lifecycle", status: "falta", message: `${recommendation.message}.`, resolve: "/omi-foundations configura cómo avanza cada etapa (Autonomía)." }];
+			case "review-gha": return [{ id: "lifecycle-review", area: "lifecycle", status: "recomendado", message: `${recommendation.message}.`, resolve: "/omi-foundations propone pasar la Review a GitHub Actions." }];
 			default: { const unknown: never = recommendation; throw new Error(`Recomendación desconocida: ${JSON.stringify(unknown)}`); }
 		}
 	});
@@ -118,7 +118,7 @@ const MARKS: Record<ConfigStatus, string> = { ok: "✓", falta: "✗", "formato-
 export function configItemLines(i: ConfigItem): [string, ...string[]] {
 	return [visibleText(`${MARKS[i.status]} ${AREAS[i.area]} · ${LABELS[i.status]}: ${i.message}`), ...(i.status !== "ok" && i.resolve ? [visibleText(`  ${i.resolve}`)] : [])];
 }
-/** Vertical, una línea por ítem y su cómo resolver debajo: para /omi-setup cuando no hay nada que correr. */
+/** Vertical, una línea por ítem y su cómo resolver debajo. */
 export function configLines(diagnosis: ConfigDiagnosis): string[] {
 	return ["Configuración de OMI:", ...diagnosis.items.flatMap(configItemLines)];
 }

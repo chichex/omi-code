@@ -68,7 +68,7 @@ function optionBlocks(theme: Theme, question: Question, draft: DraftView, width:
 		const cursor = i === draft.cursor; const isFree = i === free;
 		const checked = isFree ? draft.text !== null : draft.checked.has(i);
 		const lead = `${cursor ? "› " : "  "}${i + 1}. ${question.multiSelect ? (checked ? "[x] " : "[ ] ") : ""}`;
-		const tag = i === 0 && question.recommended ? ` ${theme.fg("success", RECOMMENDED_TAG)}` : "";
+		const mark = question.tag ?? RECOMMENDED_TAG; const tag = i === 0 && question.recommended && mark ? ` ${theme.fg("success", clean(mark))}` : "";
 		const chosen = !question.multiSelect && checked && draft.answered ? theme.fg("success", " ✓") : "";
 		const label = cursor ? theme.style(row.label, { fg: "accent", bold: true }) : theme.fg("text", row.label);
 		const first = truncateToWidth((cursor ? theme.fg("accent", lead) : lead) + label + tag + chosen, width, "…");

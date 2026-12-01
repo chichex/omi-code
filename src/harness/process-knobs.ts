@@ -52,6 +52,21 @@ export function applyLandAllowance(original: ProcessConfig, allowance: LandAllow
 	return checkedProcess(config);
 }
 
+/** Cómo mergea: el método que permite la rama. */
+export function applyLandMethod(original: ProcessConfig, method: LifecycleConfig["land"]["method"]): ProcessConfig {
+	const config = checkedProcess(original);
+	if (!config.lifecycle) throw new Error("Land necesita el lifecycle: falta la base del repo");
+	config.lifecycle.land.method = method;
+	return checkedProcess(config);
+}
+/** Los checks extra que tienen que estar en verde, además de los de la rama protegida. */
+export function applyRequiredChecks(original: ProcessConfig, checks: LifecycleConfig["land"]["requiredChecks"]): ProcessConfig {
+	const config = checkedProcess(original);
+	if (!config.lifecycle) throw new Error("Land necesita el lifecycle: falta la base del repo");
+	config.lifecycle.land.requiredChecks = structuredClone(checks);
+	return checkedProcess(config);
+}
+
 /** rules: las reglas de confirmación valen · none: no preguntar ninguno (las reglas quedan guardadas, apagadas). */
 export type CommandsChoice = "rules" | "none";
 export const readCommands = (config: ProcessConfig): CommandsChoice => config.foundations.confirmar_apagado ? "none" : "rules";
@@ -85,6 +100,32 @@ export type ShipFailure = { action: "stop" } | { action: "fix-forward" } | { act
 function shipTargets(config: ProcessConfig): LifecycleTarget[] {
 	if (!config.lifecycle || config.lifecycle.ship.status !== "configured") throw new Error("Ship sin destino configurado");
 	return config.lifecycle.ship.targets;
+}
+/** Ship sin destino: manual (la declarás vos), no necesita Ship o sin configurar. */
+export function applyShipStatus(original: ProcessConfig, status: "manual" | "not-applicable" | "unconfigured"): ProcessConfig {
+	const config = checkedProcess(original);
+	if (!config.lifecycle) throw new Error("Ship necesita el lifecycle: falta la base del repo");
+	config.lifecycle.ship = { status, targets: [] };
+	return checkedProcess(config);
+}
+/** Un destino: reemplaza al del mismo id, o queda como el único si Ship no tenía destinos. Su modo y el de su
+ * recuperación siguen a la etapa Ship (Automático: auto; si no, ask), como lo deja applyStageChoice. */
+export function applyShipTarget(original: ProcessConfig, target: LifecycleTarget): ProcessConfig {
+	const config = checkedProcess(original);
+	if (!config.lifecycle) throw new Error("Ship necesita el lifecycle: falta la base del repo");
+	const mode = config.lifecycle.continuity?.ship === "auto" ? "auto" : "ask";
+	const next: LifecycleTarget = { ...structuredClone(target), mode, onFailure: { ...target.onFailure, mode } };
+	const kept = config.lifecycle.ship.status === "configured" ? config.lifecycle.ship.targets.filter((item) => item.id !== target.id) : [];
+	const index = config.lifecycle.ship.status === "configured" ? config.lifecycle.ship.targets.findIndex((item) => item.id === target.id) : -1;
+	const targets = index < 0 ? [...kept, next] : [...kept.slice(0, index), next, ...kept.slice(index)];
+	config.lifecycle.ship = { status: "configured", targets };
+	return checkedProcess(config);
+}
+/** GitHub Actions: OMI dispara la entrega (dispatch) o sólo la observa. Los destinos OMI no cambian. */
+export function applyShipTrigger(original: ProcessConfig, trigger: "observe" | "dispatch"): ProcessConfig {
+	const config = checkedProcess(original);
+	for (const target of shipTargets(config)) if (target.provider.kind === "gha") target.provider.mode = trigger;
+	return checkedProcess(config);
 }
 /** El modo de la recuperación sigue al de la etapa Ship: una sola elección. */
 export function applyShipFailure(original: ProcessConfig, failure: ShipFailure): ProcessConfig {

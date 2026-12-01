@@ -10,7 +10,7 @@ export type SetupOfferArea = "foundations" | "lifecycle";
 export interface SetupOfferClaim { release(): void }
 
 /** Se llama justo antes del primer diálogo. Sin ceder el turno entre la última guarda y la creación exclusiva.
- * Falla cerrado: un error de FS impide la oferta automática, y /omi-setup sigue. */
+ * Falla cerrado: un error de FS impide la oferta automática, y /omi-foundations sigue. */
 export function claimSetupOffer(home: string, key: TrustKey, area: SetupOfferArea, revision: string): SetupOfferClaim | undefined {
 	try {
 		const dir = join(agentDir(home), "setup-offers");

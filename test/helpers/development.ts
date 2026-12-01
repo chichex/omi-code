@@ -51,6 +51,7 @@ export async function developmentFixture(t: TestContext, options: { kb?: KbClien
 		select: defaultSelect, editor: (_title: string, prefill: string): string | undefined => prefill,
 		// Una tanda de preguntas: las teclas que la persona aprieta al verla. Sin teclas, la cierra: cancelar.
 		questions: (_screen: string): readonly string[] | undefined => undefined,
+		/** Las pantallas de /omi-foundations: camino, bloques y resumen. */
 		foundations: (_screen: string): readonly string[] | undefined => undefined,
 		/** Esc en el loader de una espera: el trabajo se aborta y no hay resultado. */
 		cancelLoader: false,
@@ -159,7 +160,8 @@ export async function developmentFixture(t: TestContext, options: { kb?: KbClien
 					} finally { dispose(); }
 				}
 				if (options?.blocked?.kind === "question") {
-					const guide = options.blocked.message?.startsWith("Guía Foundations");
+					// /omi-foundations: todas sus pantallas se titulan «Foundations · owner/repo…».
+					const guide = options.blocked.message?.startsWith("Foundations · ");
 					const { value, screens } = await answerCustom(factory, (screen) => guide ? uiControl.foundations(screen) : uiControl.questions(screen));
 					(guide ? foundationsScreens : asked).push(screens);
 					return value;

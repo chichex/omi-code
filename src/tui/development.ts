@@ -22,7 +22,6 @@ import { beginCommand, BEGIN_SUBCOMMAND, holdSessionSwitch, revokeDevelopmentTic
 import { restoreIssueTriage } from "./workspace/issue-triage.ts";
 import { IssuePreparationBusyError } from "./workspace/issue-registry.ts";
 import { effectivePolicy, foundationsLines } from "./development-foundations.ts";
-import { manageAllowedPrefixes } from "./development-command-allow.ts";
 import { HeldLoadout } from "./development-loadout.ts";
 import { syncWorkStack } from "./development-stack.ts";
 import { adoptLifecycle, landLifecycle, LIFECYCLE_COMMANDS, LifecycleDeclined, reviewLifecycle } from "./development-lifecycle.ts";
@@ -35,12 +34,11 @@ import { sessionConfigView } from "./development-config-view.ts";
 import { configGuide } from "../harness/config-guide.ts";
 import { continueDevelopment } from "./development-continue.ts";
 import { acceptRisk } from "./development-accept-risk.ts";
-import { showDevelopmentProfiles } from "./development-profile-menu.ts";
 import { extraRound } from "./development-extra-round.ts";
 import { offerResumeOnInput, resumeWork } from "./development-resume.ts";
 
 const KICKOFF = "Continuá el harness de desarrollo activo desde su etapa persistida. Respetá sus bloqueos y pedí los permisos pendientes; no saltees etapas.";
-const USAGE = "Uso: /omi-work resume | approve | accept-risk | extra-round | pause | refresh | pr | stack | status | profiles | foundations | stop · después del PR draft: adopt | review | fix | land | ship";
+const USAGE = "Uso: /omi-work resume | approve | accept-risk | extra-round | pause | refresh | pr | stack | status | stop · después del PR draft: adopt | review | fix | land | ship · configurar: /omi-foundations";
 // Otra ventana preparando el mismo issue es una espera, no un error; también envuelto en un aviso.
 const busy = (error: unknown): boolean => error instanceof IssuePreparationBusyError || (error instanceof Error && error.cause instanceof IssuePreparationBusyError);
 
@@ -77,7 +75,7 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 			pi.setActiveTools([...names].filter((name) => name === "subagent" || WORKFLOW_TOOLS.includes(name) || (session.state ? workflowToolAllowed(session.state, name, {}) : ["read", "grep", "find", "ls", ASK_TOOL].includes(name))));
 		};
 		session.onChange = loadout;
-		const setup = registerConfigSetup(pi, session, config, deps, loadout);
+		const setup = registerConfigSetup(pi, session, config, { profiles, detected: (root) => onboarding.detected(root) }, deps, loadout);
 		registerDevelopmentTools(pi, session);
 		// El arranque del harness también queda guardado como mensaje "user": no es una cita de la persona.
 		trackExtensionMessages(pi, session, [KICKOFF]);
@@ -145,18 +143,16 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 			pi.sendUserMessage(beginCommand(token), { expandPromptTemplates: true });
 		});
 		pi.registerCommand("omi-work", {
-			description: "Harness de desarrollo: resume, approve, accept-risk (la persona acepta un blocker de seguridad), extra-round (la persona suma una vuelta con 0 retry), pause, refresh, pr, stack, status, foundations, stop; y después del PR draft adopt, review, fix, land, ship",
+			description: "Harness de desarrollo: resume, approve, accept-risk (la persona acepta un blocker de seguridad), extra-round (la persona suma una vuelta con 0 retry), pause, refresh, pr, stack, status, stop; y después del PR draft adopt, review, fix, land, ship",
 			handler: async (input, ctx) => {
 				try {
 					const command = input.trim() || "status";
 					if (command === "status") {
 						const file = ctx.sessionManager.getSessionFile(), pending = file && profiles.pendingName(file);
-						ctx.ui.notify([session.status(), !session.lockedReason && session.profileLine?.(ctx), pending && `Próximo trabajo: ${pending} · /omi-work profiles`, ...foundationsLines(session.foundations.current(ctx))].filter(Boolean).join("\n"), "info");
+						ctx.ui.notify([session.status(), !session.lockedReason && session.profileLine?.(ctx), pending && `Próximo trabajo: ${pending} · /omi-foundations`, ...foundationsLines(session.foundations.current(ctx))].filter(Boolean).join("\n"), "info");
 						return;
 					}
 					if (!ctx.isIdle() || ctx.hasPendingMessages()) throw new Error("Esperá a que termine el turno antes de cambiar el trabajo");
-					if (command === "profiles") { await showDevelopmentProfiles(ctx, profiles); return; }
-					if (command === "foundations") { await setup.foundationsCommand(ctx); loadout(); return; }
 					const [verb, ...rest] = command.split(/\s+/);
 					if (verb === BEGIN_SUBCOMMAND) { await begin(rest.join(" "), ctx); return; }
 					// Review, correcciones, Land y Ship: comandos de la persona; cada efecto pide su permiso.
@@ -197,24 +193,6 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 					if (["resume", "approve", "accept-risk", "extra-round", "refresh"].includes(command) || command === "pr" && session.state?.phase === "implement") await proceed(ctx);
 					else ctx.ui.notify(session.status(), "info");
 				} catch (error) { ctx.ui.notify(error instanceof Error ? error.message : "No se pudo ejecutar el harness", busy(error) ? "warning" : "error"); }
-			},
-		});
-		// La pantalla OMI (otra extensión) lo despacha con «f»: la guía vive acá, con el pin, la KB y la sesión.
-		pi.registerCommand("omi-foundations", {
-			description: "Guía de Foundations: patrones que requieren confirmación y políticas ask/auto",
-			handler: async (_input, ctx) => {
-				try {
-					if (!ctx.isIdle() || ctx.hasPendingMessages()) throw new Error("Esperá a que termine el turno antes de editar Foundations.");
-					await setup.foundationsCommand(ctx);
-				} catch (error) { ctx.ui.notify(error instanceof Error ? error.message : "No se pudo editar Foundations", "warning"); }
-			},
-		});
-		// Pedido del dueño (2026-11-24): lo de «Sí, y no volver a preguntar» se ve en la pestaña OMI y se quita acá.
-		pi.registerCommand("omi-permitidos", {
-			description: "Ver y quitar los comandos que no vuelven a preguntar en este repo («Sí, y no volver a preguntar»)",
-			handler: async (_input, ctx) => {
-				try { if (await manageAllowedPrefixes(ctx, session.foundations)) config.update(ctx, { kind: "session" }); }
-				catch (error) { ctx.ui.notify(error instanceof Error ? error.message : "No se pudieron revisar los comandos permitidos", "warning"); }
 			},
 		});
 		// Pi ya restauró las tools de la rama: con el harness activo, las restringidas.

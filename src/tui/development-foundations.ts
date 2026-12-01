@@ -160,7 +160,7 @@ export function foundationsDetail(pin: FoundationsPin | undefined, preview?: Fou
 		...(shown.notice ? [visibleText(`Aviso: ${shown.notice}`)] : []),
 		...(preview?.motive ? [visibleText(`Motivo: ${preview.motive}`)] : []),
 		...(latest ? [`En la KB hay otra revisión (${latest.slice(0, 8)}): vale desde la próxima sesión.`] : []),
-		...(preview?.allowed?.length ? ["No vuelven a preguntar en este repo, en esta máquina:", ...preview.allowed.map((prefix) => visibleText(`  ${prefixLabel(prefix)}`)), "Quitar: /omi-permitidos"] : []),
+		...(preview?.allowed?.length ? ["No vuelven a preguntar en este repo, en esta máquina:", ...preview.allowed.map((prefix) => visibleText(`  ${prefixLabel(prefix)}`)), "Quitar: /omi-foundations (Comandos)"] : []),
 	];
 }
 interface Entry { reading: Promise<FoundationsReading>; generation?: number; pin?: FoundationsPin | undefined; deciding?: Promise<FoundationsPin> | undefined; triage?: Promise<TriagePolicyPin> }
@@ -255,7 +255,7 @@ export class FoundationsGate {
 		const key = await this.repoKey(ctx);
 		return key ? { key, prefixes: await readAllowedPrefixes(this.allowDir, key) } : undefined;
 	}
-	/** Sólo tras el sí de la persona: «Sí, y no volver a preguntar por …» o quitarlo con /omi-permitidos. */
+	/** Sólo tras el sí de la persona: «Sí, y no volver a preguntar por …» o quitarlo con /omi-foundations. */
 	async allow(ctx: ExtensionContext, prefix: string): Promise<void> { await addAllowedPrefix(this.allowDir, await this.requireKey(ctx), prefix); }
 	async disallow(ctx: ExtensionContext, prefix: string): Promise<void> { await removeAllowedPrefix(this.allowDir, await this.requireKey(ctx), prefix); }
 	// El repo del pin, o el de la lectura de la sesión si el pin todavía no se fijó: es la misma identidad.

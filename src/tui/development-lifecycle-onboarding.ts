@@ -1,5 +1,5 @@
 // Detector del lifecycle en la TUI: lee el repo en segundo plano al abrir la sesión, sin modales, red ni escrituras.
-// El setup (development-config-setup.ts) usa lo detectado para ofrecer el wizard compartido con `omi init --development`.
+// /omi-foundations (development-process.ts) usa lo detectado para proponer la Review y los destinos de Ship.
 import { detectLifecycle, type LifecycleDetection } from "../harness/lifecycle-detect.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 

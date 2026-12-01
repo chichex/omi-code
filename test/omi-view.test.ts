@@ -58,10 +58,10 @@ function render(config: ConfigView | undefined, options: { width?: number; pin?:
 const prose = (lines: string[]) => lines.map((line) => line.trim()).filter(Boolean).join(" ");
 const section = (lines: string[], title: string) => { const start = lines.findIndex((line) => line.startsWith(` ${title}`)); assert.ok(start >= 0, `falta la sección ${title}`); const end = lines.findIndex((line, index) => index > start && /^ [A-ZÁÉÍÓÚ]{4,}/.test(line)); return lines.slice(start + 1, end < 0 ? undefined : end); };
 
-test("omi_view: el encabezado nombra r, s, f y Esc; FOUNDATIONS muestra cada política con su significado y todos los patrones", () => {
+test("omi_view: el encabezado nombra r, f y Esc; FOUNDATIONS muestra cada política con su significado y todos los patrones", () => {
 	const config = view(); const ready = config.status === "ready" ? config.snapshot.reading : undefined; assert.ok(ready);
 	const lines = render(config, { pin: pinOf(foundations(), ready) });
-	assert.equal(lines[1], " r actualizar · s configurar lo que falta · f editar Foundations · Esc chat");
+	assert.equal(lines[1], " r actualizar · f configurar (/omi-foundations) · Esc chat");
 	const shown = section(lines, "FOUNDATIONS");
 	assert.ok(shown.includes(` Origen: KB · revisión ${foundationsHash(foundations()).slice(0, 8)} · perillas abcdef01 · ana@example.test`));
 	assert.ok(shown.includes(" Vigente en esta sesión."));
@@ -119,7 +119,7 @@ test("omi_view: sin continuidad el trabajo para en el PR draft; Review local y d
 	const lifecycle = prose(section(lines, "LIFECYCLE")), continuity = prose(section(lines, "CONTINUIDAD"));
 	assert.match(lifecycle, /Review: ask · reviews de GitHub · ada, bob · espera hasta 20 min/);
 	assert.match(lifecycle, /Checks requeridos: ninguno/); assert.match(lifecycle, /Ship: manual \(sin destino verificable\)/);
-	assert.match(continuity, /^Deshabilitada: el trabajo para en el PR draft\. Para seguir con un PR draft: \/omi-work adopt\. Para configurarla: \/omi-setup\.$/);
+	assert.match(continuity, /^Deshabilitada: el trabajo para en el PR draft\. Para seguir con un PR draft: \/omi-work adopt\. Para configurarla: \/omi-foundations\.$/);
 	const local = fullConfig((block) => { block.review.provider = { kind: "local" }; block.ship = { status: "not-applicable", targets: [] }; });
 	const other = prose(section(render(view({ lifecycle: local })), "LIFECYCLE"));
 	assert.match(other, /Review: auto · revisor local aislado sobre el diff fijo/); assert.match(other, /Ship: no aplica/);
@@ -163,7 +163,7 @@ test("omi_view: FALTA CONFIGURAR lista el diagnóstico con cómo resolverlo; con
 	const missing = section(lines, "FALTA CONFIGURAR");
 	assert.match(lines.find((line) => line.startsWith(" FALTA CONFIGURAR")) ?? "", /FALTA CONFIGURAR · hace 2s/);
 	assert.ok(missing.includes(" ✗ Foundations · falta: Sin Foundations para test/repo: rige el default, nada pregunta."));
-	assert.ok(missing.includes("   Con /omi-setup armás las reglas y políticas; sólo Guardar escribe."));
+	assert.ok(missing.includes("   Con /omi-foundations configurás el proceso; sólo Guardar escribe."));
 	assert.ok(missing.some((line) => line.startsWith(" ✗ Lifecycle · falta: Sin lifecycle")));
 	assert.ok(missing.some((line) => line.startsWith(" · Proyecto OMI · opcional")));
 	assert.ok(!missing.some((line) => line.includes("✓")), "lo que está bien no se lista como faltante");
