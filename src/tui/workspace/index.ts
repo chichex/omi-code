@@ -365,7 +365,13 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			return profilesViewLines(theme(), file ? sessionProfileView(file) : undefined, width, file ? profileViewError(file) : undefined);
 		}, (data) => {
 			if (matchesKey(data, "escape")) { switchView("omi"); return true; }
-			if (matchesKey(data, "return")) { const file = ctx.sessionManager.getSessionFile(); if (file) pi.events.emit(PROFILE_EDIT_EVENT, { sessionFile: file }); return true; }
+			const file = ctx.sessionManager.getSessionFile();
+			if (data === "r") { if (file) pi.events.emit(PROFILE_REFRESH_EVENT, { sessionFile: file }); return true; }
+			if (matchesKey(data, "return")) {
+				if (file) pi.events.emit(PROFILE_EDIT_EVENT, { sessionFile: file });
+				else ctx.ui.notify("Perfiles requiere una sesión persistente para editar.", "warning");
+				return true;
+			}
 			return false;
 		}, changed, () => rows() - 6);
 		const progressPane = new ReadView(width => workflowProgressView(theme(), gitError ? undefined : workflow.current(ctx.cwd, git), width), data => {

@@ -29,7 +29,7 @@ import { omiViewLines } from "../src/tui/workspace/omi-view.ts";
 import { foundationsHash } from "../src/harness/foundations.ts";
 import { lifecycleHash } from "../src/harness/lifecycle-config.ts";
 import { assembleConfigSnapshot, CONFIG_EVENT, CONFIG_REFRESH_EVENT, lifecycleSnapshot, storeConfigView } from "../src/tui/development-config-view.ts";
-import { PROFILE_EDIT_EVENT, PROFILE_EVENT, storeProfileView } from "../src/tui/development-profile-view.ts";
+import { PROFILE_EDIT_EVENT, PROFILE_EVENT, PROFILE_REFRESH_EVENT, storeProfileView } from "../src/tui/development-profile-view.ts";
 
 const theme = { fg: (_role: string, value: string) => value, bold: (value: string) => value, style: (value: string) => value, getColorMode: () => "truecolor" } as unknown as Theme;
 
@@ -358,6 +358,8 @@ test("workspace_Perfiles abre sólo desde OMI, explica las selecciones y vuelve 
 	assert.deepEqual(ui.terminal("P"), { consume: true });
 	assert.match(screen(), /PERFILES DE MODELOS/); assert.match(screen(), /Disponibles: Rápido · Cuidadoso/); assert.match(screen(), /Predeterminado local: Rápido/);
 	assert.match(screen(), /Próximo trabajo: Cuidadoso · un solo uso/); assert.match(screen(), /Trabajo activo: ningún perfil · fijado/); assert.match(screen(), /no queda seleccionado por existir/);
+	let refresh: unknown; const unsubscribeRefresh = ui.events.on(PROFILE_REFRESH_EVENT, event => { refresh = event; });
+	ui.input("r"); assert.deepEqual(refresh, { sessionFile }, "r recarga los perfiles desde la subvista"); unsubscribeRefresh();
 	let edit: unknown; const unsubscribe = ui.events.on(PROFILE_EDIT_EVENT, event => { edit = event; });
 	ui.input("\r"); assert.deepEqual(edit, { sessionFile }, "Enter pide el editor local desde la subvista"); unsubscribe();
 	ui.input("\x1b"); assert.match(screen(), /PROYECTO OMI/); assert.match(screen(), /\[5 OMI\]/);
