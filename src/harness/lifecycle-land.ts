@@ -52,7 +52,7 @@ export function landReadiness(original: unknown, observed: unknown, witness: unk
   lifecycleAssert(!result.riskExceeded, "la receta es de riesgo alto y Land acepta hasta riesgo bajo (land.maxRisk)");
   result.ready = true; const holds = landSecurityHolds(state, risk, subject.contentHash), hold = holds.join(". "); result.attention = holds;
   const held = !!hold && config.land.maxRisk !== "high-despite-warnings";
-  result.auto = !held && config.land.mode === "auto" && config.ship.status !== "unconfigured" && risk.source !== "model" && !!risk.authorityHash;
+  result.auto = !held && config.land.mode === "auto" && config.ship.status !== "unconfigured" && risk.source !== "model" && risk.authorityHash === landAuthorityHash(state);
   result.hash = landSnapshotHash(state, f, risk);
   result.summary = JSON.stringify({ ...(hold ? { attention: hold } : {}), objective: state.recipe?.objective, scope: state.recipe?.scope, outOfScope: state.recipe?.outOfScope, repo: f.repo, pr: f.number, headSha: f.headSha, baseSha: f.baseSha, base: subject.base, method: config.land.method,
    checks: f.checks, reviews: f.reviews.map(({ id, user, state, commit_id }) => ({ id, reviewer: user?.login, state, headSha: commit_id })), findings: s.ledger, warnings: state.reviews.filter(r => r.verdict !== "pass"), risk,
@@ -60,6 +60,12 @@ export function landReadiness(original: unknown, observed: unknown, witness: unk
   lifecycleAssert(Buffer.byteLength(result.summary) <= 1000000, "resumen demasiado grande; no se recorta para aprobar");
  } catch (e) { result.ready = false; result.auto = false; result.attention = []; result.reasons.push(e instanceof Error ? e.message : "Land desconocido"); }
  return result;
+}
+/** La firma del testigo de riesgo para auto-Land, como Fix firma su push: la política vigente (el pin) y quién aprobó la
+ * receta (una persona o Foundations). Otro pin u otra aprobación cambian la firma y el merge vuelve a pedir el sí. */
+export function landAuthorityHash(state: WorkflowV2): string {
+ lifecycleAssert(state.lifecycle.status === "enabled", "lifecycle deshabilitado");
+ return dataHash({ authority: "land-policy-v1", repo: state.lifecycle.root.repo, configHash: state.lifecycle.pinHash, approval: state.approval });
 }
 export function landSnapshotHash(state: WorkflowV2, facts: LandFacts, risk: LandRisk): string {
  lifecycleAssert(state.lifecycle.status === "enabled", "lifecycle deshabilitado");

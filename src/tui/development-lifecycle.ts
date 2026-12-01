@@ -20,7 +20,7 @@ import { subjectIdentity } from "../harness/lifecycle-invariants.ts";
 import { performLifecycleOperation, type LifecycleActivityControls } from "../harness/lifecycle-operations.ts";
 import { recordLifecycleReview, type ReviewFacts } from "../harness/lifecycle-review-facts.ts";
 import { reviewLocalChange } from "../harness/lifecycle-local-review.ts";
-import { landReadiness, prepareLand, landPullRequest, acceptObservedMerge } from "../harness/lifecycle-land.ts";
+import { landReadiness, prepareLand, landPullRequest, acceptObservedMerge, landAuthorityHash } from "../harness/lifecycle-land.ts";
 import { markDraftReady } from "../harness/draft-ready.ts";
 import { lifecycleBlocks } from "../harness/lifecycle-progress.ts";
 import { stackUnsupportedText } from "../harness/continuity-pause-text.ts";
@@ -286,7 +286,8 @@ export async function landLifecycle(session: DevelopmentSession, ctx: ExtensionC
 	}
 	const observed = await readGitHubLand(client, state, { signal, ...(session.githubRunner ? { runner: session.githubRunner } : {}) });
 	if (observed.status !== "observed") throw new Error(observed.reason);
-	const risk = { risk: state.recipe?.classification.risk ?? "unknown", source: state.approval?.by === "foundations" ? "policy" as const : "person" as const, scopeHash: recipeApprovalHash(state) };
+	// Firmado con la política vigente, como Fix: sin firma, land.mode auto nunca mergeaba solo (#115).
+	const risk = { risk: state.recipe?.classification.risk ?? "unknown", source: state.approval?.by === "foundations" ? "policy" as const : "person" as const, scopeHash: recipeApprovalHash(state), authorityHash: landAuthorityHash(state) };
 	const readiness = landReadiness(state, observed.facts, risk);
 	if (!readiness.ready) throw new LandNotReady(`Land no está listo: ${readiness.reasons.join("; ")}`, readiness.riskExceeded ? "land-risk-exceeded" : "land-not-ready");
 	await session.update(ctx, saved => prepareLand(saved, observed.facts, risk, session.now()));

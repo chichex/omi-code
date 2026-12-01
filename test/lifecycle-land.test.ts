@@ -4,7 +4,7 @@ import { createWorkflow, recipeApprovalHash } from "../src/harness/state.ts";
 import { sourceHash, type WorkflowV2, type Plan, type Review } from "../src/harness/model.ts";
 import { defaultLifecycleConfig, lifecycleHash } from "../src/harness/lifecycle-config.ts";
 import * as life from "../src/harness/lifecycle-state.ts";
-import { landReadiness, prepareLand, landPullRequest, acceptObservedMerge } from "../src/harness/lifecycle-land.ts";
+import { landReadiness, prepareLand, landPullRequest, acceptObservedMerge, landAuthorityHash } from "../src/harness/lifecycle-land.ts";
 import { SECURITY_ACCEPTED_REPEAT, SECURITY_DOWNGRADED } from "../src/harness/security-convergence.ts";
 import { fakeRunner } from "./helpers/runner.ts";
 import { markDraftReady } from "../src/harness/draft-ready.ts";
@@ -34,7 +34,7 @@ const facts = (repository = repo) => ({ complete: true, localVerified: true, bas
  reviews: [{ id: 123, user: { login: "ada" }, state: "APPROVED", commit_id: head, submitted_at: at, body: "" }],
  protection: { status: "known", requiredChecks: [{ context: "cierre", appId: 1 }], requiredReviewCount: 1, constraints: new Array<string>(), allowedMethods: ["squash", "merge"], actorCanPush: true },
 });
-const risk = (r: WorkflowV2) => ({ risk: "low", source: "policy", authorityHash: "e".repeat(64), scopeHash: recipeApprovalHash(r) });
+const risk = (r: WorkflowV2) => ({ risk: "low", source: "policy", authorityHash: landAuthorityHash(r), scopeHash: recipeApprovalHash(r) });
 function shipKnown(r: WorkflowV2) { assert.equal(r.lifecycle.status, "enabled"); if (r.lifecycle.status === "enabled") { const p = structuredClone(r.lifecycle.pins[0]!); p.accepted.block.ship = { status: "manual", targets: [] }; p.accepted.blockHash = lifecycleHash(p.accepted.block); r.lifecycle = life.applyLifecyclePin(r.lifecycle, p); } return r; }
 
 test("ready es un estado durable sin merge ni entrega y contiene el resumen del SHA/alcance", () => {
@@ -79,6 +79,10 @@ test("auto exige Ship conocido y riesgo de host verificable, no etiqueta del mod
  let r = workflow("auto"); assert.equal(landReadiness(r, facts(), risk(r)).auto, false);
  r = shipKnown(r); assert.equal(landReadiness(r, facts(), risk(r)).auto, true);
  assert.equal(landReadiness(r, facts(), { ...risk(r), source: "model" }).auto, false);
+ // #115: el testigo se firma con la política vigente; sin firma, o firmado con otra, el merge pide el sí.
+ const { authorityHash: _signed, ...unsigned } = risk(r);
+ assert.equal(landReadiness(r, facts(), unsigned).auto, false);
+ assert.equal(landReadiness(r, facts(), { ...risk(r), authorityHash: "e".repeat(64) }).auto, false);
  assert.equal(landReadiness(r, facts(), { ...risk(r), risk: "high" }).ready, false);
  // Sin regla fija por repo (#115): omi-code mergea solo con la misma configuración que cualquier otro.
  const own = shipKnown(workflow("auto", "chichex/omi-code")); assert.equal(landReadiness(own, facts("chichex/omi-code"), risk(own)).auto, true);

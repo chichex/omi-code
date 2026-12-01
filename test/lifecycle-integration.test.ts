@@ -166,15 +166,15 @@ test("restore, reload y el árbol de sesión no ejecutan efectos; las tools indi
  assert.equal((await f.state()).revision, before.revision);
 });
 
-test("chichex/omi-code: merge siempre humano aunque Land diga auto", async t => {
+test("chichex/omi-code: con Land auto mergea sin preguntar, como cualquier repo (#115)", async t => {
  const { f, gh } = await setup(t, "chichex/omi-code", block => { block.land.mode = "auto"; block.review.mode = "auto"; block.ship = { status: "not-applicable", targets: [] }; });
  await f.command("adopt");
  gh.reviews.push({ id: 601, login: "ada", state: "APPROVED", commit_id: gh.pull.head(), body: "" });
  const prompts = f.prompts.length; await f.command("review");
  assert.equal(f.prompts.length, prompts, "review: auto observa sin preguntar"); assert.equal(enabled(await f.state()).ledger.length, 0);
  f.remote.confirmations = false; await f.command("land");
- assert.ok(f.prompts.some(p => /Mergear el PR #42/.test(p)), "omi-code pide el sí del merge");
- assert.ok(!effects(gh).some(e => e.includes("PUT")), "sin sí no hay merge"); assert.equal((await f.state()).phase, "land");
+ assert.ok(!f.prompts.some(p => /Mergear el PR #42/.test(p)), "Land auto no pregunta, tampoco en omi-code");
+ assert.ok(effects(gh).some(e => e.includes("PUT")), "mergeó por la política"); assert.equal((await f.state()).phase, "ship");
 });
 
 // Caso real (#93, 2026-11-25): una receta de riesgo alto (harness, permisos) no podía corregirse después del PR. El sí de la

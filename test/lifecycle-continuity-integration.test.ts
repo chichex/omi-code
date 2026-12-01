@@ -249,7 +249,7 @@ test("Review manual espera comando; el comando explícito luego encadena Land y 
  assert.equal(enabled(await f.state()).completion?.outcome, "not-applicable");
 });
 
-test("omi-code: cadena auto llega a Land pero merge sigue humano", async t => {
+test("omi-code: con Land automático mergea sin preguntar (#115)", async t => {
  const { f, gh, head } = await continuityFixture(t, { repo: "chichex/omi-code", historical: true, change: block => {
   block.continuity = { ...autoContinuity }; block.review.mode = "auto"; block.land.mode = "auto";
  } });
@@ -262,11 +262,9 @@ test("omi-code: cadena auto llega a Land pero merge sigue humano", async t => {
  };
  await f.command("adopt");
  assert.equal(reviews(await f.state()).length, 1);
- assert.ok(f.prompts.some(p => /Mergear el PR/.test(p)), "no detener antes de alcanzar el permiso bajo prueba");
- assert.equal(gh.pull.merged, false); assert.equal(gh.mutations.filter(args => args.includes("PUT")).length, 0);
- const prompts = f.prompts.length;
- await f.emit("agent_before_settle", {});
- assert.equal(f.prompts.length, prompts, "no vuelve a ofrecer el merge rechazado");
+ assert.ok(!f.prompts.some(p => /Mergear el PR/.test(p)), "Land auto no pregunta antes de mergear, tampoco en omi-code");
+ assert.equal(gh.pull.merged, true); assert.equal(gh.mutations.filter(args => args.includes("PUT")).length, 1);
+ assert.equal(enabled(await f.state()).completion?.outcome, "not-applicable");
 });
 
 test("riesgo alto con Land en riesgo bajo: marca listo, no mergea y pausa sin «efecto incierto»", async t => {
