@@ -10,6 +10,7 @@ export { expectedFailure, missingCommand, successful } from "./check-reds.ts";
 import { lensRunBlock } from "./lens-runs.ts";
 export { lensRunBlock } from "./lens-runs.ts";
 import { acceptFailures, failureAccepted } from "./accepted-failures.ts";
+import { notedAutonomy } from "./autonomy.ts";
 
 export type WorkflowEvent =
  | { type: "explored"; exploration: Exploration }
@@ -471,6 +472,8 @@ function applyEvent(state: WorkflowV2, event: WorkflowEvent, at: string): void {
    const stack = openedStack(state.publication.stack, event);
    state.publication = { status: "opened", head: event.head, url: event.url, number: event.number, ...(stack ? { stack } : {}) };
    if (state.version === 2) state.pullRequest = { number: event.number, url: event.url, head: event.head, branch: state.checkout.branch, base: "main", ownership: "unadopted" };
+   // Las decisiones de OMI ya van en el cuerpo publicado (el hash del recibo lo cubre): no se repiten en comentarios.
+   if (state.version === 2 && state.autonomy) state.autonomy = notedAutonomy(state.autonomy);
    state.phase = "done"; state.status = "complete"; return;
   }
   case "stack_synced":

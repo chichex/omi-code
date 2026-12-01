@@ -1,5 +1,5 @@
 // Lo que OMI decidió sola por una regla de Foundations (#115): Dudas = decidir solo, Al rendirse = seguir, o un
-// reintento de Intentos. Queda en el estado; antes del PR va en su cuerpo y después, en un comentario del PR.
+// reintento de Intentos. Queda en el estado; antes del PR va en su cuerpo (y al publicarse queda anotada) y después, en un comentario del PR.
 // Puro: registrar no ejecuta nada ni concede permisos; cada efecto conserva su autorización.
 import { Type, type Static } from "typebox";
 import type { WorkflowV2 } from "./model.ts";
@@ -15,7 +15,7 @@ export const AutonomyEntrySchema = Type.Object({
 	choice: text(400),
 	/** Por qué hacía falta decidir: la duda, el hallazgo o lo que se agotó. */
 	detail: text(2000), phase: text(32), at: text(100),
-	/** Ya está en un comentario del PR (después del PR draft). */
+	/** Ya está en el PR: en el cuerpo con el que se publicó o, después, en su comentario. */
 	noted: Type.Optional(Type.Literal(true)),
 }, { additionalProperties: false });
 export type AutonomyEntry = Static<typeof AutonomyEntrySchema>;
@@ -43,6 +43,8 @@ export function recordAutonomy(state: WorkflowV2, input: AutonomyInput, at: stri
 export function markAutonomyNoted(state: WorkflowV2, id: string): WorkflowV2 {
 	return { ...state, autonomy: (state.autonomy ?? []).map((e) => e.id === id ? { ...e, noted: true as const } : e) };
 }
+/** Todas anotadas: el cuerpo del PR que se acaba de publicar ya las muestra. */
+export const notedAutonomy = (entries: readonly AutonomyEntry[]): AutonomyEntry[] => entries.map((e) => ({ ...e, noted: true as const }));
 /** Una línea en texto plano; quien la publica la escapa como Markdown. */
 export const autonomyLine = (e: AutonomyEntry): string => `${BRAKE_LABELS[e.brake]} (${RULES[e.rule]}): ${e.choice}. ${e.detail}`;
 /** Aviso para la persona en la TUI. */

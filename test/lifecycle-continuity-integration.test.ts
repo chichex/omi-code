@@ -400,3 +400,19 @@ test("Intentos repite una Review que falló; un no al reintento pausa como un no
  assert.deepEqual(state.version === 2 && state.autonomy?.map(e => e.brake), ["operation-failed"], "sólo el fallo real se anota como decisión de OMI");
  assert.match(state.version === 2 ? state.autonomy?.[0]?.detail ?? "" : "", /quedó cerrada como fallida/);
 });
+
+// Review #118: lo decidido antes del PR ya va en su cuerpo. Al publicarse queda anotado: no se repite como comentario.
+test("una decisión previa al PR va en su cuerpo y no se repite en comentarios; sólo la posterior al PR comenta", async t => {
+ const { f, gh, head } = await continuityFixture(t, { rules: { dudas: "decidir", rendirse: "seguir", incierta: "frenar" }, change: block => {
+  block.continuity = { ...autoContinuity }; block.review.mode = "auto"; block.land.mode = "auto"; block.corrections.maxRounds = 0;
+ } });
+ await f.action({ action: "pause", reason: "No sé si tocar la configuración compartida" });
+ gh.inline.push({ id: 501, body: "Renombrar la variable para que se lea mejor", commit_id: head, path: "value.cjs", line: 1 });
+ gh.reviews.push({ id: 601, login: "ada", state: "APPROVED", commit_id: head, body: "" });
+ await f.command("pr");
+ const state = await f.state();
+ assert.match(f.remote.prBody, /## Decisiones que tomó OMI[\s\S]*El agente quería pausar/, "la decisión previa va en el cuerpo del PR");
+ assert.deepEqual(state.version === 2 && state.autonomy?.map(e => [e.brake, e.noted]), [["pause", true], ["rounds-exhausted", true]]);
+ assert.equal(gh.notes.length, 1, "un solo comentario: el de la decisión posterior al PR"); assert.match(gh.notes[0]!, /Intentos agotados/);
+ assert.equal(gh.pull.merged, true);
+});
