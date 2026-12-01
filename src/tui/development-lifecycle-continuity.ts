@@ -156,7 +156,7 @@ export class LifecycleContinuityHost {
    // Nunca reintentar: incluso un error puede representar un efecto remoto incierto.
    if (!signal.aborted && this.session.observationOrigin()?.epoch === origin?.epoch) {
     // El texto libre del rechazo o del error va como detalle de un código genérico, nunca como el motivo.
-    const reason = error instanceof LifecycleDeclined ? "declined" : error instanceof LandNotReady ? error.risk ? "land-risk-exceeded" : "land-not-ready" : "error";
+    const reason = error instanceof LifecycleDeclined ? "declined" : error instanceof LandNotReady ? error.reason : "error";
     await this.pause(ctx, { reason, stage, ...(error instanceof Error ? { detail: error.message } : {}) });
    }
   } finally { this.running = false; }

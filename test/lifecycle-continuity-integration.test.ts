@@ -295,3 +295,19 @@ test("riesgo alto con Land en riesgo bajo: marca listo, no mergea y pausa sin «
  assert.equal(after.lifecycle.merges?.length, 1, "registra el merge externo y pasa a Ship");
  assert.equal(gh.mutations.filter(args => args.includes("PUT")).length, 0, "OMI no mergeó");
 });
+
+for (const risk of ["low", "high"] as const) test(`checks en rojo con riesgo ${risk}: pausa «Land no listo», nunca invita a mergear afuera`, async t => {
+ const { f, gh, head } = await continuityFixture(t, { historical: true, risk, change: block => {
+  block.continuity = { ...autoContinuity, entry: "manual" };
+  block.review.mode = "auto"; block.land.mode = "auto";
+ } });
+ gh.reviews.push({ id: 601, login: "ada", state: "APPROVED", commit_id: head, body: "" });
+ gh.checks[0]!.conclusion = "failure";
+ await f.command("adopt");
+ const state = await f.state();
+ assert.equal(gh.pull.merged, false); assert.equal(gh.mutations.filter(args => args.includes("PUT")).length, 0);
+ const pause = state.version === 2 ? state.continuityPause : undefined;
+ assert.deepEqual(pause && { reason: pause.reason, stage: pause.stage }, { reason: "land-not-ready", stage: "land" }, "la causa son los checks, no el riesgo");
+ assert.match(pause?.detail ?? "", /checks pendientes\/fallidos/);
+ assert.doesNotMatch(continuityPauseLine(pause!), /GitHub/, "no sugiere mergear afuera");
+});

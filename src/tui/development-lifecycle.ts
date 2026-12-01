@@ -51,10 +51,10 @@ export const OWN_REPO = "chichex/omi-code";
 export const LIFECYCLE_COMMANDS = ["adopt", "review", "fix", "land", "ship"] as const;
 /** Un no de la persona: se informa, no es un error ni deja efectos. */
 export class LifecycleDeclined extends Error {}
-/** Land no está listo: falló una precondición antes del merge, sin efecto que reconciliar. `risk`: el riesgo de la receta supera land.maxRisk. */
+/** Land no está listo: falló una precondición antes del merge, sin efecto que reconciliar. `reason` es la pausa de la continuidad. */
 export class LandNotReady extends Error {
-	readonly risk: boolean;
-	constructor(message: string, risk = false) { super(message); this.risk = risk; }
+	readonly reason: "land-not-ready" | "land-risk-exceeded";
+	constructor(message: string, reason: LandNotReady["reason"]) { super(message); this.reason = reason; }
 }
 
 export function lifecycleRepo(state: WorkflowV2): string { return issueRepository(state.source.url, state.source.number).toLowerCase(); }
@@ -275,7 +275,7 @@ export async function landLifecycle(session: DevelopmentSession, ctx: ExtensionC
 		ctx.ui.notify(`Merge externo observado: Land hecho, la entrega todavía no está verificada. /omi-work ship.\n${session.status()}`, "info"); return true;
 	}
 	const blocks = lifecycleBlocks(state);
-	if (blocks.length) throw new LandNotReady(`Land bloqueado por hallazgos u operaciones pendientes: ${blocks.join("; ")}. Usá /omi-work fix o /omi-work review.`);
+	if (blocks.length) throw new Error(`Land bloqueado por hallazgos u operaciones pendientes: ${blocks.join("; ")}. Usá /omi-work fix o /omi-work review.`);
 	if (pull.draft) {
 		const intent = newIntent(s, "ready");
 		await operate(session, ctx, intent, activity => decide(session, ctx, intent, s, `Marcar el PR #${subject.number} listo para review`, "Sale de draft. No mergea ni autoriza el merge.", { mode: config.land.mode, activity, chain }),
@@ -290,11 +290,7 @@ export async function landLifecycle(session: DevelopmentSession, ctx: ExtensionC
 	if (observed.status !== "observed") throw new Error(observed.reason);
 	const risk = { risk: state.recipe?.classification.risk ?? "unknown", source: state.approval?.by === "foundations" ? "policy" as const : "person" as const, scopeHash: recipeApprovalHash(state) };
 	const readiness = landReadiness(state, observed.facts, risk);
-	if (!readiness.ready) {
-		const exceeded = risk.risk === "unknown" || risk.risk === "high" && config.land.maxRisk !== "high";
-		const why = exceeded ? `la receta es de riesgo ${risk.risk === "high" ? "alto" : "desconocido"} y Land acepta hasta riesgo ${config.land.maxRisk === "high" ? "alto" : "bajo"} (land.maxRisk); ` : "";
-		throw new LandNotReady(`Land no está listo: ${why}${readiness.reasons.join("; ")}`, exceeded);
-	}
+	if (!readiness.ready) throw new LandNotReady(`Land no está listo: ${readiness.reasons.join("; ")}`, readiness.riskExceeded ? "land-risk-exceeded" : "land-not-ready");
 	await session.update(ctx, saved => prepareLand(saved, observed.facts, risk, session.now()));
 	({ state, s } = enabledWork(session, ctx));
 	const intent = newIntent(s, "land"); let merged: unknown;

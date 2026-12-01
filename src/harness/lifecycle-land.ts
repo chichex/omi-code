@@ -13,7 +13,8 @@ import { effectiveGitHubReviews } from "./github-review-opinions.ts";
 import { landSecurityHolds } from "./land-security.ts";
 export { landPullRequest } from "./land-operation.ts";
 // attention: motivos por los que el merge pide el sí de la persona aunque Land diga auto; no lo bloquean.
-export interface LandReadiness { ready: boolean; auto: boolean; reasons: string[]; attention: string[]; summary: string; hash: string }
+// riskExceeded: lo único que faltó es que land.maxRisk acepte el riesgo de la receta (todo lo anterior se cumplió).
+export interface LandReadiness { ready: boolean; auto: boolean; riskExceeded: boolean; reasons: string[]; attention: string[]; summary: string; hash: string }
 function approvalFacts(f: LandFacts, configured: string[], required: number): boolean {
  const { valid, latest, forHead } = effectiveGitHubReviews(f.reviews, f.headSha); if (!valid) return false;
  if ([...forHead.values()].some(r => r.state === "CHANGES_REQUESTED")) return false;
@@ -21,7 +22,7 @@ function approvalFacts(f: LandFacts, configured: string[], required: number): bo
  return approved.length >= required && configured.every(r => approved.includes(r.toLowerCase()));
 }
 export function landReadiness(original: unknown, observed: unknown, witness: unknown): LandReadiness {
- const result: LandReadiness = { ready: false, auto: false, reasons: [], attention: [], summary: "", hash: "" };
+ const result: LandReadiness = { ready: false, auto: false, riskExceeded: false, reasons: [], attention: [], summary: "", hash: "" };
  try {
   const state = parseWorkflow(JSON.stringify(original)); lifecycleAssert(state.lifecycle.status === "enabled" && state.pullRequest?.ownership === "adopted" && state.status === "active" && isApproved(state), "falta trabajo/PR adoptado y receta vigente");
   const s = state.lifecycle, config = currentLifecyclePin(s).accepted.block, subject = s.subjects.find(x => x.id === s.currentSubject);
@@ -44,7 +45,10 @@ export function landReadiness(original: unknown, observed: unknown, witness: unk
   for (const finding of f.findings.filter(x => x.body.trim())) lifecycleAssert(s.ledger.some(entry => {
    const o = entry.observations.at(-1); return o?.provider === "github" && o.externalId === finding.externalId && o.subjectId === subject.id && o.text === finding.body && o.resolved === (finding.resolved === true) && o.outdated === finding.outdated;
   }), "nuevo comentario/hallazgo sin disposición en ledger");
-  lifecycleAssert(risk.scopeHash === recipeApprovalHash(state) && risk.risk !== "unknown" && (risk.risk !== "high" || config.land.maxRisk === "high"), "riesgo/alcance desconocido o superior al aceptado");
+  lifecycleAssert(risk.scopeHash === recipeApprovalHash(state) && risk.risk !== "unknown", "riesgo/alcance desconocido");
+  // Último assert: si falla, es lo único que falta. Los anteriores cortan antes y no lo marcan.
+  result.riskExceeded = risk.risk === "high" && config.land.maxRisk !== "high";
+  lifecycleAssert(!result.riskExceeded, "la receta es de riesgo alto y Land acepta hasta riesgo bajo (land.maxRisk)");
   result.ready = true; const holds = landSecurityHolds(state, risk, subject.contentHash), hold = holds.join(". "); result.attention = holds;
   result.auto = !hold && config.land.mode === "auto" && config.ship.status !== "unconfigured" && f.repo !== "chichex/omi-code" && risk.source !== "model" && !!risk.authorityHash;
   result.hash = landSnapshotHash(state, f, risk);
