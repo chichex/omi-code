@@ -52,7 +52,16 @@ export class DevelopmentProfileState {
 	}
 	shutdown(): void { for (const unsubscribe of this.unsubscribes.splice(0)) unsubscribe(); this.context = undefined; this.generation++; this.editing = false; }
 	/** En segundo plano: un problema local no debe interrumpir la restauración o el cambio de árbol. */
-	update(ctx: ExtensionContext): void { this.background(this.publish(ctx)); }
+	update(ctx: ExtensionContext): void {
+		const file = ctx.sessionManager.getSessionFile();
+		// Al cambiar de árbol o pedir una recarga, el snapshot previo puede pertenecer a otro trabajo.
+		// Se invalida antes de esperar I/O para que la vista nunca lo presente como vigente.
+		if (file) {
+			clearProfileView(file);
+			void Promise.resolve(this.pi.events.emit(PROFILE_EVENT, { sessionFile: file })).catch(() => {});
+		}
+		this.background(this.publish(ctx));
+	}
 	private async publish(ctx: ExtensionContext): Promise<void> {
 		const file = ctx.sessionManager.getSessionFile();
 		if (!file) return;
