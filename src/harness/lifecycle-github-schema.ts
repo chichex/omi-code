@@ -1,12 +1,14 @@
 // Vistas externas mínimas de GitHub: campos relevantes validados, extras de API tolerados como datos.
 import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
-import { GitHubReadError } from "./lifecycle-github-read.ts";
+import { GitHubReadError, MAX_GITHUB_READ_BYTES } from "./lifecycle-github-read.ts";
 export const id = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
 export const text = (maxLength = 1000) => Type.String({ minLength: 1, maxLength });
 export const sha = Type.String({ pattern: "^[a-f0-9]{40}(?:[a-f0-9]{24})?$" });
 const login = Type.Union([Type.Null(), Type.Object({ login: text(100) })]);
-const body = Type.String({ maxLength: 4000 });
+// Un cuerpo se lee entero: lo acota sólo la respuesta que lo trae. El texto del hallazgo se recorta después, de forma
+// explícita (github-findings.ts). Con maxLength 4000, una Claude Review larga hacía fallar toda la lectura.
+const body = Type.String({ maxLength: MAX_GITHUB_READ_BYTES });
 export const ExpectedReviewSchema = Type.Object({ repo: Type.String({ pattern: "^[a-z0-9_.-]+/[a-z0-9_.-]+$", maxLength: 200 }), number: id,
  headSha: sha, baseSha: sha, branch: text(128), base: text(128), contentHash: Type.String({ pattern: "^[a-f0-9]{64}$" }) }, { additionalProperties: false });
 export type ExpectedReview = Static<typeof ExpectedReviewSchema>;

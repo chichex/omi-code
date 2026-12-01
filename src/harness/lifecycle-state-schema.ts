@@ -9,6 +9,7 @@ import { ShipRequestSchema, ShipDeliverySchema, ShipCompletionSchema } from "./s
 import { OmiQueuedSchema, OmiStartedSchema, PublicationFactSchema } from "./omi-ship-schema.ts";
 import { RecoveryBaselineSchema, RecoveryObservationSchema, GhaRollbackRequestSchema } from "./recovery-schema.ts";
 import { RecoveryWorkspaceSchema, FixForwardRequestSchema, FixForwardPushSchema } from "./recovery-workspace-schema.ts";
+import { MAX_FINDING_TEXT } from "./github-findings.ts";
 export const ReviewInvocationSchema = Type.Union([GhaReviewRequestSchema, LocalReviewRequestSchema]);
 const closed = { additionalProperties: false } as const;
 export const boundedText = (maxLength = 256) => Type.String({ minLength: 1, maxLength, pattern: "\\S" });
@@ -40,7 +41,7 @@ const OperationSchema = Type.Union([
  Type.Object({ ...OperationFields, status: Type.Literal("confirmed"), receipt: ReceiptSchema }, closed),
 ]);
 export const EvidenceFactSchema = Type.Object({ id: boundedText(), subjectId: boundedText(), operationId: boundedText(), kind: Type.Enum(["verification", "refutation", "attestation"]), outcome: Type.Enum(["pass", "fail", "unknown"]), at: boundedText(100) }, closed);
-export const FindingInputSchema = Type.Object({ id: boundedText(), provider: Type.Enum(["github", "gha", "local"]), externalId: boundedText(), operationId: boundedText(), subjectId: boundedText(), text: boundedText(4000), severity: Type.Enum(["low", "medium", "high", "critical", "unknown"]), resolved: Type.Boolean(), outdated: Type.Boolean(), at: boundedText(100) }, closed);
+export const FindingInputSchema = Type.Object({ id: boundedText(), provider: Type.Enum(["github", "gha", "local"]), externalId: boundedText(), operationId: boundedText(), subjectId: boundedText(), text: boundedText(MAX_FINDING_TEXT), severity: Type.Enum(["low", "medium", "high", "critical", "unknown"]), resolved: Type.Boolean(), outdated: Type.Boolean(), at: boundedText(100) }, closed);
 const { id: _id, ...ObservationFields } = FindingInputSchema.properties;
 const ObservationSchema = Type.Object({ ...ObservationFields, hash: Hash, sequence: Type.Integer({ minimum: 1 }) }, closed);
 const DispositionFields = { findingId: boundedText(), subjectId: boundedText(), observationHash: Hash, reason: boundedText(4000), at: boundedText(100) };

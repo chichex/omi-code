@@ -2,6 +2,7 @@
 import { validateLifecycleState, lifecycleAssert } from "./lifecycle-invariants.ts";
 import { ingestLifecycleFinding } from "./lifecycle-state.ts";
 import type { EnabledLifecycle } from "./lifecycle-state-schema.ts";
+import { findingText } from "./github-findings.ts";
 
 export interface ReviewFinding { externalId: string; text: string; severity: "low" | "medium" | "high" | "critical" | "unknown"; resolved: boolean; outdated: boolean }
 export interface ReviewCheck { context: string; appId: number | null; state: "success" | "failure" | "pending" | "unknown"; externalId: string }
@@ -21,7 +22,7 @@ export function recordLifecycleReview(original: unknown, facts: ReviewFacts): En
  for (const finding of facts.findings) {
   if (!finding.text.trim()) continue;
   s = ingestLifecycleFinding(s, { id: bounded(`${facts.operationId}:${finding.externalId}`), provider: facts.provider, externalId: bounded(finding.externalId), operationId: op.id, subjectId: op.subjectId,
-   text: finding.text.slice(0, 4000), severity: finding.severity, resolved: finding.resolved, outdated: finding.outdated, at: facts.at });
+   text: findingText(finding.text), severity: finding.severity, resolved: finding.resolved, outdated: finding.outdated, at: facts.at });
  }
  for (const check of facts.checks) {
   // Un status sin app no identifica al emisor: queda en la lectura, no como check acreditado.

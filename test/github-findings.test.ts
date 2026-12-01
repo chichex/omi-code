@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { omiAuthored, reviewerFinding } from "../src/harness/github-findings.ts";
+import { MAX_FINDING_TEXT, findingText, omiAuthored, reviewerFinding } from "../src/harness/github-findings.ts";
 import { autonomyComment } from "../src/tui/development-autonomy.ts";
 
 test("omiAuthored reconoce el marcador de OMI sólo al inicio del cuerpo y cerrado", () => {
@@ -18,4 +18,16 @@ test("reviewerFinding: sólo un revisor configurado, sin distinguir mayúsculas,
  assert.equal(reviewerFinding(["ada"], null, "Falta el caso 3"), false, "sin autor no hay revisor");
  assert.equal(reviewerFinding(["ada"], "ada", autonomyComment("autonomy:1", "x")), false);
  assert.equal(reviewerFinding([], "ada", "Falta el caso 3"), false, "sin revisores (local/GHA) no hay hallazgos de GitHub");
+});
+
+test("findingText deja el cuerpo corto igual y recorta el largo de forma explícita y estable", () => {
+ assert.equal(findingText("Falta el caso 3"), "Falta el caso 3");
+ assert.equal(findingText("x".repeat(MAX_FINDING_TEXT)), "x".repeat(MAX_FINDING_TEXT), "justo en el tope no se recorta");
+ const long = "y".repeat(10000), cut = findingText(long);
+ assert.ok(cut.length <= MAX_FINDING_TEXT); assert.match(cut, /^y+\n… \(recortado: 10000 caracteres; sha256 [0-9a-f]{16}\)$/);
+ assert.equal(findingText(long), cut, "mismo cuerpo, mismo texto");
+ assert.notEqual(findingText(long + "z"), cut, "otro cuerpo, aunque cambie después del corte, da otro texto");
+ // Un emoji justo en el corte no queda partido.
+ const emoji = "😀".repeat(5000), safe = findingText(emoji), head = safe.slice(0, safe.indexOf("\n…"));
+ assert.ok(safe.length <= MAX_FINDING_TEXT); assert.equal(head.length % 2, 0); assert.doesNotMatch(head, /[\uD800-\uDBFF]$/);
 });

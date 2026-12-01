@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fakeRunner } from "./helpers/runner.ts";
+import { Value } from "typebox/value";
 import { GitHubReadClient, readGitHubReview, readGitHubMergeReview, MAX_GITHUB_READ_BYTES } from "../src/harness/lifecycle-github-review.ts";
+import { LandFactsSchema, LandFindingSchema } from "../src/harness/land-schema.ts";
 import { autonomyComment } from "../src/tui/development-autonomy.ts";
 
 const head = "b".repeat(40), base = "a".repeat(40), repo = "acme/app";
@@ -194,4 +196,22 @@ test("sólo un revisor configurado escribe hallazgos: las notas de OMI y los com
  // Review local/GHA: Land no tiene revisores de GitHub, así que ningún comentario es hallazgo de GitHub.
  const other = await readGitHubMergeReview(f.client, expected, [], [], AbortSignal.timeout(5000));
  assert.equal(other.complete, true); assert.deepEqual(other.findings, []);
+});
+
+test("un comentario de 10000 caracteres de un revisor no rompe la lectura: el hallazgo queda recortado, lo dice y es estable", async () => {
+ const f = fixture(), long = "a".repeat(9000) + "b".repeat(1000);
+ f.routes.set(`repos/${repo}/issues/42/comments`, () => ({ body: [note(907, "ada", long)] }));
+ f.routes.set(`repos/${repo}/pulls/42/reviews`, () => ({ body: [{ ...approved(1), body: long }] }));
+ const first = await f.read(), again = await f.read();
+ assert.equal(first.complete, true, first.problems.join("; "));
+ const finding = first.findings.find(x => x.externalId === "907");
+ assert.ok(finding, "el hallazgo largo queda");
+ assert.ok(finding.body.length <= 4000, `acotado: ${finding.body.length}`); assert.ok(finding.body.startsWith("a".repeat(3000)));
+ assert.match(finding.body, /\n… \(recortado: 10000 caracteres; sha256 [0-9a-f]{16}\)$/);
+ assert.ok(Value.Check(LandFindingSchema, finding), "entra en los hechos Land");
+ assert.ok(first.reviews.every(r => r.body.length <= 4000), "la review larga también queda acotada");
+ assert.deepEqual(again.findings, first.findings, "el mismo comentario da el mismo texto");
+ f.routes.set(`repos/${repo}/issues/42/comments`, () => ({ body: [note(907, "ada", long.slice(0, -1) + "c")] }));
+ assert.notEqual((await f.read()).findings.find(x => x.externalId === "907")?.body, finding.body, "editar la cola recortada es otra observación");
+ assert.ok(Value.Check(LandFactsSchema.properties.reviews, first.reviews));
 });

@@ -5,7 +5,7 @@ import { ExpectedReviewSchema, PullSchema, ReviewSchema, CommentSchema, InlineSc
 import { readGitHubProtection, unknownProtection, type GitHubProtection, type RequiredGitHubCheck } from "./lifecycle-github-protection.ts";
 import { lifecycleRef } from "./lifecycle-config.ts";
 import { effectiveGitHubReviews } from "./github-review-opinions.ts";
-import { reviewerFinding } from "./github-findings.ts";
+import { findingText, reviewerFinding } from "./github-findings.ts";
 export { GitHubReadClient, GitHubReadError, MAX_GITHUB_READ_BYTES };
 export interface GitHubFindingObservation {
  externalId: string; source: "review" | "inline" | "comment"; reviewer: string | null; body: string;
@@ -53,7 +53,7 @@ function observedChecks(statuses: Static<typeof StatusSchema>[], runs: Static<ty
  return [...new Map(checks.sort((a, b) => a.id - b.id).map(check => [JSON.stringify([check.source, check.context, check.appId]), check])).values()];
 }
 function inlineObservation(comment: Static<typeof InlineSchema>, head: string): GitHubFindingObservation {
- return { externalId: String(comment.id), source: "inline", reviewer: comment.user?.login ?? null, body: comment.body, commitSha: comment.commit_id,
+ return { externalId: String(comment.id), source: "inline", reviewer: comment.user?.login ?? null, body: findingText(comment.body), commitSha: comment.commit_id,
   binding: comment.commit_id === head ? "head" : "outdated", path: comment.path, line: comment.line, resolved: comment.resolved ?? null, outdated: comment.outdated === true || comment.commit_id !== head };
 }
 /** Lectura completa o unknown. Nunca solicita reviewers, hace push, mergea ni dispara workflows. */
@@ -67,14 +67,15 @@ async function collectGitHubReview(client: GitHubReadClient, input: unknown, con
   const prefix = `repos/${client.repo}`; const pr = `${prefix}/pulls/${expected.number}`;
   const before = githubChecked(PullSchema, await client.json(pr, signal)); pullIdentity(before, expected);
   if (before.state !== "open" || before.merged) throw new GitHubReadError("Review requiere PR abierto");
-  result.reviews = await client.collection(`${pr}/reviews`, ReviewSchema, signal);
+  // Cada cuerpo queda acotado como el texto de un hallazgo: un comentario largo no rompe el ledger ni engorda los hechos Land.
+  result.reviews = (await client.collection(`${pr}/reviews`, ReviewSchema, signal)).map(review => ({ ...review, body: findingText(review.body) }));
   const inline = await client.collection(`${pr}/comments`, InlineSchema, signal);
   const comments = await client.collection(`${prefix}/issues/${expected.number}/comments`, CommentSchema, signal);
   const statuses = await client.collection(`${prefix}/commits/${expected.headSha}/statuses`, StatusSchema, signal);
   const runs = await client.collection(`${prefix}/commits/${expected.headSha}/check-runs`, CheckRunSchema, signal, "check_runs");
   result.protection = await readGitHubProtection(client, expected.base, extraChecks, signal);
   result.inlineComments = inline.map(comment => inlineObservation(comment, expected.headSha));
-  result.comments = comments.map(comment => ({ externalId: String(comment.id), source: "comment", reviewer: comment.user?.login ?? null, body: comment.body, commitSha: null, binding: "unbound", path: null, line: null, resolved: null, outdated: false }));
+  result.comments = comments.map(comment => ({ externalId: String(comment.id), source: "comment", reviewer: comment.user?.login ?? null, body: findingText(comment.body), commitSha: null, binding: "unbound", path: null, line: null, resolved: null, outdated: false }));
   const reviewBodies = result.reviews.filter(review => review.body.trim()).map(review => ({ externalId: String(review.id), source: "review" as const, reviewer: review.user?.login ?? null, body: review.body, commitSha: review.commit_id, binding: review.commit_id === expected.headSha ? "head" as const : "outdated" as const, path: null, line: null, resolved: null, outdated: review.commit_id !== expected.headSha }));
   // Hallazgo = lo escribió un revisor configurado y no es una nota de OMI (#115). Land relee con este mismo filtro.
   result.findings = [...result.inlineComments, ...result.comments, ...reviewBodies].filter(finding => reviewerFinding(reviewers, finding.reviewer, finding.body));
