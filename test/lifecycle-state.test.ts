@@ -100,11 +100,22 @@ test("PR43 conserva raíz42 y consumo, y fix-forward tiene su propio límite glo
  const target = defaultLifecycleTarget({ id: "release", provider: { kind: "gha", workflow: "release.yml", ref: "main", mode: "observe", contract: "github-release" }, evidence: { kind: "github-release", assets: ["app.tar.gz"], checksumsAsset: "checksums.txt" }, onFailure: { action: "fix-forward", mode: "ask" } }); assert.ok("target" in target);
  const block = { ...config(), ship: { status: "configured" as const, targets: [target.target] } }; const hash = lifecycleHash(block);
  let s = { ...life.bindLifecycleSubject(life.initializeLifecycle(root, pin(block)), { ...subject("merge42"), mergedSha: "d".repeat(40) }, { id: "merge-observed", source: "person", at }), stage: "ship" };
- const i = { ...intent("recovery", "fix-forward", "merge42"), targetId: "release" }; s = life.confirmLifecycleOperation(life.reserveLifecycleOperation(s, i, decision(i, hash), owner, at), { ...receipt("recovery", "succeeded", "merge42"), targetId: "release" });
+ const i = { ...intent("recovery", "fix-forward", "merge42"), targetId: "release" }; s = life.confirmLifecycleOperation(life.reserveLifecycleOperation(s, i, decision(i, hash), owner, at), { ...receipt("recovery", "succeeded", "merge42"), targetId: "release", externalId: "pull:43" });
  s = life.bindLifecycleSubject(s, subject("pr43", 43), { id: "owned43", source: "publication", at });
  assert.deepEqual(s.root, root); assert.equal(s.budget.fixForwardPRsUsed, 1); assert.equal(s.budget.attemptsUsed, 1);
  s = { ...s, stage: "ship" }; s = life.bindLifecycleSubject(s, { ...subject("merge43", 43), mergedSha: "e".repeat(40) }, { id: "merge43", source: "person", at });
  const again = { ...intent("recovery2", "fix-forward", "merge43"), targetId: "release" }; assert.throws(() => life.reserveLifecycleOperation(s, again, decision(again, hash), owner, at), /fix-forward|recuperación/);
+});
+
+// Review #118: el fix-forward que abre un issue también es una operación fix-forward confirmada. No publica un PR en esta
+// raíz: su arreglo es otro trabajo. Acreditaba igual un PR nuevo, y el invariante dice otra cosa.
+test("#118: un PR nuevo entra sólo con el fix-forward que lo publicó; el del issue o el de otro PR no lo acreditan", () => {
+ const target = defaultLifecycleTarget({ id: "release", provider: { kind: "gha", workflow: "release.yml", ref: "main", mode: "observe", contract: "github-release" }, evidence: { kind: "github-release", assets: ["app.tar.gz"], checksumsAsset: "checksums.txt" }, onFailure: { action: "fix-forward", mode: "ask" } }); assert.ok("target" in target);
+ const block = { ...config(), ship: { status: "configured" as const, targets: [target.target] } }; block.budget.maxFixForwardPRs = 1; const hash = lifecycleHash(block);
+ const merged = { ...life.bindLifecycleSubject(life.initializeLifecycle(root, pin(block)), { ...subject("merge42"), mergedSha: "d".repeat(40) }, { id: "merge-observed", source: "person", at }), stage: "ship" as const };
+ const fixForward = (externalId: string) => { const i = { ...intent("recovery", "fix-forward", "merge42"), targetId: "release" }; return life.confirmLifecycleOperation(life.reserveLifecycleOperation(merged, i, decision(i, hash), owner, at), { ...receipt("recovery", "succeeded", "merge42"), targetId: "release", externalId }); };
+ for (const externalId of ["https://github.com/acme/app/issues/7", "pull:44"]) assert.throws(() => life.bindLifecycleSubject(fixForward(externalId), subject("pr43", 43), { id: "owned43", source: "publication", at }), /nuevo PR sin el fix-forward confirmado que lo publicó/, externalId);
+ assert.equal(life.bindLifecycleSubject(fixForward("pull:43"), subject("pr43", 43), { id: "owned43", source: "publication", at }).currentSubject, "pr43");
 });
 
 test("tiempo activo en milisegundos: espera humana excluida, checkpoints no se duplican ni atrasan", () => {

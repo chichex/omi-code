@@ -22,8 +22,12 @@ export function bindLifecycleSubject(original: unknown, input: unknown, adoption
  if (existing) {
   const { adoption: _adoption, ...snapshot } = existing; lifecycleAssert(sameData(snapshot, sub), "sujeto cambió sin nueva identidad");
  } else {
+  // Un PR nuevo entra a la raíz sólo con el fix-forward que lo publicó: su recibo es «pull:<número>». El fix-forward que
+  // abre un issue no cuenta: su arreglo es otro trabajo, con su propio lifecycle. Ej.: con el PR #42, el recibo
+  // «pull:43» deja entrar al #43; el del issue «…/issues/7» no deja entrar a ninguno.
   const knownPRs = new Set(s.subjects.map(x => x.number));
-  lifecycleAssert(!knownPRs.size || knownPRs.has(sub.number) || knownPRs.size <= s.operations.filter(o => o.kind === "fix-forward" && o.status === "confirmed" && o.receipt.outcome === "succeeded").length, "nuevo PR sin fix-forward reservado y confirmado");
+  const published = s.operations.some(o => o.kind === "fix-forward" && o.status === "confirmed" && o.receipt.outcome === "succeeded" && o.receipt.externalId === `pull:${sub.number}`);
+  lifecycleAssert(!knownPRs.size || knownPRs.has(sub.number) || published, "nuevo PR sin el fix-forward confirmado que lo publicó");
   s.subjects.push({ ...sub, adoption: fact });
  }
  s.currentSubject = sub.id;
