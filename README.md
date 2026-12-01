@@ -64,7 +64,7 @@ Una instalación nueva trae estas integraciones **en la distribución de OMI**, 
 | Desarrollo | Harness que arranca ante un pedido de desarrollo, con un sí humano; Directa, Diagnóstico y Con spec, evidencia y progreso hasta PR draft | Modelo de la sesión y `gh` autenticado |
 | Preguntas | Tool `omi_ask`: el agente pregunta en tandas de 1 a 4, con una recomendada, alternativas y respuesta libre; también con el harness activo. Una respuesta no autoriza nada | No requiere |
 | Codemode | Tool `codemode` de Pi activa junto a `read`, `bash`, `edit` y `write`; el harness de desarrollo y los subagentes la dejan afuera | No requiere |
-| Claude Bridge | Catálogo `claude-bridge/...` con `pi-claude-bridge@0.13.0` incluido; requiere ejecutable externo | Claude Code con `claude auth login` o `CLAUDE_CODE_OAUTH_TOKEN` |
+| Claude Bridge | Catálogo `claude-bridge/...` con `pi-claude-bridge@0.13.0` (parcheado) incluido; requiere ejecutable externo | Claude Code con `claude auth login` o `CLAUDE_CODE_OAUTH_TOKEN` |
 | KB de [Harness](https://github.com/chichex/harness/tree/main/kb) | MCP `harness-kb`, por Streamable HTTP en `https://kb-prod-chiche.ohmyinfra.com/mcp` | OAuth desde `/mcp login harness-kb` |
 | OMI | El mismo catálogo de `omi mcp`, integrado **nativamente** en el agente, con confirmaciones en la UI | `omi login` |
 
@@ -93,7 +93,7 @@ Un error transitorio del proveedor no tira la tarea. Por ejemplo, `Our servers a
 
 #### Claude por Claude Code
 
-El builtin `omi-claude-bridge` distribuye `pi-claude-bridge@0.13.0` con OMI; requiere Pi 1.5.1 o superior, y el binario incluye Pi 1.7.0. No descarga ni instala paquetes en el home al arrancar, no agrega paquetes a `settings.json` ni cambia tu modelo predeterminado.
+El builtin `omi-claude-bridge` distribuye `pi-claude-bridge@0.13.0` con OMI, con un parche local (`patches/pi-claude-bridge@0.13.0.patch`): una tool que se habilita a mitad de un run le llega a Claude Code en ese mismo turno. Requiere Pi 1.5.1 o superior, y el binario incluye Pi 1.7.0. No descarga ni instala paquetes en el home al arrancar, no agrega paquetes a `settings.json` ni cambia tu modelo predeterminado.
 
 La integración soportada requiere **Claude Code instalado aparte**, con `claude` en `PATH` o una ruta global configurada: OMI no lo instala. Autenticá desde una terminal, fuera de OMI:
 

@@ -11,6 +11,7 @@
   },
   "scripts": {
     "omi": "node bin/omi.ts",
+    "postinstall": "node scripts/patch-dependencies.ts",
     "test": "node --test --import ./test/helpers/no-network.ts --test-reporter=spec \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",
     "test:packaging": "OMI_PACKAGING_SMOKE=1 node --test --test-timeout=300000 test/packaging-smoke.test.ts"
@@ -27,7 +28,9 @@
     "typebox": "1.3.27"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@types/node": "22.19.0",
+    "cc-session-io": "0.4.1",
     "typescript": "7.0.2"
   }
 }
