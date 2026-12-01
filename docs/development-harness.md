@@ -841,7 +841,9 @@ La pestaña **5 · OMI** (Ctrl 5 o `/omi-platform`) muestra toda la configuraci�
 | Continuidad | Las cinco palancas con lo que hace cada modo, o «Deshabilitada: el trabajo para en el PR draft» |
 | Falta configurar | El [diagnóstico](#configurar-el-proceso-omi-foundations), cada ítem con cómo resolverlo, o «Todo configurado» |
 
-Teclas: **r** actualiza el proyecto OMI y relee la configuración de la KB; **f** abre [`/omi-foundations`](#configurar-el-proceso-omi-foundations); **Esc** vuelve al chat. Las flechas, PgUp/PgDn, Home y la rueda desplazan la vista.
+Teclas: **r** actualiza el proyecto OMI y relee la configuración de la KB; **f** abre [`/omi-foundations`](#configurar-el-proceso-omi-foundations); **p** o **P** abre la subvista **Perfiles de modelos**; **Esc** vuelve al chat. Las flechas, PgUp/PgDn, Home y la rueda desplazan la vista.
+
+**Perfiles de modelos** es una subvista de OMI, no una séptima pestaña: conserva Ctrl 1–6. Muestra el catálogo local, el predeterminado de esta máquina, la elección de un solo uso para el próximo trabajo y la captura fijada del trabajo activo (o si es legado). Que un perfil exista en el catálogo no lo selecciona: sin elección de un solo uso, el próximo trabajo usa el predeterminado local; los trabajos ya iniciados no cambian. **Enter** abre el editor local y sólo **Guardar** escribe; **Esc** vuelve a OMI sin cambiar la selección.
 
 Un recorte a 80 columnas en `acme/app`, sin Foundations ni lifecycle (`…` marca lo omitido):
 

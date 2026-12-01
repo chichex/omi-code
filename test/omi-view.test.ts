@@ -59,10 +59,10 @@ function render(config: ConfigView | undefined, options: { width?: number; pin?:
 const prose = (lines: string[]) => lines.map((line) => line.trim()).filter(Boolean).join(" ");
 const section = (lines: string[], title: string) => { const start = lines.findIndex((line) => line.startsWith(` ${title}`)); assert.ok(start >= 0, `falta la sección ${title}`); const end = lines.findIndex((line, index) => index > start && /^ [A-ZÁÉÍÓÚ]{4,}/.test(line)); return lines.slice(start + 1, end < 0 ? undefined : end); };
 
-test("omi_view: el encabezado nombra r, f y Esc; FOUNDATIONS muestra cada política con su significado y todos los patrones", () => {
+test("omi_view: el encabezado nombra r, f, P y Esc; FOUNDATIONS muestra cada política con su significado y todos los patrones", () => {
 	const config = view(); const ready = config.status === "ready" ? config.snapshot.reading : undefined; assert.ok(ready);
 	const lines = render(config, { pin: pinOf(foundations(), ready) });
-	assert.equal(lines[1], " r actualizar · f configurar (/omi-foundations) · Esc chat");
+	assert.equal(lines[1], " r actualizar · f configurar (/omi-foundations) · p/P perfiles · Esc chat");
 	const shown = section(lines, "FOUNDATIONS");
 	assert.ok(shown.includes(` Origen: KB · revisión ${foundationsHash(foundations()).slice(0, 8)} · perillas abcdef01 · ana@example.test`));
 	assert.ok(shown.includes(" Vigente en esta sesión."));

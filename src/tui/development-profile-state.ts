@@ -25,7 +25,13 @@ export class DevelopmentProfileState {
 	private generation = 0;
 	private context: ExtensionContext | undefined;
 	private unsubscribe: (() => void) | undefined;
-	constructor(private readonly pi: ExtensionAPI, private readonly session: DevelopmentSession, private readonly profiles: DevelopmentProfiles, private readonly background: (work: Promise<void>) => void) {}
+	private readonly pi: ExtensionAPI;
+	private readonly session: DevelopmentSession;
+	private readonly profiles: DevelopmentProfiles;
+	private readonly background: (work: Promise<void>) => void;
+	constructor(pi: ExtensionAPI, session: DevelopmentSession, profiles: DevelopmentProfiles, background: (work: Promise<void>) => void) {
+		this.pi = pi; this.session = session; this.profiles = profiles; this.background = background;
+	}
 	/** Registra el pedido del editor una vez por runtime y publica el snapshot de la sesión actual. */
 	observe(ctx: ExtensionContext): void {
 		this.context = ctx;

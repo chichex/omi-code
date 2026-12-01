@@ -17,7 +17,7 @@ export interface OmiSnapshot {
 	pin: FoundationsPin | undefined; config: ConfigView | undefined; session: boolean;
 }
 type Tone = Parameters<Theme["fg"]>[0];
-const HELP = "r actualizar · f configurar (/omi-foundations) · Esc chat";
+const HELP = "r actualizar · f configurar (/omi-foundations) · p/P perfiles · Esc chat";
 const TONES: Record<ConfigStatus, Tone> = { ok: "success", falta: "warning", "formato-anterior": "warning", pendiente: "warning", recomendado: "accent", opcional: "dim", invalido: "error", "no-disponible": "muted", postergado: "muted", "no-aplica": "dim" };
 
 /** Parte cada línea al ancho sin cortar nada: lo partido sigue dos columnas más adentro que su sangría. */
