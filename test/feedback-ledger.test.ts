@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { lstat, mkdtemp, readFile, rm, unlink, writeFile, symlink } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { lstat, mkdtemp, readFile, realpath, rm, unlink, writeFile, symlink } from "node:fs/promises";
+import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -8,7 +10,7 @@ import { reserveFeedbackAttempt } from "../src/feedback/ledger.ts";
 const day = 86_400_000;
 const now = 10 * day;
 async function fixture(t: TestContext) {
-	const dir = await mkdtemp(join(tmpdir(), "omi-feedback-"));
+	const dir = await mkdtemp(join(await realpath(tmpdir()), "omi-feedback-"));
 	t.after(async () => { await rm(dir, { force: true, recursive: true }); });
 	return { dir, ledger: join(dir, "feedback", "attempts.json") };
 }
@@ -26,10 +28,22 @@ test("reserves only closed categories and times; deduplication and quota survive
 	assert.equal(await reserveFeedbackAttempt(dir, "search", now + 8 * day, AbortSignal.abort()), false);
 });
 
-test("parallel sessions cannot both reserve an attempt", async t => {
+test("parallel processes cannot both reserve an attempt", async t => {
 	const { dir } = await fixture(t);
-	const attempts = await Promise.all([reserveFeedbackAttempt(dir, "editing", now), reserveFeedbackAttempt(dir, "search", now)]);
-	assert.deepEqual(attempts.sort(), [false, true]);
+	const moduleUrl = new URL("../src/feedback/ledger.ts", import.meta.url).href;
+	const code = `import { reserveFeedbackAttempt } from ${JSON.stringify(moduleUrl)}; console.log(await reserveFeedbackAttempt(process.argv[1], process.argv[2], ${now}));`;
+	const run = promisify(execFile);
+	const attempts = await Promise.all(["editing", "search"].map(category => run(process.execPath, ["--input-type=module", "-e", code, dir, category])));
+	assert.deepEqual(attempts.map(result => result.stdout.trim()).sort(), ["false", "true"]);
+});
+
+test("a symlinked agent directory is rejected before any lock or ledger is created", async t => {
+	const { dir, ledger } = await fixture(t);
+	const other = await fixture(t);
+	const linked = join(other.dir, "agent-link");
+	await symlink(dir, linked, "dir");
+	assert.equal(await reserveFeedbackAttempt(linked, "commands", now), false);
+	await assert.rejects(lstat(ledger), { code: "ENOENT" });
 });
 
 test("corrupt, oversized, symlinked or locked stores fail closed without modifying the target", async t => {

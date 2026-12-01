@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, rename, unlink, type FileHandle } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, mkdir, open, realpath, rename, unlink, type FileHandle } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { isFeedbackCategory, type FeedbackCategory } from "./signal.ts";
 
 const DAY = 86_400_000;
@@ -61,6 +61,8 @@ export async function reserveFeedbackAttempt(agentDir: string, category: unknown
 	const dir = join(agentDir, "feedback");
 	const lockPath = join(dir, "attempts.lock");
 	try {
+		// La ruta del agente debe existir y no atravesar enlaces, ni siquiera en un ancestro.
+		if (await realpath(agentDir) !== resolve(agentDir)) return false;
 		try { await mkdir(dir, { mode: 0o700 }); } catch (error) { if (!hasCode(error, "EEXIST")) throw error; }
 		const entry = await lstat(dir);
 		if (!entry.isDirectory() || !owned(entry)) return false;

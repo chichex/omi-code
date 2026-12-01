@@ -92,7 +92,10 @@ export function feedbackExtension(dir: string, offline: boolean, deps: FeedbackD
 		});
 		pi.on("agent_start", () => { observing = humanPrompt; humanPrompt = false; });
 		pi.on("tool_execution_end", (event, ctx) => { if (observing && consent && available(ctx)) detector.tool(event, performance.now()); });
-		pi.on("agent_settled", ({ aborted }) => { humanPrompt = observing = false; if (aborted) detector.clear(); });
+		pi.on("agent_settled", ({ aborted }) => {
+			if (aborted || !observing) detector.clear(); else detector.finishTurn();
+			humanPrompt = observing = false;
+		});
 		pi.on("session_start", revoke);
 		pi.on("session_shutdown", revoke);
 		pi.on("session_before_switch", revoke);

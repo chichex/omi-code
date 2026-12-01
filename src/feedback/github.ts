@@ -2,15 +2,17 @@ import { boundedResponseText } from "../client/response-body.ts";
 import { processRunner, type Runner } from "../core/exec.ts";
 import { feedbackReport } from "./signal.ts";
 
-export const FEEDBACK_REPO = "chichex/omi-code";
+const OWNER = "chichex";
+const NAME = "omi-code";
+export const FEEDBACK_REPO = `${OWNER}/${NAME}`;
 const REPO_ID = "R_kgDOVklDQA";
-const ENDPOINT = "https://api.github.com/graphql";
+const API = "https://api.github.com";
+const ISSUE_ENDPOINT = `${API}/repos/${FEEDBACK_REPO}/issues`;
+const ISSUE_URL_PREFIX = `https://github.com/${FEEDBACK_REPO}/issues/`;
 const PREFLIGHT = `query {
 	viewer { id login }
-	repository(owner: "chichex", name: "omi-code") { id nameWithOwner visibility hasIssuesEnabled isArchived }
+	repository(owner: "${OWNER}", name: "${NAME}") { id nameWithOwner visibility hasIssuesEnabled isArchived }
 }`;
-const CREATE_ISSUE = `mutation ($input: CreateIssueInput!) { createIssue(input: $input) { issue { url } } }`;
-const ISSUE_URL = /^https:\/\/github\.com\/chichex\/omi-code\/issues\/[1-9]\d{0,11}$/;
 const GH_ENV = { GH_HOST: "github.com", GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", GH_PAGER: "cat", GH_DEBUG: "", GIT_TERMINAL_PROMPT: "0" };
 const deadline = (signal: AbortSignal) => AbortSignal.any([signal, AbortSignal.timeout(8000)]);
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -30,17 +32,24 @@ async function readToken(runner: Runner, cwd: string, signal: AbortSignal): Prom
 	return token;
 }
 
-async function graphql(send: typeof fetch, token: string, query: string, variables: object | undefined, signal: AbortSignal): Promise<Record<string, unknown>> {
+async function request(send: typeof fetch, token: string, kind: "preflight" | "issue", body: object, signal: AbortSignal): Promise<Record<string, unknown>> {
+	const preflight = kind === "preflight";
 	signal.throwIfAborted();
-	const response = await send(ENDPOINT, { method: "POST", redirect: "error", signal,
-		headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Accept: "application/json", "User-Agent": "OMI-Code-Feedback" },
-		body: JSON.stringify({ query, variables }),
+	const response = await send(preflight ? `${API}/graphql` : ISSUE_ENDPOINT, { method: "POST", redirect: "error", signal,
+		headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Accept: "application/json", "User-Agent": "OMI-Code-Feedback", "X-GitHub-Next-Global-ID": "1" },
+		body: JSON.stringify(body),
 	});
-	if (!response.ok || response.redirected) { await response.body?.cancel(); throw failed(); }
+	if (response.status !== (preflight ? 200 : 201) || response.redirected) { await response.body?.cancel(); throw failed(); }
 	const payload: unknown = JSON.parse(await boundedResponseText(response, 64 * 1024));
 	signal.throwIfAborted();
-	if (!record(payload) || "errors" in payload || !record(payload.data)) throw failed();
-	return payload.data;
+	if (!record(payload)) throw failed();
+	return payload;
+}
+
+async function preflightAccount(send: typeof fetch, token: string, signal: AbortSignal): Promise<FeedbackAccount> {
+	const result = await request(send, token, "preflight", { query: PREFLIGHT }, signal);
+	if ("errors" in result || !record(result.data)) throw failed();
+	return verifiedAccount(result.data);
 }
 
 function verifiedAccount({ viewer, repository }: Record<string, unknown>): FeedbackAccount {
@@ -58,7 +67,7 @@ export function feedbackGitHub(agentDir: string, deps: { runner?: Runner; fetch?
 			const signal = deadline(parent);
 			try {
 				const token = await readToken(runner, agentDir, signal);
-				return verifiedAccount(await graphql(send, token, PREFLIGHT, undefined, signal));
+				return await preflightAccount(send, token, signal);
 			} catch { throw failed(); }
 		},
 		async publish(category, account, parent) {
@@ -66,13 +75,13 @@ export function feedbackGitHub(agentDir: string, deps: { runner?: Runner; fetch?
 			const report = feedbackReport(category);
 			if (!report) throw failed();
 			try {
-				// El mismo token autoriza ambas llamadas. Ni gh ni el cwd resuelven el repo del POST.
+				// La misma credencial autoriza ambas llamadas. Se verifica el ID, pero se escribe
+				// a la ruta oficial sin redirects: escribir por ID seguiría un repo recién transferido.
 				const token = await readToken(runner, agentDir, signal);
-				const actor = verifiedAccount(await graphql(send, token, PREFLIGHT, undefined, signal));
+				const actor = await preflightAccount(send, token, signal);
 				if (actor.id !== account.id || actor.login !== account.login) throw failed();
-				const { createIssue } = await graphql(send, token, CREATE_ISSUE, { input: { repositoryId: REPO_ID, ...report } }, signal);
-				const url = record(createIssue) && record(createIssue.issue) ? createIssue.issue.url : undefined;
-				if (typeof url !== "string" || !ISSUE_URL.test(url)) throw failed();
+				const { html_url: url } = await request(send, token, "issue", report, signal);
+				if (typeof url !== "string" || !url.startsWith(ISSUE_URL_PREFIX) || !/^[1-9]\d{0,11}$/.test(url.slice(ISSUE_URL_PREFIX.length))) throw failed();
 				return url;
 			} catch { throw failed(); } // Nunca usar el error crudo ni reintentar una mutación ambigua.
 		},

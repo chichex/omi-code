@@ -31,18 +31,20 @@ const fresh = (time: number, now: number) => now >= time && now - time <= WINDOW
 
 export class FeedbackDetector {
 	private recent: Recent | undefined;
+	private failureInTurn = false;
 
 	tool({ toolName, isError, durationMs, parentToolCallId }: ToolOutcome, now: number): void {
 		if (parentToolCallId !== undefined || durationMs === undefined) return;
 		const category = TOOL_GROUPS.get(toolName);
 		const previous = this.recent;
 		if (!category || !isError) { this.clear(); return; }
+		this.failureInTurn = true;
 		this.recent = previous?.category === category && fresh(previous.last, now)
 			? { category, last: now, prior: previous.last } : { category, last: now };
 	}
 
 	input({ text, source, images, streamingBehavior }: FeedbackInput, now: number): FeedbackCategory | undefined {
-		if (source !== "interactive" || streamingBehavior !== undefined || images?.length || text.length > 120 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text)) {
+		if (source !== "interactive" || streamingBehavior !== undefined || images?.length || text.length > 120 || /^ {4}|[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text)) {
 			this.clear(); return undefined;
 		}
 		const phrase = text.trim().normalize("NFC").toLowerCase().replace(/ +/g, " ").replace(/[.!]+$/, "");
@@ -53,5 +55,11 @@ export class FeedbackDetector {
 		return category;
 	}
 
-	clear(): void { this.recent = undefined; }
+	// No arrastrar fallos de otra conversación después de un turno sin fallos relevantes.
+	finishTurn(): void {
+		if (!this.failureInTurn) this.recent = undefined;
+		this.failureInTurn = false;
+	}
+
+	clear(): void { this.recent = undefined; this.failureInTurn = false; }
 }

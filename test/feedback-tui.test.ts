@@ -109,6 +109,22 @@ test("revocation invalidates a pending activation and prevents a reserved attemp
 	assert.deepEqual(app2.sent, []);
 });
 
+test("navigation and revocation abort active delivery and suppress late success", async () => {
+	for (const reset of ["desactivar", "session_before_tree", "session_before_switch", "session_shutdown"]) {
+		const response = deferred<string>();
+		let delivery: AbortSignal | undefined;
+		const app = await fixture({ github: { publish(_category, _account, signal) { delivery = signal; return response.promise; } } });
+		await app.run("activar"); app.input(); await setImmediate();
+		assert.ok(delivery && !delivery.aborted);
+		if (reset === "desactivar") await app.run(reset); else app.emit(reset);
+		assert.equal(delivery.aborted, true);
+		response.resolve(url); await setImmediate();
+		app.input(); await setImmediate();
+		assert.ok(app.notes.every(note => !note.includes(url)));
+		assert.equal(app.sent.length, 1);
+	}
+});
+
 test("repeated real tool errors and isolated reporting failures leave the chat unchanged", async () => {
 	const response = deferred<string>();
 	const app = await fixture({ github: { publish: () => response.promise } });

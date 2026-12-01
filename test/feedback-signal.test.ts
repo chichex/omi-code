@@ -10,7 +10,7 @@ test("recognizes explicit OMI complaints, not routine, mixed or quoted content",
 	assert.equal(detector.input(human("OMI sigue fallando al ejecutar comandos!"), 0), "commands");
 	assert.equal(detector.input(human("OMI Code keeps failing to edit files."), 0), "editing");
 	assert.equal(detector.input(human("Omi sigue fallando al buscar archivos."), 0), "search");
-	for (const text of ["probá de nuevo", "todo mal", "el proyecto no compila", "¿OMI sigue fallando al ejecutar comandos?", '"OMI sigue fallando al ejecutar comandos"', "OMI sigue fallando al ejecutar comandos\n/home/ana/private.txt", "OMI sigue fallando al ejecutar comandos; token=ghp_example", "show an example: OMI Code keeps failing to edit files", "OMI sigue fallando al ejecutar comandos https://example.com", "`OMI sigue fallando al ejecutar comandos`", "OMI sigue fallando al ejecutar comandos\u202e", "OMI no sigue fallando al ejecutar comandos"]) {
+	for (const text of ["probá de nuevo", "todo mal", "el proyecto no compila", "¿OMI sigue fallando al ejecutar comandos?", '"OMI sigue fallando al ejecutar comandos"', "OMI sigue fallando al ejecutar comandos\n/home/ana/private.txt", "OMI sigue fallando al ejecutar comandos; token=ghp_example", "show an example: OMI Code keeps failing to edit files", "OMI sigue fallando al ejecutar comandos https://example.com", "`OMI sigue fallando al ejecutar comandos`", "    OMI sigue fallando al ejecutar comandos", "OMI sigue fallando al ejecutar comandos\u202e", "OMI no sigue fallando al ejecutar comandos"]) {
 		assert.equal(detector.input(human(text), 0), undefined, text);
 	}
 	const complaint = human("OMI sigue fallando al ejecutar comandos");
@@ -45,6 +45,16 @@ test("a clear rejection requires recent repeated, actually executed failures of 
 	detector.tool(fail("bash"), 300_029);
 	assert.equal(detector.input({ source: "extension", text: "test" }, 300_030), undefined);
 	assert.equal(detector.input(reject, 300_031), undefined, "non-human input drops the evidence");
+});
+
+test("an intervening turn with no matching tool activity invalidates old failures", () => {
+	const detector = new FeedbackDetector();
+	detector.tool(fail("write"), 10);
+	detector.tool(fail("edit"), 11);
+	detector.finishTurn();
+	assert.equal(detector.input(human("Contame sobre TypeScript"), 12), undefined);
+	detector.finishTurn();
+	assert.equal(detector.input(human("Otra vez falló"), 13), undefined);
 });
 
 test("builds actionable issues from a closed set, never from tool or chat content", () => {
