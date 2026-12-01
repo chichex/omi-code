@@ -156,7 +156,7 @@ El envío **no está disponible hasta aprovisionar y verificar el receptor ofici
 
 OMI estima señales claras de problemas repetidos al ejecutar comandos, editar o buscar archivos. Analiza localmente mensajes nuevos y metadatos de fallos; no usa el historial ni hace llamadas adicionales al modelo. OMI sólo envía una categoría técnica al receptor oficial; éste usa un título y cuerpo de plantilla. No se envía texto del chat, código, rutas, datos personales ni credenciales. Lo ambiguo o mixto no se reporta.
 
-Por instalación se admite un intento cada 24 horas, y por categoría uno cada 7 días, incluso si el envío falla. Sólo se guardan localmente la categoría y la hora del intento. No hay cola ni reintentos. `/omi-feedback` consulta el estado; `/omi-feedback desactivar` impide nuevos envíos y cancela lo que todavía está pendiente en OMI, pero no retira lo que ya aceptó el receptor. También se apaga al recargar, cambiar de sesión o navegar el árbol. No funciona en offline ni en modos sin TUI.
+Por instalación se admite un intento cada 24 horas, y por categoría uno cada 7 días, incluso si el envío falla. Sólo se guardan localmente la categoría y la hora del intento. No hay cola ni reintentos. `/omi-feedback` consulta el estado; `/omi-feedback desactivar` impide nuevos envíos y cancela lo que todavía está pendiente en OMI, pero no retira lo que ya aceptó el receptor. También se apaga al recargar, cambiar de sesión o navegar el árbol. No funciona en offline ni en modos sin TUI. Ver [el contrato y los requisitos del receptor oficial](docs/feedback-receiver.md).
 
 ### Workspace de terminal
 
