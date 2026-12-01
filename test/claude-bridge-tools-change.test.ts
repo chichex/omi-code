@@ -2,7 +2,7 @@
 // El harness habilita edit/write al activar un paso, en el mismo run; el bridge la servía recién
 // en el próximo prompt. Claude Code es un doble del SDK (setQuery): sin login, red ni cuota.
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,7 +16,7 @@ after(() => rmSync(root, { recursive: true, force: true }));
 type Tool = { name: string; description: string; parameters: Record<string, unknown> };
 type SdkMessage = Record<string, unknown>;
 type Gate = { wait: Promise<void>; open: () => void };
-type Launch = { prompt: string; resume: string | undefined; tools: string[] };
+type Launch = { prompt: string; session: string; cwd: string; tools: string[] };
 type Server = { instance: { connect(transport: unknown): Promise<void> } };
 type Bridge = {
 	default(pi: unknown): void;
@@ -85,7 +85,7 @@ beforeEach(() => {
 			const input = prompt[Symbol.asyncIterator]();
 			const initial = (await input.next()).value as { uuid: string; message: { content: { type: string; text?: string }[] } };
 			void input.next().catch(() => {});
-			launches.push({ prompt: initial.message.content.map((block) => block.text ?? "").join(""), resume: options.resume, tools: await listed(options.mcpServers) });
+			launches.push({ prompt: initial.message.content.map((block) => block.text ?? "").join(""), session: sessionId, cwd: options.cwd, tools: await listed(options.mcpServers) });
 			record("user", initial.message.content, initial.uuid);
 			yield { type: "system", subtype: "init", session_id: sessionId };
 			yield { type: "user", isReplay: true, parent_tool_use_id: null, uuid: initial.uuid, session_id: sessionId, message: initial.message };
@@ -107,32 +107,45 @@ beforeEach(() => {
 });
 after(() => bridge.__test.setQuery(null));
 
-async function runStep(toolsAfterStep: Tool[]): Promise<string> {
-	const call = (messages: unknown[], tools: Tool[]) => provider!.streamSimple(model, { messages, tools }, { sessionId: "pi-harness" });
-	const step = await call([user], planning).result();
-	const continuation = call([user, step, toolResult], toolsAfterStep);
+/** Cómo le llega a un provider el cambio de tools: plano (`context.tools`) o como lo arma pi 1.7, con un
+ * mensaje `system` que declara `toolsAdded`/`toolsRemoved` y un prompt que se re-renderiza con setActiveTools. */
+type Shape = "plano" | "pi";
+const system = (content: string, added: Tool[], removed: Tool[] = []) => ({ role: "system", content, timestamp: 1, ...(added.length ? { toolsAdded: added } : {}), ...(removed.length ? { toolsRemoved: removed } : {}) });
+
+async function runStep(shape: Shape, toolsAfterStep: Tool[]): Promise<string> {
+	const call = (messages: unknown[], tools: Tool[]) => provider!.streamSimple(model, shape === "plano" ? { messages, tools } : { messages }, { sessionId: "pi-harness" });
+	const head = shape === "pi" ? [system("Prompt de la receta", planning)] : [];
+	const step = await call([...head, user], planning).result();
+	const added = toolsAfterStep.filter((t) => !planning.some((p) => p.name === t.name));
+	const removed = planning.filter((p) => !toolsAfterStep.some((t) => t.name === p.name));
+	const delta = shape === "pi" && (added.length || removed.length) ? [system("Prompt de implementar", added, removed)] : [];
+	const continuation = call([...head, user, step, ...delta, toolResult], toolsAfterStep);
 	continued.open();
 	const answer = await continuation.result();
 	return answer.content.filter((block) => block.type === "text").map((block) => block.text).join("");
 }
+/** La consulta nueva sigue la misma conversación: su sesión de Claude Code ya trae la llamada al paso. */
+const continuesConversation = (launch: Launch) => readFileSync(getSessionPath(launch.session, launch.cwd, process.env.CLAUDE_CONFIG_DIR), "utf8").includes("call-step");
 
-test("bridge parcheado: con las mismas tools, el resultado vuelve a la consulta parqueada", async () => {
-	assert.equal(await runStep(planning), "misma consulta");
-	assert.equal(launches.length, 1, "no abre otra consulta si las tools no cambiaron");
-	assert.deepEqual(launches[0]?.tools, ["omi_workflow", "read"]);
-});
+for (const shape of ["plano", "pi"] as const) {
+	test(`bridge parcheado (${shape}): con las mismas tools, el resultado vuelve a la consulta parqueada`, async () => {
+		assert.equal(await runStep(shape, planning), "misma consulta");
+		assert.equal(launches.length, 1, "no abre otra consulta si las tools no cambiaron");
+		assert.deepEqual(launches[0]?.tools, ["omi_workflow", "read"]);
+	});
 
-test("bridge parcheado: si el run habilita edit/write, sigue en una consulta nueva que las sirve", async () => {
-	assert.equal(await runStep(implementing), "consulta nueva");
-	assert.equal(launches.length, 2, "descarta la consulta parqueada con la lista vieja");
-	const [, replacement] = launches;
-	assert.ok(replacement);
-	assert.deepEqual(replacement.tools, ["edit", "omi_workflow", "read", "write"], "Claude Code ve edit y write sin esperar otro prompt");
-	assert.ok(replacement.resume, "retoma la misma sesión de Claude Code, no empieza una conversación nueva");
-	assert.match(replacement.prompt, /tools changed/i, "le dice al modelo por qué sigue en otra consulta");
-});
+	test(`bridge parcheado (${shape}): si el run habilita edit/write, sigue en una consulta nueva que las sirve`, async () => {
+		assert.equal(await runStep(shape, implementing), "consulta nueva");
+		assert.equal(launches.length, 2, "descarta la consulta parqueada con la lista vieja");
+		const [, replacement] = launches;
+		assert.ok(replacement);
+		assert.deepEqual(replacement.tools, ["edit", "omi_workflow", "read", "write"], "Claude Code ve edit y write sin esperar otro prompt");
+		assert.ok(continuesConversation(replacement), "la consulta nueva trae la conversación hasta el paso, no empieza de cero");
+		assert.match(replacement.prompt, /tools changed/i, "le dice al modelo por qué sigue en otra consulta");
+	});
 
-test("bridge parcheado: si el run quita una tool, deja de servirla en ese mismo turno", async () => {
-	assert.equal(await runStep([tool("read")]), "consulta nueva");
-	assert.deepEqual(launches[1]?.tools, ["read"]);
-});
+	test(`bridge parcheado (${shape}): si el run quita una tool, deja de servirla en ese mismo turno`, async () => {
+		assert.equal(await runStep(shape, [tool("read")]), "consulta nueva");
+		assert.deepEqual(launches[1]?.tools, ["read"]);
+	});
+}
