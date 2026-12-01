@@ -166,15 +166,15 @@ test("restore, reload y el árbol de sesión no ejecutan efectos; las tools indi
  assert.equal((await f.state()).revision, before.revision);
 });
 
-test("chichex/omi-code: merge siempre humano aunque Land diga auto", async t => {
+test("chichex/omi-code: con Land auto mergea sin preguntar, como cualquier repo (#115)", async t => {
  const { f, gh } = await setup(t, "chichex/omi-code", block => { block.land.mode = "auto"; block.review.mode = "auto"; block.ship = { status: "not-applicable", targets: [] }; });
  await f.command("adopt");
  gh.reviews.push({ id: 601, login: "ada", state: "APPROVED", commit_id: gh.pull.head(), body: "" });
  const prompts = f.prompts.length; await f.command("review");
  assert.equal(f.prompts.length, prompts, "review: auto observa sin preguntar"); assert.equal(enabled(await f.state()).ledger.length, 0);
  f.remote.confirmations = false; await f.command("land");
- assert.ok(f.prompts.some(p => /Mergear el PR #42/.test(p)), "omi-code pide el sí del merge");
- assert.ok(!effects(gh).some(e => e.includes("PUT")), "sin sí no hay merge"); assert.equal((await f.state()).phase, "land");
+ assert.ok(!f.prompts.some(p => /Mergear el PR #42/.test(p)), "Land auto no pregunta, tampoco en omi-code");
+ assert.ok(effects(gh).some(e => e.includes("PUT")), "mergeó por la política"); assert.equal((await f.state()).phase, "ship");
 });
 
 // Caso real (#93, 2026-11-25): una receta de riesgo alto (harness, permisos) no podía corregirse después del PR. El sí de la
@@ -219,11 +219,11 @@ test("onboarding: el detector lee al abrir la sesión, la oferta aparece al entr
  git(root, "add", "."); git(root, "commit", "-q", "-m", "ci: release"); git(root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
  await f.attach();
  assert.equal(f.asked.length, 0, "abrir la sesión no pregunta: el detector sólo lee");
- // Sin Foundations en la KB, el setup lo ofrece primero; «Más adelante» sigue con el lifecycle.
- f.uiControl.questions = screen => /Foundations de acme\/app/.test(screen) ? ["2"] : ["\x1b"];
+ // Sin Foundations ni lifecycle en la KB, una sola oferta al entrar al harness; Esc la cierra.
+ f.uiControl.questions = () => ["\x1b"];
  await f.start();
- assert.equal(f.asked.length, 2, "la oferta del lifecycle aparece al entrar al harness, después de Foundations");
- const screen = f.asked[1]!.join("\n"); assert.match(screen, /Ship/); assert.match(screen, /Más adelante/);
+ assert.equal(f.asked.length, 1, "una sola oferta para lo que falta");
+ const screen = f.asked[0]!.join("\n").replace(/\s+/g, " "); assert.match(screen, /Falta configurar Foundations y el lifecycle/); assert.match(screen, /Configurar ahora/); assert.match(screen, /Más adelante/);
  assert.deepEqual(await readLifecycleTrust(lifecycleTrustDir(f.home), { kbUrl: kb.url, product: "app", repo: "acme/app" }), { kind: "missing" }, "Esc no acepta ni posterga");
  assert.equal(kb.calls.filter(c => c.tool === "guardar").length, 0, "Esc no escribe la KB");
  assert.equal((await f.state()).phase, "explore", "el harness sigue igual");
@@ -452,9 +452,9 @@ test("hueco b · Land incierto con el PR abierto: se cierra como fallido y el re
  const [first, second] = await op("land"); assert.equal(first?.status === "confirmed" && first.receipt.outcome, "failed"); assert.equal(second?.retryOf, first?.id); assert.equal(second?.status === "confirmed" && second.receipt.outcome, "succeeded");
  assert.equal(mergePrompts(), 2, "el merge pidió otra vez el sí"); assert.equal(puts(), 2); assert.equal(enabled(await f.state()).decisions.filter(d => d.kind === "land").length, 2);
 });
-test("hueco b · el merge de un retry siempre es de la persona, aunque Land diga auto; sin retry, la regla de siempre", () => {
- assert.equal(landIsHuman(true, "acme/app", null), false); assert.equal(landIsHuman(true, "acme/app", "land:previo"), true);
- assert.equal(landIsHuman(false, "acme/app", null), true); assert.equal(landIsHuman(true, "chichex/omi-code", null), true);
+test("hueco b · el merge de un retry siempre es de la persona, aunque Land diga auto; sin retry, la regla de siempre en cualquier repo", () => {
+ assert.equal(landIsHuman(true, null), false); assert.equal(landIsHuman(true, "land:previo"), true);
+ assert.equal(landIsHuman(false, null), true);
 });
 test("hueco b · Ready incierto con el PR todavía en draft: se cierra como fallido y vuelve a marcarse listo con su sí", async t => {
  const { f, gh, op } = await readyToLand(t); gh.drop.ready = true; await f.command("land");

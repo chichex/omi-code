@@ -9,7 +9,7 @@ export function validateCorrectionFacts(s: EnabledLifecycle): void {
  for (const round of rounds) {
   const before = s.subjects.find(x => x.id === round.subjectId), op = s.operations.find(o => o.id === round.operationId);
   requireFact(before && (!op ? round.status === "planned" : op.kind === "correction" && op.subjectId === before.id), "ronda sin operación/sujeto coherente");
-  requireFact(round.scopeSource !== "policy" || round.authorityHash, "scope policy sin autoridad host");
+  requireFact(round.scopeSource === "person" || round.authorityHash, "scope policy sin autoridad host");
   for (const ref of round.findings) { const f = s.ledger.find(f => f.id === ref.id), observation = f?.observations[ref.sequence - 1]; requireFact(observation && observation.hash === ref.hash && observation.subjectId === before.id, "ronda con hallazgo/observación ajenos"); }
   if (round.status === "failed") requireFact(op?.status === "confirmed" && op.receipt.outcome === "failed", "ronda fallida sin resultado confirmado");
   if (round.status === "verified" || round.status === "pushed") {

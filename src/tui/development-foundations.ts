@@ -9,6 +9,7 @@ import type { Workflow } from "../harness/model.ts";
 import { ASK_HELP, AUTO_WARNINGS, checkBlock, DEFAULT_POLICY, foundationsDiff, foundationsHash, parseFoundations, POLICY_LABELS, visibleText, type FoundationsBlock, type FoundationsPolicy, type PolicyPoint } from "../harness/foundations.ts";
 import { readTrust, writeTrust, type TrustInspection, type TrustKey, type TrustRecord } from "../harness/foundations-trust.ts";
 import type { CommandPolicy } from "../harness/authorization.ts";
+import { processRules, type ProcessRules } from "../harness/process-rules.ts";
 import { prefixLabel } from "../harness/command-allow.ts";
 import { addAllowedPrefix, readAllowedPrefixes, removeAllowedPrefix } from "../harness/command-allow-store.ts";
 import type { KbClient, KbDoc } from "./kb-client.ts";
@@ -116,6 +117,8 @@ export function effectivePolicy(pin: FoundationsPin | undefined, state?: Workflo
 	const block = accepted && (!state || issueRepo(state.source.url) === accepted.repo) ? accepted : null;
 	return { politica: block?.politica ?? DEFAULT_POLICY, command: { block, accepted: block !== null }, hash: block ? pin?.hash ?? null : null };
 }
+/** Dudas, Al rendirse, Acción incierta e Intentos (#115) del mismo bloque que la política; sin v2 aceptada, las de siempre. */
+export const effectiveRules = (pin: FoundationsPin | undefined, state?: Workflow): ProcessRules => processRules(effectivePolicy(pin, state).command.block);
 const ORIGINS = { kb: "KB", local: "local (última aceptada)", default: "por defecto (sin configurar: nada pregunta)" };
 const origin = (pin: FoundationsPin): string => `${ORIGINS[pin.origin]}${pin.hash ? ` · revisión ${pin.hash.slice(0, 8)}` : ""}${pin.docId ? ` · perillas ${pin.docId.slice(0, 8)}${pin.author ? ` · ${pin.author}` : ""}` : ""}`;
 const POINTS: readonly PolicyPoint[] = ["arranque", "receta", "push_pr"];
@@ -157,7 +160,7 @@ export function foundationsDetail(pin: FoundationsPin | undefined, preview?: Fou
 		...(shown.notice ? [visibleText(`Aviso: ${shown.notice}`)] : []),
 		...(preview?.motive ? [visibleText(`Motivo: ${preview.motive}`)] : []),
 		...(latest ? [`En la KB hay otra revisión (${latest.slice(0, 8)}): vale desde la próxima sesión.`] : []),
-		...(preview?.allowed?.length ? ["No vuelven a preguntar en este repo, en esta máquina:", ...preview.allowed.map((prefix) => visibleText(`  ${prefixLabel(prefix)}`)), "Quitar: /omi-permitidos"] : []),
+		...(preview?.allowed?.length ? ["No vuelven a preguntar en este repo, en esta máquina:", ...preview.allowed.map((prefix) => visibleText(`  ${prefixLabel(prefix)}`)), "Quitar: /omi-foundations (Comandos)"] : []),
 	];
 }
 interface Entry { reading: Promise<FoundationsReading>; generation?: number; pin?: FoundationsPin | undefined; deciding?: Promise<FoundationsPin> | undefined; triage?: Promise<TriagePolicyPin> }
@@ -240,6 +243,8 @@ export class FoundationsGate {
 		if (entry) { entry.generation = (entry.generation ?? 0) + 1; entry.pin = safePin(pin); entry.reading = Promise.resolve(entry.pin.reading); }
 	}
 	/** Con una v2 aceptada, suma los prefijos que la persona eligió no volver a preguntar en este repo. */
+	/** Las reglas de decisión vigentes para el trabajo, de la misma Foundations aceptada que la política. */
+	async rules(ctx: ExtensionContext, state?: Workflow): Promise<ProcessRules> { return effectiveRules(await this.pin(ctx), state); }
 	async policy(ctx: ExtensionContext, state?: Workflow): Promise<ReturnType<typeof effectivePolicy>> {
 		const pin = await this.pin(ctx), policy = effectivePolicy(pin, state), key = pinKey(pin);
 		if (!policy.command.accepted || !key) return policy;
@@ -250,7 +255,7 @@ export class FoundationsGate {
 		const key = await this.repoKey(ctx);
 		return key ? { key, prefixes: await readAllowedPrefixes(this.allowDir, key) } : undefined;
 	}
-	/** Sólo tras el sí de la persona: «Sí, y no volver a preguntar por …» o quitarlo con /omi-permitidos. */
+	/** Sólo tras el sí de la persona: «Sí, y no volver a preguntar por …» o quitarlo con /omi-foundations. */
 	async allow(ctx: ExtensionContext, prefix: string): Promise<void> { await addAllowedPrefix(this.allowDir, await this.requireKey(ctx), prefix); }
 	async disallow(ctx: ExtensionContext, prefix: string): Promise<void> { await removeAllowedPrefix(this.allowDir, await this.requireKey(ctx), prefix); }
 	// El repo del pin, o el de la lectura de la sesión si el pin todavía no se fijó: es la misma identidad.

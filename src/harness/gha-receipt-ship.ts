@@ -55,7 +55,6 @@ export async function dispatchGhaShip(original: unknown, operationId: string, de
  if (selected.state === "found" || c.op.shipRequest) return observeGhaShipReceipt(original, operationId, deps);
  lifecycleAssert(c.state.status === "active" && c.s.stage === "ship" && c.op.status === "pending" && c.op.configHash === c.s.pinHash && c.subject.id === c.s.currentSubject, "falta Ship pending vigente");
  const decision = c.s.decisions.find(d => d.id === c.op.decisionId); lifecycleAssert(decision && (decision.source === "person" || c.target.mode === "auto"), "falta permiso Ship independiente");
- lifecycleAssert(r.repo !== "chichex/omi-code" || decision.source === "person", "omi-code requiere persona para dispatch");
  lifecycleAssert(deps.beforeDispatch, "falta gate host vivo"); await deps.beforeDispatch(r); deps.signal.throwIfAborted();
  const refreshed = await deps.workflow(deps.signal, true); deps.signal.throwIfAborted();
  lifecycleAssert(sameData(refreshed, r.workflow), "workflow/ref cambió durante confirmación: renovar permiso antes del efecto");

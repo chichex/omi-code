@@ -19,11 +19,13 @@ import { currentLifecyclePin } from "../harness/lifecycle-budget.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 import { currentSubject, decide, enabledWork, githubClient, LifecycleDeclined, newIntent } from "./development-lifecycle.ts";
 import type { ChainConsent } from "./development-lifecycle-chain.ts";
+import { decideAlone } from "./development-autonomy.ts";
+import { decidesAlone } from "../harness/process-rules.ts";
 export { reconcilePendingPush };
 
 const pending = (s: EnabledLifecycle) => s.ledger.filter(f => {
 	const o = f.observations.at(-1), d = f.dispositions.at(-1);
-	return !(d && o && d.subjectId === s.currentSubject && d.observationHash === o.hash && d.observationSequence === f.observations.length && ["corrected", "refuted-with-evidence"].includes(d.status));
+	return !(d && o && d.subjectId === s.currentSubject && d.observationHash === o.hash && d.observationSequence === f.observations.length && ["corrected", "refuted-with-evidence", "deferred"].includes(d.status));
 });
 async function ancestor(session: DevelopmentSession, state: WorkflowV2, older: string, newer: string): Promise<boolean> {
 	const result = await session.runner.run("git", ["-c", "core.fsmonitor=false", "merge-base", "--is-ancestor", older, newer], { cwd: state.checkout.root, signal: session.lifecycle.signal });
@@ -60,29 +62,42 @@ async function startRound(session: DevelopmentSession, ctx: ExtensionContext, st
 	const intent = newIntent(s, "correction");
 	const list = current.map(f => `· ${f.id} (${f.observations.at(-1)?.severity}): ${f.observations.at(-1)?.text.slice(0, 300) ?? ""}`).join("\n");
 	const automatic = source === "chain" && !!config.continuity && config.corrections.mode === "auto";
-	let assessment: CorrectionScopeAssessment | undefined;
+	let assessment: CorrectionScopeAssessment | undefined; let doubt: { reason: string; authority: string | null } | undefined;
 	if (automatic) {
 		assessment = await assessLifecycleCorrectionScope(session, ctx);
 		assertCurrent();
-		if (assessment.status !== "safe") throw new Error(assessment.reason);
+		// #115: lo que el evaluador no da por seguro es una duda, no un error. Dudas decide: preguntarte, o decidir solo
+		// (corregir, la opción recomendada) y anotarlo en el PR.
+		if (assessment.status !== "safe") doubt = await correctionDoubt(session, ctx, state, s, current.map(f => f.id), assessment.reason);
 		await session.assertUnchanged(state, ctx);
 	}
-	const authorization = await decide(session, ctx, intent, s, `Corregir ${current.length} hallazgo(s) en el PR #${subject.number}`, `${list}\n\nRonda ${s.budget.roundsUsed + 1}/${config.corrections.maxRounds} · intentos ${s.budget.attemptsUsed + 1}/${config.budget.maxAttempts}. El agente corrige con rojo, verde, commit y todos los D; el push conserva su permiso independiente.${riskNotice(state)}`, { mode: automatic ? "auto" : "ask", chain });
-	const decision = assessment?.status === "safe" ? { ...authorization, authorityHash: assessment.authorityHash } : authorization;
+	const safe = assessment?.status === "safe" ? assessment : undefined, decided = doubt?.authority ?? undefined;
+	const doubtNotice = doubt && !decided ? `\n\nEl evaluador aislado no la dio por segura: ${doubt.reason}` : "";
+	const authorization = await decide(session, ctx, intent, s, `Corregir ${current.length} hallazgo(s) en el PR #${subject.number}`, `${list}${doubtNotice}\n\nRonda ${s.budget.roundsUsed + 1}/${config.corrections.maxRounds} · intentos ${s.budget.attemptsUsed + 1}/${config.budget.maxAttempts}. El agente corrige con rojo, verde, commit y todos los D; el push conserva su permiso independiente.${riskNotice(state)}`, { mode: safe || decided ? "auto" : "ask", chain });
+	const decision = safe ? { ...authorization, authorityHash: safe.authorityHash } : decided ? { ...authorization, authorityHash: decided } : authorization;
 	assertCurrent();
 	await session.update(ctx, saved => {
 		assertCurrent();
 		if (saved.lifecycle.status !== "enabled") throw new Error("lifecycle deshabilitado");
-		if (automatic && (!assessment || !correctionScopeMatches(saved, assessment))) throw new Error("Cambió receta/pin/sujeto/grupo después de evaluar el alcance; requiere nueva evaluación explícita.");
+		if (safe && !correctionScopeMatches(saved, safe)) throw new Error("Cambió receta/pin/sujeto/grupo después de evaluar el alcance; requiere nueva evaluación explícita.");
 		let lifecycle = saved.lifecycle; const at = session.now();
-		for (const f of current) lifecycle = disposeLifecycleFinding(lifecycle, { findingId: f.id, subjectId: subject.id, observationHash: f.observations.at(-1)!.hash, status: "accepted", evidenceIds: [], reason: automatic ? "Evaluador aislado acreditó alcance aprobado y riesgo bajo del grupo actual" : "Validado por la persona para corregir en el mismo PR", at });
-		const scope = assessment?.status === "safe" ? { source: "policy", scopeHash: assessment.scopeHash, authorityHash: assessment.authorityHash, withinScope: true, risk: "low" }
+		for (const f of current) lifecycle = disposeLifecycleFinding(lifecycle, { findingId: f.id, subjectId: subject.id, observationHash: f.observations.at(-1)!.hash, status: "accepted", evidenceIds: [], reason: safe ? "Evaluador aislado acreditó alcance aprobado y riesgo bajo del grupo actual" : decided ? "OMI decidió corregirlo sola (Dudas: decidir solo); el evaluador no lo dio por seguro" : "Validado por la persona para corregir en el mismo PR", at });
+		const scope = safe ? { source: "policy", scopeHash: safe.scopeHash, authorityHash: safe.authorityHash, withinScope: true, risk: "low" }
+			: decided ? { source: "decided", scopeHash: recipeApprovalHash(saved), authorityHash: decided, withinScope: true, risk: saved.recipe?.classification.risk ?? "unknown" }
 			: { source: "person", scopeHash: recipeApprovalHash(saved), withinScope: true, risk: saved.recipe?.classification.risk ?? "unknown" };
 		let next = preparePostPrCorrection({ ...saved, lifecycle }, { operationId: intent.id, findingIds: current.map(f => f.id), scope, at });
 		if (next.lifecycle.status !== "enabled") throw new Error("lifecycle deshabilitado");
 		next = { ...next, lifecycle: reserveLifecycleOperation(next.lifecycle, intent, decision, session.owner, at) };
 		return activatePostPrCorrection(next, intent.id, at);
 	});
+	// Anotada después de reservar la ronda: anotar antes cambiaría el trabajo durante la autorización.
+	if (decided && doubt) await decideAlone(session, ctx, { brake: "correction-scope", rule: "dudas", choice: `corregir ${current.map(f => f.id).join(", ")} en el mismo PR`, detail: doubt.reason });
+}
+/** Dudas = decidir solo: la autoridad firmada de esa regla. Preguntarte: sin autoridad (pregunta «Corregir»). */
+async function correctionDoubt(session: DevelopmentSession, ctx: ExtensionContext, state: WorkflowV2, s: EnabledLifecycle, findings: string[], reason: string): Promise<{ reason: string; authority: string | null }> {
+	const policy = await session.foundations.policy(ctx, state), rules = await session.foundations.rules(ctx, state);
+	if (!decidesAlone(rules)) return { reason, authority: null };
+	return { reason, authority: createHash("sha256").update(JSON.stringify({ authority: "dudas-decidir-v1", repo: s.root.repo, pin: s.pinHash, foundations: policy.hash, findings, recipe: recipeApprovalHash(state) })).digest("hex") };
 }
 // El sí de la persona acepta el riesgo de la receta: que lo vea antes de darlo.
 function riskNotice(state: WorkflowV2): string {

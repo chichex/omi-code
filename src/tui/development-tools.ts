@@ -16,6 +16,10 @@ import { lensDiffParts, runLens } from "./development-review.ts";
 import { developmentInstructions } from "./development-view.ts";
 import { registerAgreement } from "./development-agreement.ts";
 import { syncWorkStack } from "./development-stack.ts";
+import { decideAlone } from "./development-autonomy.ts";
+import { giveUpBeforePr } from "./development-giveup-before-pr.ts";
+import { decidesAlone } from "../harness/process-rules.ts";
+import { assumable } from "../harness/state.ts";
 import { SINGLE_PR_REJECTED, singlePrPlanning, singlePrRequired } from "./development-single-pr.ts";
 
 const ActionSchema = Type.Object({
@@ -35,6 +39,7 @@ const NO_RESULT = "Sin resultado: el lente no llegó a juzgar el cambio; la caus
 const SECURITY_BLOCKER = "Un hallazgo blocker de seguridad bloquea Verificar. Si es real, corregilo con retry. Si no aplica (preexistente en main, fuera del alcance o del modelo de amenazas), no gastes la vuelta: pausá con omi_workflow action:pause y el motivo. Sólo la persona puede aceptar el riesgo, con /omi-work accept-risk; ni el chat ni omi_ask lo aceptan.";
 // Un aviso se corrige con amend sólo si el arreglo no contradice lo que el repo ya decidió (#98: un lente pidió lo que store.ts prohíbe).
 const ADVISORY = "Aviso: queda visible en el progreso y en el PR draft y no bloquea Verificar. No repitas el lente para borrarlo ni uses retry. Si vale la pena corregirlo y no contradice una decisión documentada (un comentario del código, AGENTS.md o docs/), usá omi_workflow action:amend con el motivo: no gasta vuelta. Si la contradice, dejalo como aviso.";
+const PAUSE_DECIDED = "No se pausó: Foundations tiene Dudas = decidir solo. Elegí la opción recomendada, seguí con el flujo y dejá el motivo en la respuesta; OMI ya lo anotó para el PR.";
 const result = async (session: DevelopmentSession) => {
 	const state = session.state;
 	const text = state && !session.lockedReason ? developmentInstructions(state, [], false, await singlePrPlanning(session, state)) : session.status();
@@ -72,16 +77,24 @@ export function registerDevelopmentTools(pi: ExtensionAPI, session: DevelopmentS
 			let terminate = false; let note = "";
 			switch (input.action) {
 				case "explored": {
-					const exploration = checked(ExplorationSchema, input.exploration);
+					let exploration = checked(ExplorationSchema, input.exploration);
 					await observedReferences(session, exploration.references, ctx);
 					const snapshot = await inspectCheckout(session.current(ctx).checkout, session.runner, signal);
+					// #115: un pedido ambiguo es una duda. Con Dudas = decidir solo, sigue con la interpretación del agente y lo anota.
+					if (exploration.disposition === "needs-info" && decidesAlone(await session.foundations.rules(ctx, session.current(ctx)))) {
+						await decideAlone(session, ctx, { brake: "needs-info", rule: "dudas", choice: "seguir con la interpretación del agente; las dudas van como inferencias", detail: exploration.reason });
+						exploration = { ...exploration, disposition: "continue" };
+					}
 					await session.apply({ type: "explored", exploration: { ...exploration, fingerprint: snapshot.fingerprint } }, ctx); break;
 				}
 				case "inferences": {
 					const inferences = checked(Type.Array(InferenceInputSchema, { maxItems: 100 }), input.inferences);
 					await currentExploration(session, ctx);
 					for (const inference of inferences) await observedReferences(session, inference.references, ctx, true);
-					await session.apply({ type: "inferences", inferences }, ctx); break;
+					// #115: debajo del umbral es una duda. Con Dudas = decidir solo, toma la recomendada de cada una y lo anota.
+					const doubts = inferences.filter(i => !assumable(i)), decide = doubts.length > 0 && decidesAlone(await session.foundations.rules(ctx, session.current(ctx)));
+					for (const i of decide ? doubts : []) await decideAlone(session, ctx, { brake: "inference", rule: "dudas", choice: `${i.id}: ${i.recommended}`, detail: `${i.question} (confianza ${i.confidence}${i.irreversible ? ", irreversible" : ""})` });
+					await session.apply({ type: "inferences", inferences, ...(decide ? { assumeAll: true } : {}) }, ctx); break;
 				}
 				case "ask": terminate = !(await session.answer(checked(text(100), input.id), ctx)); break;
 				case "planned": {
@@ -114,14 +127,23 @@ export function registerDevelopmentTools(pi: ExtensionAPI, session: DevelopmentS
 				case "retry": {
 					// Con el contenido limpio, el reducer sabe si un amend alcanza. Sucio o ilegible, amend no puede: retry sigue disponible.
 					const snapshot = await inspectCheckout(session.current(ctx).checkout, session.runner, signal).catch(() => undefined); signal?.throwIfAborted();
-					await session.apply({ type: "retry", reason: checked(text(), input.reason), ...(snapshot?.clean ? { fingerprint: snapshot.fingerprint } : {}) }, ctx); break;
+					await session.apply({ type: "retry", reason: checked(text(), input.reason), ...(snapshot?.clean ? { fingerprint: snapshot.fingerprint } : {}) }, ctx);
+				note = await giveUpBeforePr(session, ctx) ?? ""; break;
 				}
 				case "amend": {
 					const snapshot = await inspectCheckout(session.current(ctx).checkout, session.runner, signal);
 					if (!snapshot.clean) throw new Error("La corrección liviana parte del cambio commiteado y limpio");
 					await session.apply({ type: "amend", reason: checked(text(), input.reason), fingerprint: snapshot.fingerprint }, ctx); break;
 				}
-				case "pause": await session.apply({ type: "pause", reason: checked(text(), input.reason) }, ctx); terminate = true; break;
+				case "pause": {
+					const reason = checked(text(), input.reason);
+					// #115: que el agente quiera pausar es una duda. Con Dudas = decidir solo, no pausa: elige la recomendada y sigue.
+					if (decidesAlone(await session.foundations.rules(ctx, session.current(ctx)))) {
+						await decideAlone(session, ctx, { brake: "pause", rule: "dudas", choice: "no pausar: seguir con la opción recomendada", detail: reason });
+						note = PAUSE_DECIDED; break;
+					}
+					await session.apply({ type: "pause", reason }, ctx); terminate = true; break;
+				}
 				case "refresh": {
 					// Descarta aprobación y evidencia: el modelo lo propone; con receta: ask, la persona lo confirma.
 					const discards = "Se descartan exploración, receta, aprobación, pasos y evidencia de este trabajo, y los comandos autorizados. No borra archivos ni commits.";

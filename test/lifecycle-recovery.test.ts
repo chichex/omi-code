@@ -22,9 +22,9 @@ import { OmiRequestSchema } from "../src/harness/omi-ship-schema.ts";
 import { omiShipContext, omiRequest } from "../src/harness/omi-ship-context.ts";
 import { linkedProject, type Linked } from "./helpers/project.ts";
 const repo = "acme/tienda", at = "2026-01-01T00:00:00Z", base = "a".repeat(40), head = "b".repeat(40), merge = "c".repeat(40), previous = "d".repeat(40), nonce = "12345678-1234-4234-8234-123456789abc";
-function fixture(action: "stop" | "rollback" | "fix-forward" = "stop", failed = true, provider: "omi" | "gha" = "omi") {
+function fixture(action: "stop" | "rollback" | "fix-forward" = "stop", failed = true, provider: "omi" | "gha" = "omi", budget: Partial<ReturnType<typeof defaultLifecycleConfig>["budget"]> = {}) {
  const target = defaultLifecycleTarget({ id: "delivery", mode: "auto", timeoutSeconds: 60, onFailure: { action, mode: "ask" }, provider: provider === "omi" ? { kind: "omi", service: "api", environment: "stage", mode: "direct" } : { kind: "gha", workflow: "ship.yml", ref: "main", mode: "dispatch", contract: "omi-ship-v1", rollback: { workflow: "rollback.yml", ref: "main", contract: "omi-ship-v1" } }, evidence: { kind: provider === "omi" ? "omi" : "receipt", health: { path: "/health", status: 200 }, version: { path: "/version", versionField: "version", commitField: "commit" } } }); assert.ok("target" in target);
- const block = defaultLifecycleConfig(repo, "main"); block.ship = { status: "configured", targets: [target.target] }; const pin = { key: { kbUrl: "https://kb.example.test/mcp", product: "tienda", repo }, accepted: { block, blockHash: lifecycleHash(block), docId: "pin", author: "Ada", date: at, acceptedAt: at } };
+ const block = defaultLifecycleConfig(repo, "main"); block.ship = { status: "configured", targets: [target.target] }; Object.assign(block.budget, budget); const pin = { key: { kbUrl: "https://kb.example.test/mcp", product: "tienda", repo }, accepted: { block, blockHash: lifecycleHash(block), docId: "pin", author: "Ada", date: at, acceptedAt: at } };
  let s = life.initializeLifecycle({ workflowId: "root", issue: 42, repo }, pin); s = life.bindLifecycleSubject(s, { id: "subject", repo, number: 42, branch: "feat/work", base: "main", headSha: head, baseSha: base, contentHash: "e".repeat(64), mergedSha: null }, { id: "adopt", source: "person", at });
  let state = createWorkflow({ number: 42, title: "Change", body: "Scope", url: `https://github.com/${repo}/issues/42`, hash: sourceHash("Change", "Scope") }, { root: "/fixture", commonDir: "/fixture/.git", branch: "feat/work", baseCommit: base }, "root", at); state.lifecycle = s;
  state.publication = { status: "opened", head, url: `https://github.com/${repo}/pull/42`, number: 42 }; state.pullRequest = { number: 42, url: state.publication.url, head, branch: "feat/work", base: "main", ownership: "adopted" };
@@ -190,4 +190,48 @@ test("fix-forward publica PR43 nuevo ligado a raíz42 con el mismo presupuesto, 
  assert.deepEqual(activePullRequest(state), { number: 43, url: result.pullRequest.url, head: previous, branch: "fix/recovery-43", base: "main", ownership: "adopted" });
  assert.ok(["fix1", "push1"].every(id => { const op = state.lifecycle.status === "enabled" ? state.lifecycle.operations.find(o => o.id === id) : undefined; return op?.status === "confirmed" && op.receipt.outcome === "succeeded"; }));
  assert.deepEqual(parseWorkflow(JSON.stringify(acceptFixForwardPull(state, "workspace1", "push1", result.pullRequest, at))), state, "aceptar dos veces no duplica sujeto ni recibos");
+});
+
+test("#115: «Si la entrega falla» decide el paso: frenar pausa, fix-forward abre el arreglo con su modo, rollback sin previa frena", async () => {
+ const { shipRecoveryStep } = await import("../src/harness/ship-recovery-step.ts");
+ assert.equal(shipRecoveryStep(fixture("stop"), "delivery:ship1:1").kind, "stop");
+ const forward = shipRecoveryStep(fixture("fix-forward"), "delivery:ship1:1");
+ assert.equal(forward.kind, "fix-forward");
+ if (forward.kind === "fix-forward") {
+  assert.equal(forward.mode, "ask", "el modo de la recuperación es el del destino: ask pregunta, auto avisa");
+  assert.match(forward.title, /^Fix-forward: la entrega de delivery falló tras el PR #42/);
+  assert.match(forward.body, new RegExp(merge.slice(0, 12))); assert.match(forward.body, /health del cambio falló/); assert.match(forward.body, /no se reabre/);
+ }
+ const rollback = shipRecoveryStep(fixture("rollback", true, "gha"), "delivery:ship1:1");
+ assert.equal(rollback.kind, "stop", "sin la versión previa capturada no hay rollback que correr");
+ assert.match(rollback.kind === "stop" ? rollback.reason : "", /^Rollback sin la versión previa capturada antes del Ship: frena sin compensar$/);
+ const why = shipRecoveryStep(fixture("rollback", true, "gha"), "delivery:ship1:1", "no hay verificador de health/version para el destino");
+ assert.match(why.kind === "stop" ? why.reason : "", /\(no hay verificador de health\/version para el destino\)/, "el freno dice por qué no hubo previa");
+ assert.equal(shipRecoveryStep(fixture("fix-forward", false), "delivery:ship1:1").kind, "stop", "sin fallo confirmado no hay recuperación");
+});
+
+// Review #118: el fix-forward abre un issue y no reserva intentos ni tiempo, que Ship tampoco gasta.
+test("#118: el fix-forward no lo frena un tope de intentos que Ship no gasta; sin PRs de recuperación frena y dice por qué", async () => {
+ const { shipRecoveryStep } = await import("../src/harness/ship-recovery-step.ts");
+ const spent = fixture("fix-forward", true, "omi", { maxAttempts: 1 });
+ assert.ok(spent.lifecycle.status === "enabled" && spent.lifecycle.budget.attemptsUsed >= 1, "el tope de intentos ya se agotó antes de Ship");
+ assert.equal(shipRecoveryStep(spent, "delivery:ship1:1").kind, "fix-forward");
+ const none = shipRecoveryStep(fixture("fix-forward", true, "omi", { maxFixForwardPRs: 0 }), "delivery:ship1:1");
+ assert.equal(none.kind, "stop");
+ assert.equal(none.kind === "stop" ? none.reason : "", "Fix-forward sin presupuesto: 0 de 0 PRs de recuperación usados; no se abre el issue del arreglo", "el freno dice el motivo real, no «no comprobable»");
+});
+
+// Review #118: el issue del arreglo es una operación fix-forward. Cuenta en maxFixForwardPRs, no en los intentos.
+test("#118: el fix-forward reserva su operación aunque no queden intentos; ya abierto no se repite y un intento fallido gasta el tope", () => {
+ const reserve = (state: ReturnType<typeof fixture>, id: string, outcome: "succeeded" | "failed") => {
+  assert.ok(state.lifecycle.status === "enabled"); const subjectId = state.lifecycle.currentSubject; assert.ok(subjectId);
+  const reserved = life.reserveLifecycleOperation(state.lifecycle, { id, key: id, kind: "fix-forward", subjectId, targetId: "delivery", correlationId: `${nonce}-${id}`, retryOf: null }, { id: `${id}-decision`, kind: "fix-forward", subjectId, targetId: "delivery", configHash: state.lifecycle.pinHash, source: "person", at }, "process", at);
+  return { ...state, lifecycle: life.confirmLifecycleOperation(reserved, { operationId: id, correlationId: `${nonce}-${id}`, subjectId, targetId: "delivery", verifiedSubjectId: subjectId, externalId: `https://github.com/${repo}/issues/7`, outcome, at }) };
+ };
+ const spent = fixture("fix-forward", true, "omi", { maxAttempts: 1, maxFixForwardPRs: 2 });
+ const opened = reserve(spent, "ff1", "succeeded");
+ assert.ok(opened.lifecycle.status === "enabled"); assert.equal(opened.lifecycle.budget.fixForwardPRsUsed, 1, "con los intentos agotados, el fix-forward igual se reserva y cuenta");
+ assert.deepEqual(recoveryPlan(opened, "delivery:ship1:1"), { action: "blocked", reason: `Fix-forward ya abierto: https://github.com/${repo}/issues/7; no se abre otro issue` });
+ const failed = reserve(fixture("fix-forward", true, "omi", { maxFixForwardPRs: 1 }), "ff1", "failed");
+ assert.deepEqual(recoveryPlan(failed, "delivery:ship1:1"), { action: "blocked", reason: "Fix-forward sin presupuesto: 1 de 1 PRs de recuperación usados; no se abre el issue del arreglo" });
 });

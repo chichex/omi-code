@@ -7,10 +7,15 @@ import { acceptedRisksOf, contentSecurityBlocks, recordAcceptedRisk, riskAccepte
 import { openedStack, planStack, stackGroups, stackProblem, syncedStack } from "./stack.ts";
 import { correctable, expectedFailure, gateFailureAction, latestChecks, missingCommand, notRedReason, roundRed, successful } from "./check-reds.ts";
 export { expectedFailure, missingCommand, successful } from "./check-reds.ts";
+import { lensRunBlock } from "./lens-runs.ts";
+export { lensRunBlock } from "./lens-runs.ts";
+import { acceptFailures, failureAccepted } from "./accepted-failures.ts";
+import { notedAutonomy } from "./autonomy.ts";
 
 export type WorkflowEvent =
  | { type: "explored"; exploration: Exploration }
- | { type: "inferences"; inferences: InferenceInput[] }
+ // assumeAll: Dudas = decidir solo (#115); cada pendiente toma su respuesta recomendada.
+ | { type: "inferences"; inferences: InferenceInput[]; assumeAll?: boolean }
  | { type: "answered"; id: string; answer: string }
  | { type: "planned"; plan: Plan }
  | { type: "diagnosed"; cause: string; reproduction: string; size: "small" | "large" }
@@ -30,6 +35,8 @@ export type WorkflowEvent =
  // Sólo el host, desde /omi-work accept-risk y extra-round en la TUI: ninguna tool del modelo los emite.
  | { type: "risk_accepted"; fingerprint: string; findings: string[]; reason: string }
  | { type: "round_added"; reason: string }
+ // Sólo el host, con las vueltas agotadas y Al rendirse = seguir (#115): los D y gates en rojo de este contenido no frenan Verificar.
+ | { type: "failures_accepted"; fingerprint: string; reason: string }
  | { type: "resume" }
  | { type: "source_changed"; source: Workflow["source"] }
  | { type: "agreed"; quote: string; summary: string; replan: boolean; fingerprint?: string }
@@ -44,13 +51,16 @@ function requireCondition(condition: unknown, message: string): asserts conditio
 function nonempty(value: string): boolean { return typeof value === "string" && value.trim().length > 0; }
 function validate(state: Workflow): WorkflowV2 { return parseWorkflow(JSON.stringify(state)); }
 
-export function createWorkflow(source: Workflow["source"], checkout: Workflow["checkout"], id: string, at: string): WorkflowV2 {
+/** `maxRounds`: las vueltas antes del PR que fija Intentos (#115); sin él, las 3 de siempre. */
+export function createWorkflow(source: Workflow["source"], checkout: Workflow["checkout"], id: string, at: string, maxRounds = 3): WorkflowV2 {
  requireCondition(nonempty(at), "falta fecha");
  return validate({ version: 2, lifecycle: { status: "disabled" }, pullRequest: null, publicationFormat: 1, id, revision: 0, source: { ...source, hash: sourceHash(source.title, source.body) }, checkout: { ...checkout },
   phase: "explore", status: "active", blockedReason: "", activity: "Explorar el issue", exploration: null, inferences: [], recipe: null,
-  diagnosis: null, spec: null, steps: [], evidence: [], reviews: [], round: 0, maxRounds: 3, approval: null, publication: { status: "none" }, attempts: [], agreements: [], history: [] });
+  diagnosis: null, spec: null, steps: [], evidence: [], reviews: [], round: 0, maxRounds, approval: null, publication: { status: "none" }, attempts: [], agreements: [], history: [] });
 }
 
+/** Umbral de inferencias: con menos de 80 de confianza, irreversible o un «cómo» sin referencias, es una duda. */
+export const assumable = (i: InferenceInput): boolean => i.confidence >= 80 && !i.irreversible && (i.kind !== "how" || i.references.length > 0);
 export function recipeApprovalHash(state: Workflow): string {
  return artifactHash({ source: state.source, recipe: state.recipe, spec: state.spec });
 }
@@ -115,27 +125,11 @@ function specify(state: Workflow, spec: Spec): void {
  state.steps = spec.steps.map(s => ({ ...s, status: "pending", red: null, green: null, commit: null }));
  state.phase = "approve";
 }
-const EXHAUSTED = "Se agotaron las vueltas; se necesita intervención humana";
-// Por lente y contenido: hasta 3 veredictos (pass/fail) y 10 corridas en total, contando
-// cancelaciones y errores del proveedor (unknown), que no gastan veredictos.
-const MAX_LENS_VERDICTS = 3; const MAX_LENS_RUNS = 10;
+export const EXHAUSTED = "Se agotaron las vueltas; se necesita intervención humana";
 const SECURITY_FAILED = "un hallazgo blocker del lente de seguridad sobre este contenido bloquea Verificar; corregí el cambio con retry. Si no aplica, pausá con el motivo: sólo una persona acepta el riesgo, con /omi-work accept-risk";
 const RISK_ACCEPTED_KEEP = "una persona aceptó el riesgo de seguridad de este contenido: seguí con verified. Corregir un aviso ahora cambiaría el contenido y seguridad lo tendría que volver a evaluar; lo que queda va como aviso en el PR. Un D o un gate rojo sí se corrige con amend";
 const ADVISORY_RETRY = "retry gasta una vuelta y sólo corresponde si security marcó un blocker, o si falló un D o un gate y ya no quedan amend. Los hallazgos de esta vuelta sólo avisan: corregilos con amend, que no gasta vuelta, o dejalos como aviso en el PR";
 const AMEND_FIRST = "un D o un gate rojo sobre este contenido se corrige con amend, que no gasta vuelta: agrega un paso con rojo, verde y commit. retry queda para un blocker de security o para cuando ya no quedan amend en la vuelta";
-// Un lente que falló no se vuelve a tirar sobre el mismo contenido, salvo que un refuter
-// posterior apruebe: el aviso no se borra tirándolo de nuevo, y el blocker de security sin aceptar sigue bloqueando aunque el refuter apruebe.
-export function lensRunBlock(state: Workflow, lens: Review["lens"], fingerprint: string): string {
- const same = (r: Review) => r.lens === lens && r.fingerprint === fingerprint;
- const runs = executionReviews(state).filter(same); const last = runs.at(-1);
- if (last?.verdict === "fail") {
-  const after = state.reviews.slice(state.reviews.lastIndexOf(last) + 1);
-  const holds = lens === "security" && unacceptedBlockers(state, last).length > 0;
-  if (lens === "refuter" || holds || !after.some(r => r.lens === "refuter" && r.fingerprint === fingerprint && r.verdict === "pass")) return holds ? "El lente de seguridad ya falló sobre este contenido con un blocker y bloquea Verificar; corregí el cambio con retry; si no aplica, pausá para que una persona decida con /omi-work accept-risk" : `El lente ${lens} ya falló sobre este contenido; queda como aviso y no bloquea Verificar`;
- }
- if (runs.filter(r => r.verdict !== "unknown").length >= MAX_LENS_VERDICTS || runs.length >= MAX_LENS_RUNS) return `Se agotaron los intentos del lente ${lens} sobre este contenido`;
- return "";
-}
 function requireEvidenceRoom(state: Workflow): void {
  const exit = state.phase === "verify" || state.phase === "pr" ? "hacé retry o refresh" : "pausá y usá /omi-work refresh";
  requireCondition(state.evidence.length < MAX_EVIDENCE, `la evidencia de esta vuelta llegó al tope; ${exit}`);
@@ -200,7 +194,7 @@ function verifiedEvidence(state: Workflow, fingerprint: string, head?: string): 
  requireCondition(isApproved(state) && state.recipe && state.steps.length && state.steps.every(s => s.status === "done" && s.commit), "faltan pasos o aprobación");
  for (const c of state.recipe.cases) {
   const latest = evidence.findLast(e => e.kind === "verification" && e.caseId === c.id);
-  requireCondition(latest && successful(latest) && latest.command === c.command && latest.fingerprint === fingerprint && (head === undefined || latest.head === head), `falta verificación actual del caso ${c.id}`);
+  requireCondition(latest && (successful(latest) || failureAccepted(state, latest)) && latest.command === c.command && latest.fingerprint === fingerprint && (head === undefined || latest.head === head), `falta verificación actual del caso ${c.id}`);
  }
  // Los lentes asesoran: cada uno pedido corre sobre este contenido y su fail/unknown queda como aviso.
  // Sólo un blocker de security que ninguna persona aceptó bloquea. Tras amend, un pass limpio del contenido de partida sigue valiendo.
@@ -216,7 +210,7 @@ function verifiedEvidence(state: Workflow, fingerprint: string, head?: string): 
  const gates = evidence.filter(e => e.kind === "gate" && !missingCommand(e));
  for (const command of new Set(gates.map(e => e.command))) {
   const latest = gates.findLast(e => e.command === command && e.fingerprint === fingerprint) ?? gates.findLast(e => e.command === command && (successful(e) || roundRed(state, e)));
-  requireCondition(!latest || successful(latest), `gate fallido: ${command.slice(0, 200)}: su última corrida de esta vuelta falló; ${latest ? gateFailureAction(state, latest, fingerprint) : ""}`);
+  requireCondition(!latest || successful(latest) || failureAccepted(state, latest), `gate fallido: ${command.slice(0, 200)}: su última corrida de esta vuelta falló; ${latest ? gateFailureAction(state, latest, fingerprint) : ""}`);
  }
 }
 function startStep(state: Workflow, id: string): void {
@@ -312,10 +306,10 @@ function amend(state: WorkflowV2, reason: string, fingerprint: string, at: strin
  correctionStep(state, `Corrección liviana: ${reason}`);
 }
 // Lo que vale sólo para esta vuelta: las correcciones livianas y los riesgos aceptados. Sin ellos, el campo no queda.
-function clearRound(state: Workflow): void { if (state.version === 2) { delete state.amends; delete state.acceptedRisks; } }
+function clearRound(state: Workflow): void { if (state.version === 2) { delete state.amends; delete state.acceptedRisks; delete state.acceptedFailures; } }
 // Lo que frena este contenido aunque una persona acepte el riesgo: un rojo (no un interrumpido) o un blocker sin aceptar.
 function contentBlocked(state: Workflow, fingerprint: string): boolean {
- return latestChecks(state, fingerprint).some(e => roundRed(state, e)) || contentSecurityBlocks(state, executionReviews(state), fingerprint);
+ return latestChecks(state, fingerprint).some(e => roundRed(state, e) && !failureAccepted(state, e)) || contentSecurityBlocks(state, executionReviews(state), fingerprint);
 }
 function sourceChanged(state: Workflow, source: Workflow["source"], at: string): void {
  requireCondition(source.number === state.source.number && source.url === state.source.url, "no se puede cambiar la identidad del issue");
@@ -388,7 +382,7 @@ export function transition(original: Workflow, event: WorkflowEvent, at: string)
  requireCondition(state.status !== "complete" || state.phase === "closed" && event.type === "source_changed" || state.phase === "done" && event.type === "stack_synced", "el trabajo ya está cerrado");
  // Una persona decide también con el trabajo pausado: aceptar un riesgo o sumar una vuelta no lo reanudan.
  requireCondition(state.status !== "paused" || ["resume", "source_changed", "risk_accepted", "round_added"].includes(event.type), "el trabajo está pausado");
- if (state.status === "waiting" && retriesExhausted(state)) requireCondition(["pause", "resume", "source_changed", "agreed", "command_granted", "risk_accepted", "round_added"].includes(event.type), "se agotaron las vueltas");
+ if (state.status === "waiting" && retriesExhausted(state)) requireCondition(["pause", "resume", "source_changed", "agreed", "command_granted", "risk_accepted", "round_added", "failures_accepted"].includes(event.type), "se agotaron las vueltas");
  applyEvent(state, event, at);
  state.revision++;
  state.activity = ("reason" in event ? `${event.type}: ${event.reason}` : event.type).slice(0, 4000);
@@ -408,7 +402,7 @@ function applyEvent(state: WorkflowV2, event: WorkflowEvent, at: string): void {
    requireCondition(new Set(event.inferences.map(i => i.id)).size === event.inferences.length, "preguntas repetidas");
    requireCondition(!state.inferences.length, "las inferencias ya se registraron");
    state.inferences = event.inferences.map(i => {
-    const assume = i.confidence >= 80 && !i.irreversible && (i.kind !== "how" || i.references.length > 0);
+    const assume = event.assumeAll === true || assumable(i);
     return { ...i, resolution: assume ? "assumed" : "pending", answer: assume ? i.recommended : null };
    }); setBlock(state, decisionBlock(state));
    if (state.status === "active") state.phase = "recipe";
@@ -450,6 +444,9 @@ function applyEvent(state: WorkflowV2, event: WorkflowEvent, at: string): void {
   // Con las vueltas agotadas sólo por este blocker, aceptarlo las destraba.
   case "risk_accepted": requirePhase(state, "verify"); recordAcceptedRisk(state, executionReviews(state), event, at); if (retriesExhausted(state) && !contentBlocked(state, event.fingerprint)) releaseExhausted(state); return;
   case "round_added": addRound(state, event.reason); return;
+  case "failures_accepted":
+   requirePhase(state, "verify"); requireCondition(retriesExhausted(state), "sólo con las vueltas agotadas");
+   acceptFailures(state, latestChecks(state, event.fingerprint).filter(e => roundRed(state, e)), event, at); if (!contentBlocked(state, event.fingerprint)) releaseExhausted(state); return;
   case "pause":
    requireCondition(nonempty(event.reason), "falta motivo de pausa");
    // El motivo de pausa queda en activity/history; un bloqueo previo no debe perderse.
@@ -475,6 +472,8 @@ function applyEvent(state: WorkflowV2, event: WorkflowEvent, at: string): void {
    const stack = openedStack(state.publication.stack, event);
    state.publication = { status: "opened", head: event.head, url: event.url, number: event.number, ...(stack ? { stack } : {}) };
    if (state.version === 2) state.pullRequest = { number: event.number, url: event.url, head: event.head, branch: state.checkout.branch, base: "main", ownership: "unadopted" };
+   // Las decisiones de OMI ya van en el cuerpo publicado (el hash del recibo lo cubre): no se repiten en comentarios.
+   if (state.version === 2 && state.autonomy) state.autonomy = notedAutonomy(state.autonomy);
    state.phase = "done"; state.status = "complete"; return;
   }
   case "stack_synced":

@@ -9,14 +9,27 @@ export { MAX_RULES, MAX_RULE_LENGTH, ruleProblem, visibleText, matchCommandPatte
 
 const Mode = Type.Union([Type.Literal("ask"), Type.Literal("auto")]);
 const PolicySchema = Type.Object({ arranque: Mode, receta: Mode, push_pr: Mode }, { additionalProperties: false });
+// Qué hace OMI ante una duda, al rendirse y ante una acción incierta que no se puede leer. Ausente: el comportamiento
+// de siempre (preguntar y frenar). Vive acá porque vale antes y después del PR, también sin lifecycle configurado.
+const RulesSchema = Type.Object({
+	dudas: Type.Union([Type.Literal("preguntar"), Type.Literal("decidir")]),
+	rendirse: Type.Union([Type.Literal("frenar"), Type.Literal("seguir"), Type.Literal("seguir_salvo_security")]),
+	incierta: Type.Union([Type.Literal("frenar"), Type.Literal("repetir")]),
+}, { additionalProperties: false });
 const BlockSchema = Type.Object({
 	version: Type.Literal(2),
 	repo: Type.String({ pattern: "^[a-z0-9_.-]+/[a-z0-9_.-]+$", maxLength: 200 }),
 	// Los límites de reglas se verifican abajo para identificar la regla, también en JSON persistido.
 	confirmar: Type.Array(Type.String()), politica: PolicySchema,
+	// Opcionales: un bloque sin ellos conserva su hash. confirmar_apagado deja las reglas guardadas sin aplicarlas.
+	confirmar_apagado: Type.Optional(Type.Literal(true)),
+	reglas: Type.Optional(RulesSchema),
+	// Intentos antes de rendirse; ausente, los de siempre (3 vueltas antes del PR).
+	intentos: Type.Optional(Type.Integer({ minimum: 1, maximum: 10 })),
 }, { additionalProperties: false });
 export type PolicyMode = Static<typeof Mode>;
 export type FoundationsPolicy = Static<typeof PolicySchema>;
+export type FoundationsRules = Static<typeof RulesSchema>;
 export type FoundationsBlock = Static<typeof BlockSchema>;
 export type PolicyPoint = keyof FoundationsPolicy;
 export type ParsedFoundations =
@@ -97,9 +110,13 @@ export function readFoundationsText(text: string, repo: string): { block: Founda
 	if ("reason" in checked) return checked;
 	return checked.block.repo === repo.toLowerCase() ? checked : { reason: `el bloque declara ${checked.block.repo}, no ${repo.toLowerCase()}` };
 }
+// Los opcionales entran sólo si están: un bloque anterior conserva exactamente su hash y su texto.
 const canonical = (block: FoundationsBlock, sort: boolean): FoundationsBlock => ({
 	version: block.version, repo: block.repo, confirmar: sort ? [...block.confirmar].sort() : [...block.confirmar],
 	politica: { arranque: block.politica.arranque, receta: block.politica.receta, push_pr: block.politica.push_pr },
+	...(block.confirmar_apagado ? { confirmar_apagado: true as const } : {}),
+	...(block.reglas ? { reglas: { dudas: block.reglas.dudas, rendirse: block.reglas.rendirse, incierta: block.reglas.incierta } } : {}),
+	...(block.intentos !== undefined ? { intentos: block.intentos } : {}),
 });
 export function foundationsHash(block: FoundationsBlock): string {
 	return createHash("sha256").update(JSON.stringify(canonical(block, true))).digest("hex");

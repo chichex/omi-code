@@ -4,7 +4,7 @@ import { createWorkflow, recipeApprovalHash } from "../src/harness/state.ts";
 import { sourceHash, type WorkflowV2, type Plan, type Review } from "../src/harness/model.ts";
 import { defaultLifecycleConfig, lifecycleHash } from "../src/harness/lifecycle-config.ts";
 import * as life from "../src/harness/lifecycle-state.ts";
-import { landReadiness, prepareLand, landPullRequest, acceptObservedMerge } from "../src/harness/lifecycle-land.ts";
+import { landReadiness, prepareLand, landPullRequest, acceptObservedMerge, landAuthorityHash } from "../src/harness/lifecycle-land.ts";
 import { SECURITY_ACCEPTED_REPEAT, SECURITY_DOWNGRADED } from "../src/harness/security-convergence.ts";
 import { fakeRunner } from "./helpers/runner.ts";
 import { markDraftReady } from "../src/harness/draft-ready.ts";
@@ -34,7 +34,7 @@ const facts = (repository = repo) => ({ complete: true, localVerified: true, bas
  reviews: [{ id: 123, user: { login: "ada" }, state: "APPROVED", commit_id: head, submitted_at: at, body: "" }],
  protection: { status: "known", requiredChecks: [{ context: "cierre", appId: 1 }], requiredReviewCount: 1, constraints: new Array<string>(), allowedMethods: ["squash", "merge"], actorCanPush: true },
 });
-const risk = (r: WorkflowV2) => ({ risk: "low", source: "policy", authorityHash: "e".repeat(64), scopeHash: recipeApprovalHash(r) });
+const risk = (r: WorkflowV2) => ({ risk: "low", source: "policy", authorityHash: landAuthorityHash(r), scopeHash: recipeApprovalHash(r) });
 function shipKnown(r: WorkflowV2) { assert.equal(r.lifecycle.status, "enabled"); if (r.lifecycle.status === "enabled") { const p = structuredClone(r.lifecycle.pins[0]!); p.accepted.block.ship = { status: "manual", targets: [] }; p.accepted.blockHash = lifecycleHash(p.accepted.block); r.lifecycle = life.applyLifecyclePin(r.lifecycle, p); } return r; }
 
 test("ready es un estado durable sin merge ni entrega y contiene el resumen del SHA/alcance", () => {
@@ -69,18 +69,60 @@ test("land.base aceptada limita el destino, incluso si el PR/sujeto anterior sig
 
 test("COMMENTED o PENDING posterior no cancela CHANGES_REQUESTED del mismo HEAD", () => {
  for (const state of ["COMMENTED", "PENDING"]) {
-  const r = shipKnown(workflow("auto")), f = facts(); f.protection.requiredReviewCount = 0;
+  const r = shipKnown(workflow("auto")), f = facts(); f.protection.requiredReviewCount = 0; f.reviewerPermissions.push({ login: "bob", permission: "write" });
   f.reviews = [{ ...f.reviews[0]!, id: 200, user: { login: "bob" }, state: "CHANGES_REQUESTED" }, { ...f.reviews[0]!, id: 201, user: { login: "bob" }, state }];
   assert.equal(landReadiness(r, f, risk(r)).ready, false);
  }
+});
+
+// Review #118: los comentarios sueltos no frenan Land; para frenar se usa «Request changes». Vale de quien puede escribir
+// en el repo, esté o no entre los revisores, y un push no lo retira: lo retira su APPROVED posterior o descartarlo.
+test("#118: un CHANGES_REQUESTED de quien escribe y no revisa frena Land, también en un commit anterior; lo retira su aprobación o descartarlo", () => {
+ const old = "d".repeat(40), mallory = (id: number, state: string, commit: string) => ({ id, user: { login: "mallory" }, state, commit_id: commit, submitted_at: at, body: state === "CHANGES_REQUESTED" ? "No mergear: rompe X" : "" });
+ for (const [label, reviews, reason] of [
+  ["sobre el HEAD", [mallory(200, "CHANGES_REQUESTED", head)], "bbbbbbb"],
+  ["sobre un commit anterior: el push no lo retira", [mallory(200, "CHANGES_REQUESTED", old)], "ddddddd"],
+  ["un comentario posterior no lo retira", [mallory(200, "CHANGES_REQUESTED", old), mallory(201, "COMMENTED", head)], "ddddddd"],
+  ["su aprobación posterior lo retira", [mallory(200, "CHANGES_REQUESTED", old), mallory(201, "APPROVED", head)], null],
+  ["descartado no frena", [mallory(200, "DISMISSED", old)], null],
+ ] as const) {
+  const r = shipKnown(workflow("auto")), f = facts(); f.reviews.push(...reviews); f.reviewerPermissions.push({ login: "mallory", permission: "write" });
+  const readiness = landReadiness(r, f, risk(r));
+  assert.equal(readiness.ready, reason === null, label);
+  // El motivo dice de quién es y en qué commit, para saber qué descartar.
+  if (reason) assert.deepEqual(readiness.reasons, [`Request changes de mallory sobre ${reason}: descartalo en GitHub o pedile que apruebe`], label);
+ }
+});
+
+// Review #118: en GitHub, el «Request changes» de alguien sin escritura (de paso por un repo público) no bloquea el merge.
+for (const permission of ["read", "triage", "none", null]) test(`#118: el CHANGES_REQUESTED de quien tiene permiso ${permission ?? "desconocido"} no frena Land`, () => {
+ for (const commit of [head, "d".repeat(40)]) {
+  const r = shipKnown(workflow("auto")), f = facts();
+  f.reviews.push({ id: 200, user: { login: "mallory" }, state: "CHANGES_REQUESTED", commit_id: commit, submitted_at: at, body: "No mergear: rompe X" });
+  if (permission) f.reviewerPermissions.push({ login: "mallory", permission });
+  const readiness = landReadiness(r, f, risk(r));
+  assert.equal(readiness.ready, true, readiness.reasons.join("; "));
+ }
+});
+
+test("#118: con dos Request changes, el motivo nombra a cada persona y su commit", () => {
+ const r = shipKnown(workflow("auto")), f = facts();
+ f.reviews.push({ id: 200, user: { login: "Mallory" }, state: "CHANGES_REQUESTED", commit_id: "d".repeat(40), submitted_at: at, body: "" }, { id: 201, user: { login: "bob" }, state: "CHANGES_REQUESTED", commit_id: head, submitted_at: at, body: "" });
+ f.reviewerPermissions.push({ login: "Mallory", permission: "maintain" }, { login: "bob", permission: "admin" });
+ assert.deepEqual(landReadiness(r, f, risk(r)).reasons, ["Request changes de Mallory sobre ddddddd, de bob sobre bbbbbbb: descartalos en GitHub o pediles que aprueben"]);
 });
 
 test("auto exige Ship conocido y riesgo de host verificable, no etiqueta del modelo", () => {
  let r = workflow("auto"); assert.equal(landReadiness(r, facts(), risk(r)).auto, false);
  r = shipKnown(r); assert.equal(landReadiness(r, facts(), risk(r)).auto, true);
  assert.equal(landReadiness(r, facts(), { ...risk(r), source: "model" }).auto, false);
+ // #115: el testigo se firma con la política vigente; sin firma, o firmado con otra, el merge pide el sí.
+ const { authorityHash: _signed, ...unsigned } = risk(r);
+ assert.equal(landReadiness(r, facts(), unsigned).auto, false);
+ assert.equal(landReadiness(r, facts(), { ...risk(r), authorityHash: "e".repeat(64) }).auto, false);
  assert.equal(landReadiness(r, facts(), { ...risk(r), risk: "high" }).ready, false);
- const own = shipKnown(workflow("auto", "chichex/omi-code")); assert.equal(landReadiness(own, facts("chichex/omi-code"), risk(own)).auto, false);
+ // Sin regla fija por repo (#115): omi-code mergea solo con la misma configuración que cualquier otro.
+ const own = shipKnown(workflow("auto", "chichex/omi-code")); assert.equal(landReadiness(own, facts("chichex/omi-code"), risk(own)).auto, true);
 });
 
 function reserved(repository = repo, source: "person" | "policy" = "person") {
@@ -109,7 +151,8 @@ test("sin permiso vivo o con facts cambiados durante confirmación no hay mutaci
   p.readFacts = async () => { const f = facts(); if (reads++ > 0) { if (problem === "head") f.headSha = "d".repeat(40); if (problem === "rules") f.protection.requiredReviewCount = 2; } return f; };
   await assert.rejects(landPullRequest(r, "land1", p)); assert.equal(p.runner.commands.length, 0); assert.equal(p.claims(), 0);
  }
- const own = reserved("chichex/omi-code", "policy"), p = ports(own); await assert.rejects(landPullRequest(own, "land1", p), /persona|humana/); assert.equal(p.runner.commands.length, 0);
+ // omi-code no tiene regla fija (#115): una decisión de política con auto-Land válido mergea como en cualquier repo.
+ const own = reserved("chichex/omi-code", "policy"), p = ports(own); assert.equal((await landPullRequest(own, "land1", p)).status, "merged"); assert.equal(p.runner.commands.length, 1);
 });
 
 test("lecturas reales Land por transporte fake verifican autor/permisos/base/local y no piden reviewers inventados", async () => {

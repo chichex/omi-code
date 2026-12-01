@@ -69,6 +69,17 @@ for (const foundations of [ASK_ALL, undefined]) test(`development_begin needs-in
 	assert.deepEqual(f.continuations, []);
 });
 
+// #115: un pedido ambiguo es una duda; con Dudas = decidir solo, va al harness sin preguntar y lo anota en el issue.
+test("development_begin needs-info con Dudas = decidir solo: va al harness sin preguntar y lo anota en el issue", async (t) => {
+	const f = await beginFixture(t, { foundations: { arranque: "auto", receta: "auto", push_pr: "auto" }, foundationsExtra: { reglas: { dudas: "decidir", rendirse: "frenar", incierta: "frenar" } } });
+	f.remote.requestClassify = JSON.stringify(undecided);
+	await f.ask(request);
+	assert.equal(f.asked.length, 0, "no pregunta el destino");
+	assert.equal(f.remote.created.length, 1);
+	assert.match(f.remote.created[0]!.body, /OMI decidió sola \(Dudas: decidir solo\)/);
+	assert.ok(f.current().notices.some((notice) => /OMI decidió sola · Pedido ambiguo/.test(notice)));
+});
+
 for (const [name, mode] of [["cancelar la pregunta", "tui"], ["sin TUI (RPC)", "rpc"]] as const) test(`development_begin needs-info: ${name} vuelve al chat con lo que falta, sin crear nada`, async (t) => {
 	const f = await beginFixture(t, { foundations: ASK_ALL, mode }); f.remote.requestClassify = JSON.stringify(undecided);
 	await f.ask(request);

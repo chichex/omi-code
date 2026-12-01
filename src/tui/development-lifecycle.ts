@@ -20,11 +20,13 @@ import { subjectIdentity } from "../harness/lifecycle-invariants.ts";
 import { performLifecycleOperation, type LifecycleActivityControls } from "../harness/lifecycle-operations.ts";
 import { recordLifecycleReview, type ReviewFacts } from "../harness/lifecycle-review-facts.ts";
 import { reviewLocalChange } from "../harness/lifecycle-local-review.ts";
-import { landReadiness, prepareLand, landPullRequest, acceptObservedMerge } from "../harness/lifecycle-land.ts";
+import { landReadiness, prepareLand, landPullRequest, acceptObservedMerge, landAuthorityHash } from "../harness/lifecycle-land.ts";
 import { markDraftReady } from "../harness/draft-ready.ts";
+import { operationRetries } from "../harness/process-rules.ts";
 import { lifecycleBlocks } from "../harness/lifecycle-progress.ts";
 import { stackUnsupportedText } from "../harness/continuity-pause-text.ts";
 import type { GhaShipDeps } from "../harness/ship-context.ts";
+import type { GhaRecoveryDeps } from "../harness/gha-recovery.ts";
 import type { ToolRuntime } from "../tools/types.ts";
 import { createLocalReviewCall, localReviewModel } from "./development-local-review.ts";
 import { HARNESS_KB_URL } from "./defaults.ts";
@@ -42,12 +44,12 @@ export interface LifecyclePorts {
 	/** Esperas entre lecturas del PR tras un push (ms). Sin ellas, las de `PUSH_READ_DELAYS`. */
 	pushReadDelays?: readonly number[];
 	ghaShip?: (state: WorkflowV2, operationId: string) => GhaShipDeps;
+	/** Puertos del rollback GHA de un destino (#115). Sin ellos, los reales: workflow de rollback, runs y recibo por GitHub. */
+	ghaRollback?: (state: WorkflowV2, operationId: string) => GhaRecoveryDeps;
 	/** Request y puertos de la Review GHA (sin red). Sin ellos, los reales: resolución del workflow y GETs de GitHub. */
 	ghaReview?: (state: WorkflowV2, operationId: string) => { request: GhaReviewRequest; ports: GhaReviewPorts } | undefined;
 	omi?: (ctx: ExtensionContext) => { runtime: ToolRuntime; fetch?: typeof fetch };
 }
-/** En este repo merge y dispatch son siempre de una persona: ninguna perilla auto los concede. */
-export const OWN_REPO = "chichex/omi-code";
 export const LIFECYCLE_COMMANDS = ["adopt", "review", "fix", "land", "ship"] as const;
 /** Un no de la persona: se informa, no es un error ni deja efectos. */
 export class LifecycleDeclined extends Error {}
@@ -73,12 +75,12 @@ export function enabledWork(session: DevelopmentSession, ctx: ExtensionContext):
 export function currentSubject(s: EnabledLifecycle) {
 	const subject = s.subjects.find(x => x.id === s.currentSubject); if (!subject) throw new Error("Falta el sujeto adoptado del PR"); return subject;
 }
-// En la TUI, lo que falta configurar o aceptar se resuelve con /omi-setup; la terminal queda para lo que el setup no corre.
+// En la TUI, lo que falta configurar o aceptar se resuelve con /omi-foundations.
 const UNREADY: Record<Exclude<LifecycleEvaluation["status"], "accepted">, string> = {
-	missing: "sin configurar para {repo}: configuralo con /omi-setup",
-	pending: "con cambios sin aceptar para {repo}: aceptalo con /omi-setup",
+	missing: "sin configurar para {repo}: configuralo con /omi-foundations",
+	pending: "con cambios sin aceptar para {repo}: aceptalo con /omi-foundations",
 	unavailable: "no disponible para {repo}: revisá el login de la KB en /mcp o la red",
-	invalid: "inválido para {repo}: revisá el bloque lifecycle de las perillas en la KB o corré omi init --development en una terminal",
+	invalid: "inválido para {repo}: revisá el bloque lifecycle de las perillas en la KB",
 };
 /** La configuración aceptada vigente (KB + aceptación local). Pendiente, ausente o caída nunca inicia efectos. */
 export async function acceptedPin(session: DevelopmentSession, state: WorkflowV2): Promise<LifecyclePin> {
@@ -111,8 +113,8 @@ function retryOf(s: EnabledLifecycle, kind: OperationKind, targetId: string | nu
 export function newIntent(s: EnabledLifecycle, kind: OperationKind, targetId: string | null = null): LifecycleIntent {
 	const id = randomUUID(); return { id: `${kind}:${id}`, key: `${kind}:${id}`, kind, subjectId: currentSubject(s).id, targetId, correlationId: id, retryOf: retryOf(s, kind, targetId) };
 }
-/** El merge es de la persona si Land no es auto, en este repo, o si es el retry de un merge fallido: nunca se reusa ni se automatiza la decisión vieja. */
-export const landIsHuman = (auto: boolean, repo: string, retryOf: string | null): boolean => !auto || repo === OWN_REPO || retryOf !== null;
+/** El merge es de la persona si Land no es auto o si es el retry de un merge fallido: nunca se reusa ni se automatiza la decisión vieja. */
+export const landIsHuman = (auto: boolean, retryOf: string | null): boolean => !auto || retryOf !== null;
 /** `chain`: el sí de continuidad ask pendiente de la etapa. Lo resuelve este diálogo si pregunta; si no, se pregunta aparte. */
 export interface DecideOptions { mode: "ask" | "auto" | undefined; human?: boolean; effectHash?: string; activity?: LifecycleActivityControls; chain?: ChainConsent | undefined }
 /** ask (o un efecto que siempre es humano) pregunta; auto sólo avisa. Esperar a la persona no gasta tiempo activo. */
@@ -164,7 +166,7 @@ export async function adoptLifecycle(session: DevelopmentSession, ctx: Extension
 	// PR, rama, base y HEAD del trabajo: la lectura de GitHub de abajo exige los mismos antes de adoptar.
 	const title = `Habilitar Review, Land y Ship en el PR #${pr.number}`;
 	const description = [`PR #${pr.number} · ${state.checkout.branch} → ${pr.base} · HEAD ${pr.head.slice(0, 12)}`, "", "Configuración aceptada:", lifecycleDiff(undefined, pin.accepted.block, pin.key), "",
-		`${consent ? "" : afterManualAdopt(pin.accepted.block.continuity?.review)}Review, correcciones, push, merge y Ship piden su propio permiso según esta configuración (ask pregunta antes). En chichex/omi-code merge y dispatch son siempre humanos.`].join("\n");
+		`${consent ? "" : afterManualAdopt(pin.accepted.block.continuity?.review)}Review, correcciones, push, merge y Ship piden su propio permiso según esta configuración (ask pregunta antes).`].join("\n");
 	if (consent?.pending) {
 		if (!(await consent.confirmEffect(title, description))) throw new LifecycleDeclined(`${title}: no. No se habilitó nada.`);
 		// El sí vale para la configuración mostrada: si cambió mientras esperaba, no se adopta con otra.
@@ -238,7 +240,7 @@ export async function reviewLifecycle(session: DevelopmentSession, ctx: Extensio
 	const dispatch = provider.kind === "gha";
 	await operate(session, ctx, intent,
 		activity => decide(session, ctx, intent, s, `Review del PR #${subject.number}`, `${provider.kind === "github" ? `Lee reviews, comentarios y checks de GitHub (${provider.reviewers.join(", ")})` : provider.kind === "local" ? `Revisor aislado con ${model?.provider}/${model?.id} sobre el diff fijo` : `Dispara ${provider.workflow}@${provider.ref} (workflow_dispatch) y espera su recibo`} para HEAD ${subject.headSha.slice(0, 12)}. Consume 1 intento del presupuesto.`,
-			{ mode: config.review.mode, human: dispatch && s.root.repo === OWN_REPO, activity, chain }),
+			{ mode: config.review.mode, activity, chain }),
 		async reserved => {
 			if (provider.kind === "gha") {
 				const out = await ghaReviewOutcome(session, reserved, intent.id, githubClient(session, reserved), "dispatch");
@@ -288,15 +290,18 @@ export async function landLifecycle(session: DevelopmentSession, ctx: ExtensionC
 	}
 	const observed = await readGitHubLand(client, state, { signal, ...(session.githubRunner ? { runner: session.githubRunner } : {}) });
 	if (observed.status !== "observed") throw new Error(observed.reason);
-	const risk = { risk: state.recipe?.classification.risk ?? "unknown", source: state.approval?.by === "foundations" ? "policy" as const : "person" as const, scopeHash: recipeApprovalHash(state) };
+	// Firmado con la política vigente, como Fix: sin firma, land.mode auto nunca mergeaba solo (#115).
+	const risk = { risk: state.recipe?.classification.risk ?? "unknown", source: state.approval?.by === "foundations" ? "policy" as const : "person" as const, scopeHash: recipeApprovalHash(state), authorityHash: landAuthorityHash(state) };
 	const readiness = landReadiness(state, observed.facts, risk);
 	if (!readiness.ready) throw new LandNotReady(`Land no está listo: ${readiness.reasons.join("; ")}`, readiness.riskExceeded ? "land-risk-exceeded" : "land-not-ready");
 	await session.update(ctx, saved => prepareLand(saved, observed.facts, risk, session.now()));
 	({ state, s } = enabledWork(session, ctx));
 	const intent = newIntent(s, "land"); let merged: unknown;
+	// Con reintentos de operaciones (#115: Intentos, o Acción incierta = repetir), repetir un merge que GitHub rechazó no pide otro sí; sin ellos, como siempre.
+	const retries = operationRetries(await session.foundations.rules(ctx, state), config.corrections.maxRounds);
 	const description = [...readiness.attention.flatMap(reason => [`${reason}.`, ""]), `${client.repo} PR #${subject.number} · ${config.land.method} · HEAD ${subject.headSha.slice(0, 12)} → ${subject.base}`, `Checks: ${observed.facts.checks.map(c => `${c.context} ${c.state}`).join(", ") || "ninguno"}`, `Reviews: ${observed.facts.reviews.map(r => `${r.user?.login ?? "?"} ${r.state}`).join(", ") || "ninguna"}`, "", "Mergear integra el cambio; no lo entrega. Ship se verifica después."].join("\n");
 	try {
-		await operate(session, ctx, intent, activity => decide(session, ctx, intent, s, `Mergear el PR #${subject.number}`, description, { mode: config.land.mode, human: landIsHuman(readiness.auto, s.root.repo, intent.retryOf), effectHash: readiness.hash, activity, chain }),
+		await operate(session, ctx, intent, activity => decide(session, ctx, intent, s, `Mergear el PR #${subject.number}`, description, { mode: config.land.mode, human: landIsHuman(readiness.auto, retries > 0 ? null : intent.retryOf), effectHash: readiness.hash, activity, chain }),
 			async reserved => {
 				const result = await landPullRequest(reserved, intent.id, { ...(session.githubRunner ? { runner: session.githubRunner } : {}), signal, beforeLand: async () => {},
 					readFacts: async () => { const again = await readGitHubLand(client, reserved, { signal, ...(session.githubRunner ? { runner: session.githubRunner } : {}) }); return again.status === "observed" ? again.facts : undefined; },

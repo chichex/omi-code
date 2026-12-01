@@ -1,25 +1,53 @@
-// Teclas para la guía real; si aparece una tanda inesperada, cancelarla no simula que se guardó.
+// Teclas para /omi-foundations real, a partir de lo que se ve: el camino, la puerta de cada bloque, sus preguntas y
+// el resumen. Si aparece una pantalla inesperada, cancelarla no simula que se guardó.
 import { KEYS, typed } from "./questions.ts";
+import { optionKey } from "./process-flow.ts";
 
-export const GUIDED_KEEP = ["1", "1", "1", "1", KEYS.enter];
-export const GUIDED_EDIT = ["1", "1", "1", "2", KEYS.enter];
-export const GUIDED_SAVE = ["1", KEYS.enter];
+const titleOf = (screen: string) => screen.split("\n")[0] ?? "";
+export const isPath = (screen: string) => /¿Cómo querés configurar OMI en este repo\?/.test(screen);
+export const isSummary = (screen: string) => / · Resumen /.test(titleOf(screen));
+/** El bloque de la pantalla, por ejemplo «Comandos» en «Foundations · acme/app · 2/7 Comandos · Reglas». */
+export const blockOf = (screen: string) => / · \d\/7 (\S+)/.exec(titleOf(screen))?.[1];
+const isGate = (screen: string) => / · hoy: /.test(screen) && /\b1\. Mantener\b/.test(screen);
+type Keys = (screen: string) => readonly string[];
 
-export function keepAndSave(screen: string): readonly string[] {
-	return /Guía Foundations · Resumen/.test(screen) ? GUIDED_SAVE : GUIDED_KEEP;
+/** Camino en detalle: Cambiar abre los bloques de `change` (con sus teclas) y el resto se mantiene; en el resumen,
+ * `summary` (por defecto 1, Guardar: el orden es fijo y una opción puede quedar fuera de la pantalla). */
+export function inDetail(change: Record<string, Keys> = {}, summary: Keys = () => ["1"]): Keys {
+	return (screen) => {
+		if (isPath(screen)) return [optionKey(screen, /^Configurar en detalle/)];
+		if (isSummary(screen)) return summary(screen);
+		const block = blockOf(screen);
+		if (isGate(screen)) return [block && change[block] ? "2" : "1"];
+		return block && change[block] ? change[block](screen) : [KEYS.esc];
+	};
 }
+/** Un camino rápido y Guardar: f → 2 → 1. */
+export function quick(path: RegExp, summary: Keys = () => ["1"]): Keys {
+	return (screen) => isPath(screen) ? [optionKey(screen, path)] : isSummary(screen) ? summary(screen) : [KEYS.esc];
+}
+/** Mantener todo y, si hay algo que Guardar (por ejemplo, crear el bloque que falta), guardarlo. */
+export const keepAndSave: Keys = inDetail();
 
-/** Reemplaza la primera regla, o la quita si no se indicó un reemplazo. */
-export function changeFirstRule(rule: string, afterSummary: readonly string[] = GUIDED_SAVE): (screen: string) => readonly string[] {
+/** Las teclas del bloque Comandos que reemplazan la primera regla, o la quitan si `rule` es vacía (sin reglas, la agregan). */
+export function editFirstRule(rule: string): Keys {
 	let changed = false;
 	return (screen) => {
-		if (/Guía Foundations · Resumen/.test(screen)) return afterSummary;
-		if (/Guía Foundations · Regla individual/.test(screen)) {
-			changed = true;
-			return rule ? ["3", ...typed(rule), KEYS.enter] : ["2"];
+		if (/¿Qué comandos te piden confirmación/.test(screen)) {
+			const keys = [optionKey(screen, /^Cambiar reglas/)];
+			return /Permitidos/.test(screen.split("\n").slice(0, 3).join("\n")) ? [...keys, "1", KEYS.enter] : keys;
 		}
-		if (/Guía Foundations · Nueva regla/.test(screen)) { changed = true; return ["2", ...typed(rule), KEYS.enter]; }
-		if (/Guía Foundations · Reglas/.test(screen)) return changed ? ["1"] : /\(0\/\d+\)/.test(screen) ? rule ? ["2"] : ["1"] : ["3"];
-		return GUIDED_EDIT;
+		if (/¿Qué cambiás en las reglas\?/.test(screen)) {
+			if (changed) return [optionKey(screen, /^Listo/)];
+			if (/Regla 1 · /.test(screen)) return [optionKey(screen, /^Regla 1 · /)];
+			return rule ? [optionKey(screen, /^Agregar regla/)] : [optionKey(screen, /^Listo/)];
+		}
+		if (/¿Qué hacés con esta regla\?/.test(screen)) { changed = true; return rule ? [optionKey(screen, /^Escribir otra respuesta/), ...typed(rule), KEYS.enter] : [optionKey(screen, /^Quitar regla/)]; }
+		if (/¿Qué regla querés agregar\?/.test(screen)) { changed = true; return [optionKey(screen, /^Escribir otra respuesta/), ...typed(rule), KEYS.enter]; }
+		return [KEYS.esc];
 	};
+}
+/** En detalle, cambiar la primera regla y, en el resumen, `summary` (por defecto Guardar). */
+export function changeFirstRule(rule: string, summary?: Keys): Keys {
+	return inDetail({ Comandos: editFirstRule(rule) }, summary);
 }

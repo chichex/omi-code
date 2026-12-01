@@ -8,11 +8,14 @@ import { continuityPauseRecord, type PauseCause } from "../harness/continuity-pa
 import { continuityPauseLine } from "../harness/continuity-pause-text.ts";
 import type { Workflow } from "../harness/model.ts";
 import type { LifecycleConfig } from "../harness/lifecycle-schema.ts";
-import { acceptedPin, adoptLifecycle, freshPin, githubClient, LandNotReady, landLifecycle, lifecycleRepo, LifecycleDeclined, OWN_REPO, readPull, reviewLifecycle, type ObservedLifecycleReview } from "./development-lifecycle.ts";
+import { acceptedPin, adoptLifecycle, freshPin, githubClient, LandNotReady, landLifecycle, LifecycleDeclined, readPull, reviewLifecycle, type ObservedLifecycleReview } from "./development-lifecycle.ts";
 import { shipLifecycle } from "./development-lifecycle-ship.ts";
 import { fixLifecycle, pushLifecycleCorrection } from "./development-lifecycle-fix.ts";
 import { ChainConsent } from "./development-lifecycle-chain.ts";
 import { offerSetupAfterPublication } from "./development-config-setup.ts";
+import { assumeFailed, deferRemaining, skipReview } from "./development-lifecycle-giveup.ts";
+import { decideAlone } from "./development-autonomy.ts";
+import { failedInAttempt, settledOperations } from "../harness/lifecycle-continuity.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 
 /** Un «manual» con un pin vigente sin continuity no lo eligió nadie: la quitó el pin fresco a mitad de cadena. */
@@ -80,7 +83,7 @@ export class LifecycleContinuityHost {
   const read = selection.action === "land" && config.land.mode === "auto" && pr !== undefined && !this.session.offline
    ? await readPull(githubClient(this.session, state), pr, this.session.lifecycle.signal) : undefined;
   const pull = read && { draft: read.draft, merged: read.merged };
-  const gate = firstEffectGate({ action: selection.action, lifecycle: state.lifecycle, config, ownRepo: lifecycleRepo(state) === OWN_REPO, pushPolicy, pull });
+  const gate = firstEffectGate({ action: selection.action, lifecycle: state.lifecycle, config, pushPolicy, pull });
   if (gate === "human") return { kind: "go", chain };
   if (!(await chain.ask(gate))) return { kind: "declined" };
   await this.session.assertUnchanged(state, ctx);
@@ -122,12 +125,25 @@ export class LifecycleContinuityHost {
      state = this.session.current(ctx);
     }
     assertCurrent();
-    const selection = selectLifecycleContinuation({ workflow: state, config, trigger, reviewObserved: observed });
+    const rules = await this.session.foundations.rules(ctx, state);
+    const selection = selectLifecycleContinuation({ workflow: state, config, trigger, reviewObserved: observed, rules });
     if (selection.kind === "complete" || selection.kind === "yield") return;
     if (selection.kind === "pause") { await this.pause(ctx, selectedPause(selection, state)); return; }
     stage = selection.stage;
     const enabled = state.version === 2 && state.lifecycle.status === "enabled" ? state.lifecycle : undefined;
-    const key = `${selection.action}:${enabled ? enabled.currentSubject : publication?.head}`;
+    // #115: Al rendirse = seguir. Una sola vez por sujeto: si no alcanza para avanzar, no hay progreso.
+    if (selection.kind === "give-up") {
+     const key = `give-up:${enabled?.currentSubject}`;
+     if (actions.has(key)) { await this.pause(ctx, { reason: "no-progress", stage }); return; }
+     actions.add(key);
+     if (selection.reason === "review-failed") await skipReview(this.session, ctx); else await deferRemaining(this.session, ctx, selection.reason);
+     continue;
+    }
+    // #115: Acción incierta = repetir. Acotado por Intentos en el selector; cada una se anota.
+    if (selection.kind === "assume-failed") { await assumeFailed(this.session, ctx, selection.operationId); continue; }
+    if (selection.doubt) await decideAlone(this.session, ctx, { brake: "human-required", rule: "dudas", choice: "corregir los hallazgos que pedían una persona", detail: "La Review marcó hallazgos para una decisión humana" });
+    // Cada intento reserva otra operación: un reintento de Intentos es progreso, no la misma acción repetida.
+    const key = `${selection.action}:${enabled ? enabled.currentSubject : publication?.head}:${enabled?.operations.map(o => o.status).join(",") ?? ""}`;
     if (actions.has(key)) { await this.pause(ctx, { reason: "no-progress", stage }); return; }
     actions.add(key);
     const pr = enabled ? enabled.subjects.find(subject => subject.id === enabled.currentSubject)?.number : publication?.number;
@@ -135,6 +151,8 @@ export class LifecycleContinuityHost {
     if (decision.kind === "declined") { await this.pause(ctx, { reason: "declined", stage }); return; }
     const consent = decision.chain;
     assertCurrent();
+    const before = this.session.current(ctx), settled = settledOperations(before.version === 2 && before.lifecycle.status === "enabled" ? before.lifecycle : undefined);
+    try {
     switch (selection.action) {
      case "adopt":
       if (!publication || !(await adoptLifecycle(this.session, ctx, { ...publication, pinHash: lifecycleHash(config) }, consent))) { await this.pause(ctx, { reason: "not-adopted", stage }); return; }
@@ -149,6 +167,13 @@ export class LifecycleContinuityHost {
       break;
      case "ship": await shipLifecycle(this.session, ctx, consent); break;
      default: { const unhandled: never = selection.action; throw new Error(`Acción de continuidad desconocida: ${String(unhandled)}`); }
+    }
+    } catch (error) {
+     // #115: sólo el fallo confirmado de una operación que cerró este intento se repite mientras queden Intentos; lo incierto
+     // nunca. Un no de la persona, Land no listo o el presupuesto no cierran ninguna: pausan con su motivo, no son de OMI.
+     const after = this.session.current(ctx);
+     if (error instanceof LifecycleDeclined || error instanceof LandNotReady || !(after.version === 2 && after.lifecycle.status === "enabled" && failedInAttempt(settled, after.lifecycle, rules))) throw error;
+     await decideAlone(this.session, ctx, { brake: "operation-failed", rule: "intentos", choice: `repetir ${selection.action}`, detail: error instanceof Error ? error.message : "falló" });
     }
     trigger = "advance";
    }

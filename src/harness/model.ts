@@ -7,6 +7,7 @@ import { LifecycleStateSchema } from "./lifecycle-state-schema.ts";
 import { validateLifecycleState } from "./lifecycle-invariants.ts";
 import { validateCorrectionWorkflow } from "./correction-invariants.ts";
 import { ContinuityPauseSchema } from "./continuity-pause.ts";
+import { AutonomyEntrySchema, MAX_AUTONOMY } from "./autonomy.ts";
 
 // Topes compartidos por el esquema y el reducer: el reducer los respeta antes de validar.
 export const MAX_HISTORY = 1000; export const MAX_STEPS = 50; export const MAX_STACK = 10; export const MAX_ATTEMPTS = 100; export const MAX_EVIDENCE = 1000; export const MAX_REVIEWS = 100; export const MAX_AGREEMENTS = 50; export const MAX_GRANTS = 200; export const MAX_AMENDS = 2; export const MAX_ACCEPTED_RISKS = 10; export const MAX_ROUNDS = 10;
@@ -146,6 +147,10 @@ export const WorkflowV2Schema = Type.Object({
  publicationFormat: Type.Literal(1),
  // Por qué se detuvo la continuidad. Opcional para estados previos; las transiciones del reducer lo conservan.
  continuityPause: Type.Optional(ContinuityPauseSchema),
+ // Lo que OMI decidió sola por una regla de Foundations (#115). Opcional para estados previos.
+ autonomy: Type.Optional(Type.Array(AutonomyEntrySchema, { maxItems: MAX_AUTONOMY })),
+ // D y gates en rojo que OMI aceptó al rendirse (Al rendirse = seguir, #115), por contenido. Opcional; retry y replan lo borran.
+ acceptedFailures: Type.Optional(Type.Array(Type.Object({ fingerprint: text(128), commands: Type.Array(text(8192), { minItems: 1, maxItems: 100 }), reason: text(2000), at: text(100) }, { additionalProperties: false }), { maxItems: 10 })),
  agreements: Type.Optional(Type.Array(AgreementSchema, { maxItems: MAX_AGREEMENTS })),
  observations: Type.Optional(Type.Array(Type.Object({ phase: PhaseSchema, round: Type.Integer({ minimum: 0, maximum: 10 }), inline: Type.Boolean(), subagent: Type.Boolean(), lens: Type.Boolean() }, { additionalProperties: false }), { maxItems: 121 })),
  history: Type.Array(Type.Object({ at: text(100), phase: PhaseSchema, activity: text() }, { additionalProperties: false }), { maxItems: MAX_HISTORY }),

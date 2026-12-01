@@ -118,11 +118,11 @@ test("observación timeout/sin artefacto/duplicidad permanece unknown sin redisp
  assert.equal(p.runner.commands.length, 0);
 });
 
-test("dispatch necesita pending/decisión vigente y en omi-code siempre persona", async () => {
+test("dispatch necesita pending/decisión vigente; omi-code sigue su configuración como cualquier repo", async () => {
  const p = ports(); const root = reserved();
  await assert.rejects(startGhaReview({ ...root, lifecycle: { ...root.lifecycle, operations: [] } }, request(), p));
- await assert.rejects(startGhaReview(reserved("policy", "chichex/omi-code"), { ...request(), repo: "chichex/omi-code" }, p), /persona|humana/);
  assert.equal(p.runner.commands.length, 0);
+ await startGhaReview(reserved("policy", "chichex/omi-code"), { ...request(), repo: "chichex/omi-code" }, p).catch((error: unknown) => assert.doesNotMatch(String(error), /persona|humana|omi-code/));
 });
 
 test("workflow conserva legacy y agrega ruta fuerte con productor trusted y tools desactivadas", async () => {

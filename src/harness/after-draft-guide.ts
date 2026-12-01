@@ -50,6 +50,8 @@ export function afterDraftNextStep(state: Workflow): string {
   case "complete": return "nada: el lifecycle de este PR terminó";
   case "yield": return "esperá a que el agente termine la corrección en curso";
   case "action": return `corré ${COMMANDS[selection.action]}`;
+  case "give-up": return "la cadena lo anota en el PR y sigue con /omi-work land";
+  case "assume-failed": return "la cadena da por fallida la acción que no se pudo leer y la repite";
   case "pause": return selection.reason === "entry-trigger-required" ? ADOPT_THEN_REVIEW : continuityPauseGuide(selection.reason, selection.stage).next;
   default: { const unhandled: never = selection; throw new Error(`Selección desconocida: ${JSON.stringify(unhandled)}`); }
  }

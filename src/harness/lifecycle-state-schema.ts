@@ -9,6 +9,7 @@ import { ShipRequestSchema, ShipDeliverySchema, ShipCompletionSchema } from "./s
 import { OmiQueuedSchema, OmiStartedSchema, PublicationFactSchema } from "./omi-ship-schema.ts";
 import { RecoveryBaselineSchema, RecoveryObservationSchema, GhaRollbackRequestSchema } from "./recovery-schema.ts";
 import { RecoveryWorkspaceSchema, FixForwardRequestSchema, FixForwardPushSchema } from "./recovery-workspace-schema.ts";
+import { MAX_FINDING_TEXT } from "./github-findings.ts";
 export const ReviewInvocationSchema = Type.Union([GhaReviewRequestSchema, LocalReviewRequestSchema]);
 const closed = { additionalProperties: false } as const;
 export const boundedText = (maxLength = 256) => Type.String({ minLength: 1, maxLength, pattern: "\\S" });
@@ -40,17 +41,18 @@ const OperationSchema = Type.Union([
  Type.Object({ ...OperationFields, status: Type.Literal("confirmed"), receipt: ReceiptSchema }, closed),
 ]);
 export const EvidenceFactSchema = Type.Object({ id: boundedText(), subjectId: boundedText(), operationId: boundedText(), kind: Type.Enum(["verification", "refutation", "attestation"]), outcome: Type.Enum(["pass", "fail", "unknown"]), at: boundedText(100) }, closed);
-export const FindingInputSchema = Type.Object({ id: boundedText(), provider: Type.Enum(["github", "gha", "local"]), externalId: boundedText(), operationId: boundedText(), subjectId: boundedText(), text: boundedText(4000), severity: Type.Enum(["low", "medium", "high", "critical", "unknown"]), resolved: Type.Boolean(), outdated: Type.Boolean(), at: boundedText(100) }, closed);
+export const FindingInputSchema = Type.Object({ id: boundedText(), provider: Type.Enum(["github", "gha", "local"]), externalId: boundedText(), operationId: boundedText(), subjectId: boundedText(), text: boundedText(MAX_FINDING_TEXT), severity: Type.Enum(["low", "medium", "high", "critical", "unknown"]), resolved: Type.Boolean(), outdated: Type.Boolean(), at: boundedText(100) }, closed);
 const { id: _id, ...ObservationFields } = FindingInputSchema.properties;
 const ObservationSchema = Type.Object({ ...ObservationFields, hash: Hash, sequence: Type.Integer({ minimum: 1 }) }, closed);
 const DispositionFields = { findingId: boundedText(), subjectId: boundedText(), observationHash: Hash, reason: boundedText(4000), at: boundedText(100) };
 export const DispositionSchema = Type.Union([
- Type.Object({ ...DispositionFields, status: Type.Enum(["pending", "accepted", "human-required"]), evidenceIds: Type.Array(boundedText(), { maxItems: 0 }) }, closed),
+ // deferred: quedó para después del merge porque Al rendirse = seguir (#115); va anotado en el PR.
+ Type.Object({ ...DispositionFields, status: Type.Enum(["pending", "accepted", "human-required", "deferred"]), evidenceIds: Type.Array(boundedText(), { maxItems: 0 }) }, closed),
  Type.Object({ ...DispositionFields, status: Type.Enum(["corrected", "refuted-with-evidence"]), evidenceIds: Type.Array(boundedText(), { minItems: 1, maxItems: 1000, uniqueItems: true }) }, closed),
 ]);
 const StoredDispositionFields = { ...DispositionFields, observationSequence: Type.Integer({ minimum: 1 }) };
 const StoredDispositionSchema = Type.Union([
- Type.Object({ ...StoredDispositionFields, status: Type.Enum(["pending", "accepted", "human-required"]), evidenceIds: Type.Array(boundedText(), { maxItems: 0 }) }, closed),
+ Type.Object({ ...StoredDispositionFields, status: Type.Enum(["pending", "accepted", "human-required", "deferred"]), evidenceIds: Type.Array(boundedText(), { maxItems: 0 }) }, closed),
  Type.Object({ ...StoredDispositionFields, status: Type.Enum(["corrected", "refuted-with-evidence"]), evidenceIds: Type.Array(boundedText(), { minItems: 1, maxItems: 1000, uniqueItems: true }) }, closed),
 ]);
 const FindingSchema = Type.Object({ id: boundedText(), key: boundedText(2000), observations: Type.Array(ObservationSchema, { minItems: 1, maxItems: 1000 }), dispositions: Type.Array(StoredDispositionSchema, { maxItems: 1000 }) }, closed);
@@ -62,6 +64,8 @@ export const EnabledLifecycleSchema = Type.Object({
  stage: Type.Enum(["review", "corrections", "ready", "land", "ship", "paused", "delivered", "complete"]),
  corrections: Type.Optional(Type.Array(CorrectionRoundSchema, { maxItems: 10 })),
  ready: Type.Optional(ReadyLandSchema), readyHistory: Type.Optional(Type.Array(ReadyLandSchema, { maxItems: 100 })), merges: Type.Optional(Type.Array(MergeFactSchema, { maxItems: 10 })),
+ // La Review no corrió (falló sin intentos) y Al rendirse = seguir (#115): ese sujeto pasa a Land sin Review, anotado en el PR.
+ reviewSkips: Type.Optional(Type.Array(Type.Object({ subjectId: boundedText(), operationId: boundedText(), reason: boundedText(4000), at: boundedText(100) }, closed), { maxItems: 100 })),
  currentSubject: nullableText(), subjects: Type.Array(AdoptedSubjectSchema, { maxItems: 1000 }),
  decisions: Type.Array(DecisionSchema, { maxItems: 100 }), operations: Type.Array(OperationSchema, { maxItems: 100 }),
  budget: Type.Object({ attemptsUsed: Count, fixForwardPRsUsed: Count, roundsUsed: Count, activeMilliseconds: Count }, closed),

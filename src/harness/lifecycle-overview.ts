@@ -2,8 +2,8 @@
 // presupuesto y continuidad. Puro: no lee la KB, no acepta nada ni decide permisos.
 import type { LifecycleReading } from "./lifecycle-kb.ts";
 import { lifecycleMissing, type LifecycleOnboardingState } from "./lifecycle-onboarding.ts";
-import { reviewProviderText } from "./lifecycle-review-wizard.ts";
 import type { ContinuityMode, LifecycleConfig, LifecycleContinuity, LifecycleTarget } from "./lifecycle-schema.ts";
+import { reviewerText } from "./process-summary.ts";
 import type { LifecycleTrustReading } from "./lifecycle-trust.ts";
 
 export interface LifecycleOverview { state: LifecycleOnboardingState; reading: LifecycleReading; local: LifecycleTrustReading }
@@ -81,7 +81,7 @@ function shipLines(ship: LifecycleConfig["ship"]): string[] {
 function configLines({ review, corrections, land, ship, budget }: LifecycleConfig): string[] {
 	return [
 		MODES,
-		`Review: ${review.mode} · ${reviewProviderText(review.provider)} · espera hasta ${duration(review.timeoutSeconds)}`,
+		`Review: ${review.mode} · ${reviewerText(review.provider)} · espera hasta ${duration(review.timeoutSeconds)}`,
 		`Correcciones: ${corrections.mode} · hasta ${count(corrections.maxRounds, "ronda", "rondas")}`,
 		`Land: ${land.mode} · base ${land.base} · ${land.method} · riesgo máximo ${land.maxRisk}`,
 		...(land.requiredChecks.length ? ["Checks requeridos:", ...land.requiredChecks.map((check) => `  ${check.context} · app ${check.appId}`)] : ["Checks requeridos: ninguno"]),
@@ -102,7 +102,7 @@ export function continuityOverviewLines(input: LifecycleOverview | null): string
 	const view = shown(input);
 	if (!view) return [input.state.status === "unconfigured" ? DISABLED : "Sin datos: no se pudo leer el lifecycle."];
 	const continuity = view.block.continuity;
-	if (!continuity) return [DISABLED, "Para seguir con un PR draft: /omi-work adopt. Para configurarla: /omi-setup."];
+	if (!continuity) return [DISABLED, "Para seguir con un PR draft: /omi-work adopt. Para configurarla: /omi-foundations."];
 	return [...STAGES.map(([stage, name, command]) => {
 		const mode = continuity[stage];
 		return `${name}: ${mode} · ${mode === "manual" ? `espera tu comando: ${command}` : MEANING[mode]}`;

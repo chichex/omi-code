@@ -133,7 +133,7 @@ test("agreement: sin quote, las precondiciones se validan antes de preguntar", a
 test("agreement: sin UI, sin quote es error; y la marca de la TUI no vale como cita del chat", async (t) => {
 	const f = await approved(t); const prompts = f.prompts.length;
 	say(f, "Sí en la TUI, ampliá el alcance a other.cjs");
-	await assert.rejects(f.action({ action: "agreed", quote: TUI_QUOTE, agreement: "Ampliar el alcance a other.cjs", replan: false }), /la pone OMI/);
+	await assert.rejects(f.action({ action: "agreed", quote: TUI_QUOTE, agreement: "Ampliar el alcance a other.cjs", replan: false }), /^Error: «Sí en la TUI» la pone OMI cuando la persona confirma en la TUI: no vale como cita del chat\. Mandá agreed sin quote/);
 	Object.assign(f.context, { hasUI: false });
 	await assert.rejects(f.action({ action: "agreed", agreement: "Ampliar el alcance a other.cjs", replan: false }), /no tiene UI interactiva\. Citá en quote/);
 	assert.equal(f.prompts.length, prompts); assert.equal((await f.state()).agreements?.length ?? 0, 0);

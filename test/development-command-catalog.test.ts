@@ -10,7 +10,7 @@ import { foundationsDir, trustPath } from "../src/harness/foundations-trust.ts";
 import { FoundationsGate, effectivePolicy } from "../src/tui/development-foundations.ts";
 import { ASK_ALL } from "./helpers/foundations.ts";
 import { COMMAND, HUMAN, KNOWN, REPO, accepted, authorizations, block, choose, commandFixture, key, noPermissionAdded, saves, type CommandFixture } from "./helpers/command-permissions.ts";
-import { changeFirstRule, GUIDED_EDIT } from "./helpers/foundations-guide.ts";
+import { changeFirstRule, isSummary } from "./helpers/foundations-guide.ts";
 import { KEYS } from "./helpers/questions.ts";
 
 function edit(f: CommandFixture, text = "npm publish *"): void {
@@ -26,12 +26,14 @@ async function savedDraft(f: CommandFixture, rules: string[]): Promise<void> {
 	assert.deepEqual(f.session.foundations.current(f.context)?.block, parsed.block);
 }
 
-test("command_catalog: Editar reglas precarga v2 y cancelar no escribe ni ejecuta", async (t) => {
+test("command_catalog: Editar reglas abre /omi-foundations con lo vigente y cancelar no escribe ni ejecuta", async (t) => {
 	const f = await commandFixture(t); choose(f, "edit"); const previous = await accepted(f);
-	f.uiControl.foundations = (screen) => /· Reglas/.test(screen) ? [KEYS.esc] : GUIDED_EDIT;
+	const edit = changeFirstRule("npm publish *");
+	f.uiControl.foundations = (screen) => /· Reglas/.test(screen.split("\n")[0] ?? "") ? [KEYS.esc] : edit(screen);
 	await assert.rejects(f.check(), /reintent|no se ejecut/i);
-	assert.equal(f.foundationsScreens.length, 2); assert.match(f.foundationsScreens[1]?.[0] ?? "", /git push \*/);
-	assert.match(f.foundationsScreens[0]?.[0] ?? "", /Arranque[\s\S]*Conservar \(ask\)/);
+	const screens = f.foundationsScreens.map((shown) => (shown[0] ?? "").replace(/\s+/g, " "));
+	assert.match(screens.at(-1) ?? "", /¿Qué cambiás en las reglas\? \(1\/100\)[\s\S]*Regla 1 · git push \*/, "el editor abre con las reglas vigentes");
+	assert.ok(screens.some((screen) => /Autonomía · hoy: con tu sí: Arranque, Receta, Push y PR draft/.test(screen)), "la puerta dice cómo está hoy");
 	assert.equal(saves(f).length, 0); await noPermissionAdded(f); assert.deepEqual(await accepted(f), previous);
 	choose(f, "no"); await assert.rejects(f.check(), /no autorizado/i);
 	assert.equal(authorizations(f).length, 2, "cancelar la edición no ocultó un grant");
@@ -56,13 +58,15 @@ test("command_catalog: lista vacía exige revisión explícita, no autoejecuta e
 	assert.deepEqual(f.executed, [COMMAND, "npm test"], "el pendiente corre sólo al reintentarlo"); assert.equal(authorizations(f).length, 1, "sólo la pregunta de antes de guardar");
 });
 
-test("command_catalog: volver de revisión conserva draft y cancelar no persiste", async (t) => {
+test("command_catalog: volver a un bloque desde el resumen conserva el borrador y cancelar no persiste", async (t) => {
 	const f = await commandFixture(t); choose(f, "edit"); const previous = await accepted(f);
-	let reviewed = false; const answer = changeFirstRule("npm publish *", ["2", KEYS.enter]);
-	f.uiControl.foundations = (screen) => { if (reviewed) return [KEYS.esc]; if (/· Resumen/.test(screen)) reviewed = true; return answer(screen); };
+	let summaries = 0; const answer = changeFirstRule("npm publish *", () => ++summaries === 1 ? ["2"] : [KEYS.esc]);
+	// En el selector de bloques, la última opción vuelve al resumen.
+	f.uiControl.foundations = (screen) => /¿A qué bloque volvés\?/.test(screen) ? [...Array(9).fill(KEYS.down), KEYS.enter] : answer(screen);
 	await assert.rejects(f.check(), /reintent|no se ejecut/i);
-	assert.ok(f.foundationsScreens.flat().some((screen) => /· Resumen/.test(screen)));
-	assert.match(f.foundationsScreens.at(-1)?.[0] ?? "", /Reglas[\s\S]*npm publish \*/);
+	const shown = f.foundationsScreens.map((screens) => screens[0] ?? "").filter(isSummary);
+	assert.equal(shown.length, 2, "volvió al resumen");
+	for (const summary of shown) assert.match(summary, /Comandos · reglas: git push \* → npm publish \*/);
 	assert.equal(saves(f).length, 0); await noPermissionAdded(f); assert.deepEqual(await accepted(f), previous);
 });
 

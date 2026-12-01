@@ -16,6 +16,7 @@ import { beginCommand, issueDevelopmentTicket, revokeDevelopmentTicket, type Beg
 import { readCommand, readGit, safeText, type GitSnapshot, type GithubItem } from "./workspace/data.ts";
 import { classifyDevelopmentRequest, decideDevelopmentRequest, classifyIssue, restoreIssueTriage } from "./workspace/issue-triage.ts";
 import type { RequestDecision, TriagePolicyPin } from "../harness/triage-policy.ts";
+import { decidesAlone, LEGACY_RULES, type ProcessRules } from "../harness/process-rules.ts";
 import { prepareIssue, type IssueClassification } from "./workspace/issue-preparation.ts";
 import { assertIssueIdentity, discoverLegacyPreparations, readIssuePreparation, verifyIssuePreparation, type IssuePreparation } from "./workspace/issue-registry.ts";
 import { PHASE_LABELS } from "./development-view.ts";
@@ -33,6 +34,8 @@ export interface BeginOptions {
 	/** `chosen`: la persona ya eligió el harness en la TUI; cuenta como el sí y no se vuelve a preguntar. */
 	confirm: (ctx: ExtensionContext, title: string, description: string, chosen?: boolean) => Promise<boolean>;
 	triagePolicy: (ctx: ExtensionContext) => Promise<TriagePolicyPin>;
+	/** Dudas de Foundations (#115): con decidir solo, un pedido ambiguo va al harness sin preguntar. Sin ella, se pregunta. */
+	rules?: (ctx: ExtensionContext) => Promise<ProcessRules>;
 	/** El sí ya se dio: empezar o retomar el trabajo en la sesión actual. */
 	startHere: () => Promise<void>;
 	/** Sólo tests: el tope de una clasificación. */
@@ -65,7 +68,7 @@ async function classifying<T>(ctx: ExtensionContext, options: BeginOptions, what
 	try { return await options.loader(ctx, `${what} con ${label}`, (signal) => work(AbortSignal.any([signal, options.signal, timeout]), model)); }
 	catch (error) {
 		if (options.signal.aborted) throw error;
-		if (timeout.aborted) throw new Error(`${label} no respondió la clasificación en ${Math.max(1, Math.round(limit / 1000))} s. Reintentá, o elegí otro modelo con ${explicit ? "/omi-work profiles" : "/omi-model"}.`, { cause: error });
+		if (timeout.aborted) throw new Error(`${label} no respondió la clasificación en ${Math.max(1, Math.round(limit / 1000))} s. Reintentá, o elegí otro modelo con ${explicit ? "/omi-foundations (Modelos)" : "/omi-model"}.`, { cause: error });
 		if (!explicit) throw error;
 		throw new Error(`Clasificar · ${label}: el modelo no completó la clasificación. Revisá su autenticación y disponibilidad; no se usó otro modelo.`, { cause: error });
 	}
@@ -211,7 +214,11 @@ export async function beginDevelopment(ctx: ExtensionCommandContext, ticket: Beg
 		if (decision.kind === "chat") return { classification, decision };
 		const creation = dialog(`Se crea un issue en ${repo} con el pedido de abajo. Se trae main de origin (sólo fast-forward) y se prepara un worktree desde main y una sesión nueva para explorar el código, sin volver a clasificar.`, ticket, `${shown(title)}\n\n${shown(body)}`);
 		const chosen = decision.kind === "needs-info";
-		if (chosen) {
+		// #115: un pedido ambiguo es una duda. Con Dudas = decidir solo, toma la recomendada (el harness, donde Explorar
+		// resuelve las dudas) y lo anota en el issue, que el PR cita como pedido.
+		const decided = chosen && decidesAlone(await options.rules?.(ctx) ?? LEGACY_RULES);
+		if (decided) ctx.ui.notify(`OMI decidió sola · Pedido ambiguo (Dudas: decidir solo): sigue por el harness; Explorar resuelve lo que falta.`, "info");
+		if (chosen && !decided) {
 			const destination = await chooseDestination(ctx, decision.questions, classification.triage.questions, creation, options.signal);
 			current();
 			if (destination !== "harness") return { classification, decision: destination === "chat" ? CHOSEN_CHAT : decision };
@@ -221,7 +228,8 @@ export async function beginDevelopment(ctx: ExtensionCommandContext, ticket: Beg
 			ctx.ui.notify("No se creó nada: el chat sigue igual.", "info"); return;
 		}
 		current();
-		const issue = await createIssue(git, repo, title, body, options);
+		const note = decided ? `\n\n> OMI decidió sola (Dudas: decidir solo): la clasificación no alcanzaba para elegir entre el chat y el harness, y siguió por el harness. Faltaba: ${decision.questions.join(" · ")}` : "";
+		const issue = await createIssue(git, repo, title, `${body}${note}`, options);
 		number = issue.number;
 		created = `El issue #${number} ya se creó en ${repo}: para seguir, pedí el #${number}; no lo vuelvas a crear.`;
 		try { await options.profiles.pinSelection(await profileWork(git.commonDir, issue), profile.selection); profile.consume(); }

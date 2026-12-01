@@ -16,7 +16,7 @@ export function lifecycleConfig(repo: string, change: (block: LifecycleConfig) =
 	block.ship = { status: "configured", targets: [target.target] };
 	change(block); return block;
 }
-/** Guarda las perillas en la KB y la aceptación local, como lo haría `omi init --development`. Si ya hay una
+/** Guarda las perillas en la KB y la aceptación local, como lo haría Guardar de /omi-foundations. Si ya hay una
  * aceptación, la reemplaza sobre su revisión vigente, como una persona que vuelve a aceptar. */
 export async function acceptLifecycleConfig(kb: MemoryKb, home: string, cwd: string, block: LifecycleConfig): Promise<LifecycleKey> {
 	const key: LifecycleKey = { kbUrl: kb.url, product: block.repo.split("/")[1]!, repo: block.repo }, trustDir = lifecycleTrustDir(home);
@@ -31,10 +31,26 @@ export async function acceptLifecycleConfig(kb: MemoryKb, home: string, cwd: str
 }
 export interface FakePull { number: number; branch: string; draft: boolean; merged: boolean; mergeSha: string | null; head: () => string; base: string }
 export interface FakeGitHub {
-	pull: FakePull; inline: { id: number; body: string; commit_id: string; path: string; line: number }[]; reviews: { id: number; login: string; state: string; commit_id: string; body: string }[];
+	pull: FakePull;
+	/** Comentarios inline del PR; por defecto los escribe ada, la revisora del fixture. */
+	inline: { id: number; body: string; commit_id: string; path: string; line: number; login?: string }[]; reviews: { id: number; login: string; state: string; commit_id: string; body: string }[];
+	/** Comentarios del PR (`issues/<n>/comments`) con su autor. Los que OMI publica (`notes`) también aparecen acá,
+	 * como del autor del PR: OMI comenta con la cuenta de `gh`, la misma que abrió el PR. */
+	comments: { id: number; login: string; body: string }[];
 	checks: { id: number; name: string; app: number; conclusion: string }[]; mutations: string[][]; reads: string[];
 	/** Efectos que no ocurren (la respuesta se pierde antes de aplicarse): el merge o el paso a listo. */
 	drop: { merge: boolean; ready: boolean };
+	/** Comentarios que OMI publicó en el PR (#115: lo que decidió sola). */
+	notes: string[];
+	/** Issues del repo. Los que OMI abre con `gh issue create` (#115: el arreglo de un fix-forward) son del autor del PR,
+	 * la cuenta de `gh`; un test puede sembrar otros, con su autor. */
+	issues: { title: string; body: string; url: string; login?: string }[];
+	/** Corre justo después de que `gh issue create` abre el issue: por ejemplo, para que falle la escritura del estado. */
+	afterIssue: (() => void) | undefined;
+	/** SHA que GitHub informa al mergear; por defecto ffff…, que no existe en el checkout. */
+	mergeAs: string | undefined;
+	/** Permiso en el repo de cada login (`collaborators/<login>/permission`); el que no está, `write`. */
+	permissions: Record<string, string>;
 	handle: (args: string[], input: string | undefined) => { code?: number; stdout: string } | undefined;
 }
 const json = (body: unknown, status = 200) => ({ code: status === 200 ? 0 : 1, stdout: `HTTP/2.0 ${status} Status\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(body)}` });
@@ -42,31 +58,44 @@ const json = (body: unknown, status = 200) => ({ code: status === 200 ? 0 : 1, s
 export function fakeGitHub(repo: string, root: string, pull: Omit<FakePull, "head" | "base"> & { head?: () => string }): FakeGitHub {
 	const base = execFileSync("git", ["rev-parse", "main"], { cwd: root, encoding: "utf8" }).trim();
 	const head = pull.head ?? (() => execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim());
-	const gh: FakeGitHub = { pull: { ...pull, head, base }, inline: [], reviews: [], checks: [{ id: 1001, name: "cierre", app: 15368, conclusion: "success" }], mutations: [], reads: [], drop: { merge: false, ready: false }, handle: () => undefined };
+	const gh: FakeGitHub = { pull: { ...pull, head, base }, inline: [], reviews: [], comments: [], checks: [{ id: 1001, name: "cierre", app: 15368, conclusion: "success" }], mutations: [], reads: [], drop: { merge: false, ready: false }, notes: [], issues: [], afterIssue: undefined, mergeAs: undefined, permissions: {}, handle: () => undefined };
 	const pr = () => ({ number: gh.pull.number, state: gh.pull.merged ? "closed" : "open", draft: gh.pull.draft, merged: gh.pull.merged, merge_commit_sha: gh.pull.mergeSha, merged_at: gh.pull.merged ? AT : null, mergeable: true, mergeable_state: "clean", user: { login: "author" },
 		head: { sha: gh.pull.head(), ref: gh.pull.branch, repo: { full_name: repo } }, base: { sha: gh.pull.base, ref: "main", repo: { full_name: repo } } });
-	gh.handle = (args) => {
+	gh.handle = (args, input) => {
+		if (args[0] === "issue" && args[1] === "create" && args[args.indexOf("--repo") + 1] === repo) {
+			gh.mutations.push(args); const url = `https://github.com/${repo}/issues/${100 + gh.issues.length}`;
+			gh.issues.push({ title: args[args.indexOf("--title") + 1] ?? "", body: input ?? "", url }); gh.afterIssue?.(); return { stdout: `${url}\n` };
+		}
 		if (args[0] === "pr" && args[1] === "ready") { gh.mutations.push(args); if (gh.drop.ready) throw new Error("respuesta perdida"); gh.pull.draft = false; return { stdout: "" }; }
 		if (args[0] !== "api" || !args.includes("--hostname")) return undefined;
 		const method = args[args.indexOf("--method") + 1];
-		const endpoint = args.find(a => a.startsWith("repos/")) ?? "";
+		const endpoint = args.find(a => a.startsWith("repos/")) ?? (args.at(-1) === "user" ? "user" : "");
 		if (method !== "GET") {
 			gh.mutations.push(args);
-			if (method === "PUT" && endpoint === `repos/${repo}/pulls/${gh.pull.number}/merge`) { if (gh.drop.merge) throw new Error("respuesta perdida"); gh.pull.merged = true; gh.pull.mergeSha = "f".repeat(40); return { stdout: JSON.stringify({ merged: true, sha: gh.pull.mergeSha, message: "merged" }) }; }
+			if (method === "POST" && endpoint === `repos/${repo}/issues/${gh.pull.number}/comments`) {
+				const body = String(JSON.parse(input ?? "{}").body), id = 9000 + gh.notes.length + 1;
+				gh.notes.push(body); gh.comments.push({ id, login: "author", body }); return { stdout: JSON.stringify({ id }) };
+			}
+			if (method === "PUT" && endpoint === `repos/${repo}/pulls/${gh.pull.number}/merge`) { if (gh.drop.merge) throw new Error("respuesta perdida"); gh.pull.merged = true; gh.pull.mergeSha = gh.mergeAs ?? "f".repeat(40); return { stdout: JSON.stringify({ merged: true, sha: gh.pull.mergeSha, message: "merged" }) }; }
 			return { code: 1, stdout: "" };
 		}
 		gh.reads.push(endpoint);
 		const path = new URL(`https://api.github.com/${endpoint}`).pathname.replace(/^\//, "");
 		const prefix = `repos/${repo}`, number = gh.pull.number;
+		// La cuenta de `gh`: la del autor del PR, la misma con la que OMI comenta.
+		if (path === "user") return json({ login: "author" });
 		if (path === prefix) return json({ full_name: repo, default_branch: "main", allow_squash_merge: true, allow_merge_commit: true, allow_rebase_merge: true, permissions: { push: true, admin: false } });
 		if (path === `${prefix}/pulls/${number}`) return json(pr());
 		if (path === `${prefix}/pulls/${number}/reviews`) return json(gh.reviews.map(r => ({ id: r.id, user: { login: r.login }, state: r.state, commit_id: r.commit_id, submitted_at: AT, body: r.body })));
-		if (path === `${prefix}/pulls/${number}/comments`) return json(gh.inline.map(c => ({ ...c, user: { login: "ada" }, created_at: AT, updated_at: AT })));
-		if (path === `${prefix}/issues/${number}/comments` || path.endsWith("/statuses") || path === `${prefix}/rules/branches/main`) return json([]);
+		if (path === `${prefix}/pulls/${number}/comments`) return json(gh.inline.map(({ login, ...c }) => ({ ...c, user: { login: login ?? "ada" }, created_at: AT, updated_at: AT })));
+		// La lista de issues del repo, sin filtrar: OMI tiene que mirar el autor aunque pida `creator`.
+		if (path === `${prefix}/issues`) return json(gh.issues.map((issue, i) => ({ id: 5000 + i, number: Number(issue.url.split("/").at(-1)), html_url: issue.url, state: "open", body: issue.body, user: { login: issue.login ?? "author" } })));
+		if (path === `${prefix}/issues/${number}/comments`) return json(gh.comments.map(c => ({ id: c.id, user: { login: c.login }, body: c.body, created_at: AT, updated_at: AT })));
+		if (path.endsWith("/statuses") || path === `${prefix}/rules/branches/main`) return json([]);
 		if (path.endsWith("/check-runs")) return json({ total_count: gh.checks.length, check_runs: gh.checks.map(c => ({ id: c.id, name: c.name, head_sha: gh.pull.head(), status: "completed", conclusion: c.conclusion, app: { id: c.app } })) });
 		if (path === `${prefix}/branches/main/protection`) return json({ url: `https://api.github.com/${prefix}/branches/main/protection`, required_status_checks: { strict: false, checks: [{ context: "cierre", app_id: 15368 }], contexts: ["cierre"] }, required_pull_request_reviews: { required_approving_review_count: 1 } });
 		if (path === `${prefix}/branches/main`) return json({ name: "main", protected: true, commit: { sha: gh.pull.base } });
-		if (path.startsWith(`${prefix}/collaborators/`)) return json({ user: { login: path.split("/")[4] }, permission: "write" });
+		if (path.startsWith(`${prefix}/collaborators/`)) { const login = decodeURIComponent(path.split("/")[4] ?? ""); return json({ user: { login }, permission: gh.permissions[login] ?? "write" }); }
 		if (path.startsWith(`${prefix}/compare/`)) return json({ status: "ahead", ahead_by: 1, behind_by: 0 });
 		return json({ message: "Not Found" }, 404);
 	};

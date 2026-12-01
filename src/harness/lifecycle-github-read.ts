@@ -26,6 +26,11 @@ export const boundedGitHubRunner: Runner = { run(command, args, options = {}) {
  });
 } };
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+/** Un login de GitHub, de persona o de bot, para ponerlo en una URL. Admite `_`: los logins de Enterprise Managed Users
+ * son `<usuario>_<código>`. Ej.: «ada», «ada_acme», «claude[bot]». */
+export const GITHUB_LOGIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}(?:\[bot\])?$/;
+// La cuenta de `gh` no cambia dentro de un proceso: se lee una vez por runner.
+const logins = new WeakMap<Runner, string>();
 interface Packet { body: unknown; next: string | null }
 export interface GitHubReadOptions { repo: string; cwd: string; runner?: Runner; delay?: (milliseconds: number, signal: AbortSignal) => Promise<void> }
 export class GitHubReadClient {
@@ -36,22 +41,25 @@ export class GitHubReadClient {
   this.repo = options.repo; this.options = options;
  }
  private allowed(endpoint: string): void {
+  if (endpoint === "user") return; // La cuenta autenticada: sólo su login.
   const prefix = `repos/${this.repo}`; const path = endpoint.split("?")[0]!;
   const tail = path.slice(prefix.length);
   const allowed = path === prefix || path.startsWith(prefix + "/") && (/^\/pulls\/[1-9]\d*(?:\/(?:reviews|comments))?$/.test(tail)
-   || /^\/issues\/[1-9]\d*\/comments$/.test(tail)
+   || /^\/issues(?:\/[1-9]\d*\/comments)?$/.test(tail)
    || /^\/commits\/[a-f0-9]{40}(?:[a-f0-9]{24})?\/(?:statuses|check-runs)$/.test(tail)
    || /^\/(?:branches|rules\/branches)\/[^/?#]+(?:\/protection)?$/.test(tail)
    || /^\/actions\/workflows\/(?:[1-9]\d*|[A-Za-z0-9_.-]+\.ya?ml)(?:\/runs)?$/.test(tail)
    || /^\/actions\/runs\/[1-9]\d*(?:\/artifacts)?$/.test(tail)
    || /^\/releases(?:\/[1-9]\d*(?:\/assets)?|\/tags\/[^/?#]+)?$/.test(tail)
-   || /^\/collaborators\/[A-Za-z0-9][A-Za-z0-9-]*(?:%5Bbot%5D)?\/permission$/i.test(tail)
+   || /^\/collaborators\/[A-Za-z0-9][A-Za-z0-9_-]*(?:%5Bbot%5D)?\/permission$/i.test(tail)
    || /^\/compare\/[a-f0-9]{40}(?:[a-f0-9]{24})?\.\.\.[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(tail)
    || /^\/git\/ref\/(?:heads|tags)\/[^/?#]+$/.test(tail) || /^\/git\/tags\/[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(tail));
   const url = new URL(endpoint, "https://api.github.com/");
   const queryAllowed = (key: string, value: string): boolean => ["page", "per_page"].includes(key) ? /^[1-9]\d*$/.test(value)
-   : tail.startsWith("/actions/") && (key === "event" && ["workflow_dispatch", "push", "release", "workflow_run"].includes(value)
-    || key === "branch" && lifecycleRef(value) || key === "created" && value.startsWith(">=") && Number.isFinite(Date.parse(value.slice(2))));
+   : tail.startsWith("/actions/") ? key === "event" && ["workflow_dispatch", "push", "release", "workflow_run"].includes(value)
+    || key === "branch" && lifecycleRef(value) || key === "created" && value.startsWith(">=") && Number.isFinite(Date.parse(value.slice(2)))
+    // Los issues de una cuenta desde una fecha: así se busca el de un fix-forward sin leer todo el repo.
+    : tail === "/issues" && (key === "state" && ["open", "closed", "all"].includes(value) || key === "creator" && GITHUB_LOGIN.test(value) || key === "since" && Number.isFinite(Date.parse(value)));
   if (!allowed || endpoint.length > 4096 || url.hostname !== "api.github.com" || url.hash || [...url.searchParams].some(([key, value]) => !queryAllowed(key, value))) throw new GitHubReadError("Endpoint fuera del contrato de lectura GitHub");
   const branch = /^\/(?:branches|rules\/branches)\/([^/?#]+)(?:\/protection)?$/.exec(tail)?.[1];
   if (branch && !lifecycleRef(decodeURIComponent(branch))) throw new GitHubReadError("Branch GitHub inválida");
@@ -97,6 +105,17 @@ export class GitHubReadClient {
  async json(endpoint: string, signal: AbortSignal): Promise<unknown> {
   const packet = await this.packet(endpoint, signal);
   if (packet.next) throw new GitHubReadError("Se esperaba un objeto sin paginación"); return packet.body;
+ }
+ /** El login del `gh` autenticado: la cuenta con la que OMI publica sus notas. Un marcador de OMI escrito por otra
+  * cuenta no es de OMI. Se lee una vez por runner; un fallo no se guarda. Viene de GitHub, no de un input: basta con
+  * que no esté vacío, mida hasta 100 y no traiga controles. Se compara siempre en minúsculas, como lo hace GitHub.
+  * Ej.: «Ada_Acme» es la misma cuenta que publicó un comentario como «ada_acme». */
+ async login(signal: AbortSignal): Promise<string> {
+  const runner = this.options.runner ?? boundedGitHubRunner, cached = logins.get(runner);
+  if (cached) return cached;
+  const body = await this.json("user", signal);
+  if (!record(body) || typeof body.login !== "string" || !body.login || body.login.length > 100 || /[\u0000-\u001f\u007f-\u009f]/.test(body.login)) throw new GitHubReadError("Cuenta GitHub autenticada desconocida");
+  logins.set(runner, body.login); return body.login;
  }
  async collection<S extends TSchema>(endpoint: string, schema: S, signal: AbortSignal, field?: string): Promise<Static<S>[]> {
   const items: Static<S>[] = []; const ids = new Set<string>(); let bytes = 0; let expectedTotal: number | undefined;

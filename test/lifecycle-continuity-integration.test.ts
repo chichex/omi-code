@@ -2,9 +2,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
-import type { Workflow } from "../src/harness/model.ts";
+import type { Workflow, WorkflowV2 } from "../src/harness/model.ts";
 import { autoContinuity, continuityFixture } from "./helpers/lifecycle-continuity.ts";
 import { continuityPauseLine } from "../src/harness/continuity-pause-text.ts";
+import { persistGhaReviewRequest } from "../src/harness/gha-review-io.ts";
+import type { LifecyclePorts } from "../src/tui/development-lifecycle.ts";
+import { fakeRunner } from "./helpers/runner.ts";
 
 function enabled(state: Workflow) {
  assert.ok(state.version === 2 && state.lifecycle.status === "enabled", "el host adoptó el PR recién publicado");
@@ -143,7 +146,7 @@ test("histórico con auto: restore, reload y árbol no adoptan ni consultan GitH
 });
 
 for (const outcome of ["pass", "unknown", "high", "outside", "cancel", "error", "missing-group", "restore"] as const) {
- test(`evaluador host auto ${outcome}: concede sólo código acotado, nunca push/merge`, async t => {
+ test(`evaluador host auto ${outcome}: sólo pass concede sin preguntar; si no, decide la persona (Dudas), nunca push/merge`, async t => {
   const { f, gh, head } = await continuityFixture(t, { historical: true, change: block => {
    block.continuity = { ...autoContinuity, land: "manual" }; block.review.mode = "auto"; block.corrections.mode = "auto";
   } });
@@ -165,12 +168,18 @@ for (const outcome of ["pass", "unknown", "high", "outside", "cancel", "error", 
   await f.command("adopt");
   const state = await f.state(), s = enabled(state);
   assert.equal(calls, 1, "usa el evaluador real conectado al modelo seleccionado, no texto remoto");
-  assert.equal(state.phase === "implement", outcome === "pass");
-  assert.equal(s.budget.roundsUsed, outcome === "pass" ? 1 : 0);
+  // #115: sin evaluación segura es una duda y, con Dudas = preguntarte, se le pregunta a la persona (acá dice que sí).
+  // Restaurar la sesión a mitad de la evaluación descarta todo: no hay a quién atribuir el sí.
+  const opened = outcome !== "restore";
+  assert.equal(state.phase === "implement", opened);
+  assert.equal(s.budget.roundsUsed, opened ? 1 : 0);
   if (outcome === "pass") {
    const round = s.corrections?.at(-1); assert.equal(round?.scopeSource, "policy"); assert.match(round?.authorityHash ?? "", /^[a-f0-9]{64}$/);
    assert.equal(state.steps.at(-1)?.red, null); assert.equal(state.steps.at(-1)?.commit, null, "TDD y commit siguen pendientes");
    assert.equal(f.prompts.filter(p => /Corregir .*hallazgo/.test(p)).length, 0, "riesgo/alcance verificados no fuerzan otro sí");
+  } else if (opened) {
+   assert.equal(s.corrections?.at(-1)?.scopeSource, "person", "el evaluador no concede: lo valida la persona");
+   assert.equal(f.prompts.filter(p => /Corregir .*hallazgo/.test(p)).length, 1);
   } else assert.equal(s.corrections?.length ?? 0, 0);
   assert.equal(f.remote.pushed.size, 0); assert.deepEqual(gh.mutations, []);
  });
@@ -203,22 +212,46 @@ for (const interruption of ["restore", "abort"] as const) {
  });
 }
 
-test("auto fix pausa un hallazgo ambiguo en vez de asumir alcance o riesgo", async t => {
+// #115: lo que el evaluador de corrección no da por seguro es una duda. Antes pausaba la cadena como «error».
+test("auto fix con un hallazgo ambiguo y Dudas = preguntarte: pregunta con el motivo; un no pausa sin «error» ni ronda", async t => {
  const { f, gh, head } = await continuityFixture(t, { historical: true, change: block => {
+  block.continuity = { ...autoContinuity }; block.review.mode = "auto"; block.corrections.mode = "auto";
+ } });
+ gh.inline.push({ id: 501, body: "Tal vez hay que migrar infraestructura compartida; falta información", commit_id: head, path: "value.cjs", line: 1 });
+ const confirm = f.context.ui.confirm.bind(f.context.ui);
+ f.context.ui.confirm = async (title, detail, options) => {
+  const previous = f.remote.confirmations;
+  if (/Corregir/.test(title)) f.remote.confirmations = false;
+  try { return await confirm(title, detail, options); } finally { f.remote.confirmations = previous; }
+ };
+ await f.command("adopt");
+ const state = await f.state(), s = enabled(state);
+ assert.equal(reviews(state).length, 1, "la cadena llegó a ingerir el hallazgo real de GitHub");
+ assert.equal(s.ledger.length, 1); assert.equal(s.budget.roundsUsed, 0);
+ assert.equal(s.corrections?.length ?? 0, 0, "sin el sí no hay ronda");
+ assert.ok(f.confirmationDetails.some(d => /El evaluador aislado no la dio por segura/.test(d)), "la pregunta dice por qué duda");
+ assert.equal(state.version === 2 && state.continuityPause?.reason, "declined", "un no de la persona, no un error");
+ assert.notEqual(state.phase, "implement"); assert.deepEqual(gh.mutations, []);
+ assert.equal(f.remote.pushed.size, 0);
+});
+
+test("auto fix con un hallazgo ambiguo y Dudas = decidir solo: corrige sin preguntar y lo anota en el PR", async t => {
+ const { f, gh, head } = await continuityFixture(t, { historical: true, rules: { dudas: "decidir", rendirse: "frenar", incierta: "frenar" }, change: block => {
   block.continuity = { ...autoContinuity }; block.review.mode = "auto"; block.corrections.mode = "auto";
  } });
  gh.inline.push({ id: 501, body: "Tal vez hay que migrar infraestructura compartida; falta información", commit_id: head, path: "value.cjs", line: 1 });
  await f.command("adopt");
  const state = await f.state(), s = enabled(state);
- assert.equal(reviews(state).length, 1, "la cadena llegó a ingerir el hallazgo real de GitHub");
- assert.equal(s.ledger.length, 1); assert.equal(s.budget.roundsUsed, 0);
- assert.equal(s.corrections?.length ?? 0, 0, "no hay ronda auto autorizada por texto remoto");
- assert.notEqual(state.phase, "implement"); assert.deepEqual(gh.mutations, []);
- assert.equal(f.remote.pushed.size, 0);
- assert.match(f.messages.join("\n"), /alcance|ambigu|información|humano|riesgo/i, "explica por qué espera a una persona");
+ assert.ok(!f.prompts.some(p => /Corregir 1 hallazgo/.test(p)), "decidir solo no pregunta");
+ const round = s.corrections?.at(-1);
+ assert.equal(round?.scopeSource, "decided"); assert.match(round?.authorityHash ?? "", /^[a-f0-9]{64}$/);
+ assert.equal(state.phase, "implement", "la ronda quedó abierta para el agente");
+ assert.equal(state.version === 2 && state.autonomy?.at(-1)?.brake, "correction-scope");
+ assert.equal(gh.notes.length, 1, "la decisión quedó anotada en el PR"); assert.match(gh.notes[0]!, /OMI decidió sola/);
+ assert.equal(f.remote.pushed.size, 0, "decidir la ronda no concede el push");
 });
 
-test("omi-code: Review GHA auto pide permiso humano de dispatch y rechazar no despacha", async t => {
+test("omi-code: Review GHA auto despacha sin pedir permiso, como cualquier repo (#115)", async t => {
  const { f, gh } = await continuityFixture(t, { repo: "chichex/omi-code", historical: true, change: block => {
   block.continuity = { ...autoContinuity }; block.review.mode = "auto";
   block.review.provider = { kind: "gha", workflow: "review.yml", ref: "main", contract: "omi-review-v1" };
@@ -230,10 +263,10 @@ test("omi-code: Review GHA auto pide permiso humano de dispatch y rechazar no de
   try { return await confirm(title, detail, options); } finally { f.remote.confirmations = previous; }
  };
  await f.command("adopt");
- assert.ok(f.prompts.some(p => /Review del PR/.test(p)), "la cadena alcanza la autorización humana de dispatch");
- assert.equal(reviews(await f.state()).length, 0);
- assert.deepEqual(gh.mutations, []);
- assert.equal(f.calls.filter(c => c.command === "gh" && (c.args.includes("dispatches") || c.args.includes("run"))).length, 0);
+ assert.ok(!f.prompts.some(p => /Review del PR/.test(p)), "review.mode auto no pide el sí del dispatch, tampoco en omi-code");
+ // El GitHub falso no corre el workflow: lo que importa es que la reserva la autorizó la política, no una persona.
+ const s = enabled(await f.state()), op = s.operations.find(o => o.kind === "review");
+ assert.equal(s.decisions.find(d => d.id === op?.decisionId)?.source, "policy", "el dispatch lo autorizó review.mode auto");
 });
 
 test("Review manual espera comando; el comando explícito luego encadena Land y Ship", async t => {
@@ -249,7 +282,7 @@ test("Review manual espera comando; el comando explícito luego encadena Land y 
  assert.equal(enabled(await f.state()).completion?.outcome, "not-applicable");
 });
 
-test("omi-code: cadena auto llega a Land pero merge sigue humano", async t => {
+test("omi-code: con Land automático mergea sin preguntar (#115)", async t => {
  const { f, gh, head } = await continuityFixture(t, { repo: "chichex/omi-code", historical: true, change: block => {
   block.continuity = { ...autoContinuity }; block.review.mode = "auto"; block.land.mode = "auto";
  } });
@@ -262,11 +295,9 @@ test("omi-code: cadena auto llega a Land pero merge sigue humano", async t => {
  };
  await f.command("adopt");
  assert.equal(reviews(await f.state()).length, 1);
- assert.ok(f.prompts.some(p => /Mergear el PR/.test(p)), "no detener antes de alcanzar el permiso bajo prueba");
- assert.equal(gh.pull.merged, false); assert.equal(gh.mutations.filter(args => args.includes("PUT")).length, 0);
- const prompts = f.prompts.length;
- await f.emit("agent_before_settle", {});
- assert.equal(f.prompts.length, prompts, "no vuelve a ofrecer el merge rechazado");
+ assert.ok(!f.prompts.some(p => /Mergear el PR/.test(p)), "Land auto no pregunta antes de mergear, tampoco en omi-code");
+ assert.equal(gh.pull.merged, true); assert.equal(gh.mutations.filter(args => args.includes("PUT")).length, 1);
+ assert.equal(enabled(await f.state()).completion?.outcome, "not-applicable");
 });
 
 test("riesgo alto con Land en riesgo bajo: marca listo, no mergea y pausa sin «efecto incierto»", async t => {
@@ -310,4 +341,78 @@ for (const risk of ["low", "high"] as const) test(`checks en rojo con riesgo ${r
  assert.deepEqual(pause && { reason: pause.reason, stage: pause.stage }, { reason: "land-not-ready", stage: "land" }, "la causa son los checks, no el riesgo");
  assert.match(pause?.detail ?? "", /checks pendientes\/fallidos/);
  assert.doesNotMatch(continuityPauseLine(pause!), /GitHub/, "no sugiere mergear afuera");
+});
+
+test("Al rendirse = seguir: sin rondas, los hallazgos quedan anotados y Land mergea igual (#115)", async t => {
+ const { f, gh, head } = await continuityFixture(t, { historical: true, rules: { dudas: "preguntar", rendirse: "seguir", incierta: "frenar" }, change: block => {
+  block.continuity = { ...autoContinuity }; block.review.mode = "auto"; block.land.mode = "auto"; block.corrections.maxRounds = 0;
+ } });
+ gh.inline.push({ id: 501, body: "Renombrar la variable para que se lea mejor", commit_id: head, path: "value.cjs", line: 1 });
+ gh.reviews.push({ id: 601, login: "ada", state: "APPROVED", commit_id: head, body: "" });
+ await f.command("adopt");
+ const state = await f.state(), s = enabled(state);
+ assert.equal(s.ledger[0]?.dispositions.at(-1)?.status, "deferred", "el hallazgo queda para después, no se pierde");
+ assert.equal(gh.pull.merged, true, "pasa a Land y mergea con su permiso");
+ assert.equal(state.version === 2 && state.autonomy?.[0]?.brake, "rounds-exhausted");
+ assert.ok(gh.notes.some(n => /Intentos agotados \(Al rendirse: seguir\)/.test(n)), "lo anota en el PR");
+});
+
+test("Al rendirse = frenar: sin rondas pausa como siempre y no mergea", async t => {
+ const { f, gh, head } = await continuityFixture(t, { historical: true, rules: { dudas: "preguntar", rendirse: "frenar", incierta: "frenar" }, change: block => {
+  block.continuity = { ...autoContinuity }; block.review.mode = "auto"; block.land.mode = "auto"; block.corrections.maxRounds = 0;
+ } });
+ gh.inline.push({ id: 501, body: "Renombrar la variable para que se lea mejor", commit_id: head, path: "value.cjs", line: 1 });
+ gh.reviews.push({ id: 601, login: "ada", state: "APPROVED", commit_id: head, body: "" });
+ await f.command("adopt");
+ const state = await f.state();
+ assert.equal(state.version === 2 && state.continuityPause?.reason, "rounds-exhausted");
+ assert.equal(gh.pull.merged, false); assert.deepEqual(gh.notes, []);
+});
+
+// Review GHA cuyo material no entra: el recibo la cierra como fallida (no incierta), con su motivo.
+function tooBigGhaReview(checkout: Parameters<typeof persistGhaReviewRequest>[0]): NonNullable<LifecyclePorts["ghaReview"]> {
+ return (state: WorkflowV2, id: string) => {
+  const s = enabled(state), op = s.operations.find(o => o.id === id)!, subject = s.subjects.find(x => x.id === op.subjectId)!, workflowSha = "e".repeat(40);
+  const request = { repo: s.root.repo, pr: subject.number, headSha: subject.headSha, baseSha: subject.baseSha, correlationId: op.correlationId, createdAfter: new Date(Date.parse(op.history[0]!.at) - 300000).toISOString(), workflow: { id: 7, path: ".github/workflows/claude-review.yml", ref: "main", sha: workflowSha } };
+  const run = { id: 1001, workflow_id: 7, path: request.workflow.path, head_sha: workflowSha, head_branch: "main", event: "workflow_dispatch", display_title: `omi-review-v1 PR #${subject.number} ${op.correlationId}`, run_attempt: 1, status: "completed", conclusion: "success", created_at: new Date().toISOString(), repository: { full_name: s.root.repo } };
+  let clock = 0;
+  return { request, ports: { runner: fakeRunner(), timeoutSeconds: 60, now: () => clock, wait: async () => { clock += 10000; }, signal: AbortSignal.timeout(10000), beforeDispatch: async () => {},
+   recordRequest: input => persistGhaReviewRequest(checkout, 42, id, input), listRuns: async () => [run],
+   loadArtifact: async () => JSON.stringify({ version: 1, contract: "omi-review-v1", repo: request.repo, pr: request.pr, headSha: request.headSha, baseSha: request.baseSha, diffBaseSha: request.baseSha, workflowSha, materialHash: "f".repeat(64), correlationId: request.correlationId, runId: 1001, runAttempt: 1, fileCount: 24, materialComplete: false, state: "incomplete", verdict: "unknown", findings: [] }),
+   currentSubject: async () => ({ repo: request.repo, pr: request.pr, headSha: request.headSha, baseSha: request.baseSha }) } };
+ };
+}
+// Review #118: el catch que reintenta sólo traga el fallo de una operación que cerró ESTE intento. Un no al reintento no lo es.
+test("Intentos repite una Review que falló; un no al reintento pausa como un no y no queda como decisión de OMI", async t => {
+ let ports: LifecyclePorts["ghaReview"];
+ const { f } = await continuityFixture(t, { historical: true, attempts: 2, lifecycle: { ghaReview: (state, id) => ports?.(state, id) }, change: block => {
+  block.continuity = { ...autoContinuity, land: "manual" };
+  block.review = { mode: "ask", provider: { kind: "gha", workflow: "claude-review.yml", ref: "main", contract: "omi-review-v1" }, timeoutSeconds: 60 };
+ } });
+ ports = tooBigGhaReview(f.checkout);
+ const confirm = f.context.ui.confirm.bind(f.context.ui); let asked = 0;
+ f.context.ui.confirm = async (title, detail, options) => /^Review del PR/.test(title) && ++asked > 1 ? false : confirm(title, detail, options);
+ await f.command("adopt");
+ const state = await f.state(), s = enabled(state);
+ assert.equal(asked, 2, "Intentos repitió la Review fallida y pidió su sí");
+ assert.deepEqual(s.operations.filter(o => o.kind === "review").map(o => o.status === "confirmed" && o.receipt.outcome), ["failed"], "el no no reservó otra Review");
+ assert.equal(state.version === 2 && state.continuityPause?.reason, "declined", "pausa como un no, no como sin progreso");
+ assert.deepEqual(state.version === 2 && state.autonomy?.map(e => e.brake), ["operation-failed"], "sólo el fallo real se anota como decisión de OMI");
+ assert.match(state.version === 2 ? state.autonomy?.[0]?.detail ?? "" : "", /quedó cerrada como fallida/);
+});
+
+// Review #118: lo decidido antes del PR ya va en su cuerpo. Al publicarse queda anotado: no se repite como comentario.
+test("una decisión previa al PR va en su cuerpo y no se repite en comentarios; sólo la posterior al PR comenta", async t => {
+ const { f, gh, head } = await continuityFixture(t, { rules: { dudas: "decidir", rendirse: "seguir", incierta: "frenar" }, change: block => {
+  block.continuity = { ...autoContinuity }; block.review.mode = "auto"; block.land.mode = "auto"; block.corrections.maxRounds = 0;
+ } });
+ await f.action({ action: "pause", reason: "No sé si tocar la configuración compartida" });
+ gh.inline.push({ id: 501, body: "Renombrar la variable para que se lea mejor", commit_id: head, path: "value.cjs", line: 1 });
+ gh.reviews.push({ id: 601, login: "ada", state: "APPROVED", commit_id: head, body: "" });
+ await f.command("pr");
+ const state = await f.state();
+ assert.match(f.remote.prBody, /## Decisiones que tomó OMI[\s\S]*El agente quería pausar/, "la decisión previa va en el cuerpo del PR");
+ assert.deepEqual(state.version === 2 && state.autonomy?.map(e => [e.brake, e.noted]), [["pause", true], ["rounds-exhausted", true]]);
+ assert.equal(gh.notes.length, 1, "un solo comentario: el de la decisión posterior al PR"); assert.match(gh.notes[0]!, /Intentos agotados/);
+ assert.equal(gh.pull.merged, true);
 });

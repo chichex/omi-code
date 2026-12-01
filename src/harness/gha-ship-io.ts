@@ -17,6 +17,14 @@ export interface GhaShipIOOptions {
  downloadAsset?: GhaShipDeps["downloadAsset"]; downloadArtifact?: (id: number, signal: AbortSignal) => Promise<Buffer>;
  beforeDispatch?: GhaShipDeps["beforeDispatch"]; recordRequest?: GhaShipDeps["recordRequest"]; verifyProbes?: GhaShipDeps["verifyProbes"]; workflowStore?: GhaShipDeps["workflowStore"];
 }
+/** El único artefacto `expectedName` del run, de ese run y attempt, y su archivo; lo comparten Ship y su rollback. */
+export async function shipArtifact(client: GitHubReadClient, runValue: unknown, expectedName: string, filename: "ship.json" | "omi-release-plan.json", signal: AbortSignal, download?: GhaShipIOOptions["downloadArtifact"]) {
+ const run = githubChecked(GhaRunSchema, runValue);
+ const all = await client.collection(`repos/${client.repo}/actions/runs/${run.id}/artifacts`, Artifact, signal, "artifacts"); const matching = all.filter(a => a.name === expectedName), found = matching[0];
+ lifecycleAssert(matching.length === 1 && found && !found.expired && found.workflow_run.id === run.id && found.workflow_run.head_sha === run.head_sha, "artefacto Ship/plan ausente/duplicado/de otro run");
+ const bytes = await (download ? download(found.id, signal) : githubBinary(client.repo, "artifact", found.id, 8 * 1024 * 1024, signal));
+ return readReceiptZip(bytes, filename, found.digest, signal);
+}
 export function createGhaShipPorts(original: unknown, operationId: string, options: GhaShipIOOptions): GhaShipDeps {
  const c = shipContext(original, operationId), client = options.client; lifecycleAssert(client.repo === c.s.root.repo && c.target.provider.kind === "gha", "cliente/proveedor ajenos a Ship");
  const provider = c.target.provider, assets = new Map<number, { name: string; size: number }>(); let downloaded = 0;
@@ -26,13 +34,7 @@ export function createGhaShipPorts(original: unknown, operationId: string, optio
   if (refresh) workflow = undefined;
   return workflow ??= await trustedWorkflow(client, provider.workflow, provider.ref, signal);
  };
- async function artifact(runValue: unknown, expectedName: string, filename: "ship.json" | "omi-release-plan.json", signal: AbortSignal) {
-  const run = githubChecked(GhaRunSchema, runValue);
-  const all = await client.collection(`repos/${client.repo}/actions/runs/${run.id}/artifacts`, Artifact, signal, "artifacts"); const matching = all.filter(a => a.name === expectedName), found = matching[0];
-  lifecycleAssert(matching.length === 1 && found && !found.expired && found.workflow_run.id === run.id && found.workflow_run.head_sha === run.head_sha, "artefacto Ship/plan ausente/duplicado/de otro run");
-  const bytes = await (options.downloadArtifact ? options.downloadArtifact(found.id, signal) : githubBinary(client.repo, "artifact", found.id, 8 * 1024 * 1024, signal));
-  return readReceiptZip(bytes, filename, found.digest, signal);
- }
+ const artifact = (runValue: unknown, expectedName: string, filename: "ship.json" | "omi-release-plan.json", signal: AbortSignal) => shipArtifact(client, runValue, expectedName, filename, signal, options.downloadArtifact);
  const config: GhaShipDeps = {
   signal: options.signal, timeoutSeconds: c.target.timeoutSeconds, now: options.now ?? (() => performance.now()), wait: options.wait ?? ((ms, signal) => sleep(ms, undefined, { signal })), workflow: getWorkflow,
   ...(options.runner ? { runner: options.runner } : {}), ...(options.beforeDispatch ? { beforeDispatch: options.beforeDispatch } : {}), ...(options.recordRequest ? { recordRequest: options.recordRequest } : {}), ...(options.verifyProbes ? { verifyProbes: options.verifyProbes } : {}), ...(options.workflowStore ? { workflowStore: options.workflowStore } : {}),

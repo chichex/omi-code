@@ -1,5 +1,5 @@
 // Recomendaciones del onboarding lifecycle: qué falta o qué conviene según la config y lo detectado.
-// Puras y sin efectos: recomendar no cambia la config ni concede permisos; sólo motiva ofrecer el wizard.
+// Puras y sin efectos: recomendar no cambia la config ni concede permisos; sólo motiva ofrecer /omi-foundations.
 import { REVIEW_CONTRACT } from "./gha-review-contract.ts";
 import type { LifecycleConfig } from "./lifecycle-config.ts";
 import type { LifecycleDetection, ReviewTuning } from "./lifecycle-detect.ts";
@@ -12,7 +12,7 @@ const MAX_REVIEW_WORKFLOWS = 4;
 
 export interface ReviewCandidate { file: string; tuning: ReviewTuning }
 /** Workflows que declaran omi-review-v1, con el model/effort que acepta cada uno, en el orden del detector y acotados para una tanda.
- * Sin los que exigen model o effort sin default: el wizard puede no fijarlos y GitHub rechazaría el dispatch. */
+ * Sin los que exigen model o effort sin default: /omi-foundations puede no fijarlos y GitHub rechazaría el dispatch. */
 export function reviewCandidates(detection: LifecycleDetection | undefined): ReviewCandidate[] {
  return (detection?.workflows ?? []).flatMap(w => w.contract === REVIEW_CONTRACT && !w.tuning.required ? [{ file: w.file, tuning: w.tuning }] : []).slice(0, MAX_REVIEW_WORKFLOWS);
 }

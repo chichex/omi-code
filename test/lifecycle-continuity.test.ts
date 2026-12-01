@@ -298,3 +298,90 @@ test("unsettledHint nombra el comando que reconcilia cada operación sin cerrar,
  s.operations = [op]; s.segments = [{ id: "operation:review1", owner: "muerta", mode: "active", elapsedMilliseconds: 5, chargedMilliseconds: 5 }];
  assert.match(unsettledHint(s) ?? "", /actividad/i);
 });
+
+// #115: los frenos fijos post-PR leen las reglas de Foundations; sin reglas, lo de siempre (frenar).
+const rules = (change: Partial<import("../src/harness/process-rules.ts").ProcessRules> = {}) => ({ dudas: "preguntar", rendirse: "frenar", incierta: "frenar", intentos: null, ...change } as const);
+function humanRequired(i: ContinuityInput) {
+ finding(i); const s = enabled(i), f = s.ledger[0]!;
+ f.dispositions.push({ findingId: f.id, subjectId: "head1", observationHash: f.observations.at(-1)!.hash, observationSequence: 1, status: "human-required", evidenceIds: [], reason: "Decide una persona", at });
+}
+test("human-required lee Dudas: preguntarte pausa; decidir solo corrige y lo marca como duda", () => {
+ const i = reviewed(); humanRequired(i);
+ pause(i, "human-required"); pause({ ...i, rules: rules() }, "human-required");
+ assert.deepEqual(select({ ...i, rules: rules({ dudas: "decidir" }) }), { kind: "action", action: "fix", stage: "fix", mode: "auto", doubt: "human-required" });
+});
+test("rounds-exhausted y budget-exhausted leen Al rendirse: frenar pausa; seguir pasa a Land; salvo security frena ante un crítico", () => {
+ const i = reviewed(); finding(i); const s = enabled(i);
+ s.budget.roundsUsed = s.pins[0]!.accepted.block.corrections.maxRounds;
+ pause(i, "rounds-exhausted"); pause({ ...i, rules: rules() }, "rounds-exhausted");
+ assert.deepEqual(select({ ...i, rules: rules({ rendirse: "seguir" }) }), { kind: "give-up", reason: "rounds-exhausted", stage: "land" });
+ assert.deepEqual(select({ ...i, rules: rules({ rendirse: "seguir_salvo_security" }) }).kind, "give-up");
+ s.ledger[0]!.observations.at(-1)!.severity = "critical";
+ pause({ ...i, rules: rules({ rendirse: "seguir_salvo_security" }) }, "rounds-exhausted");
+ const b = reviewed(); finding(b); const sb = enabled(b);
+ sb.budget.attemptsUsed = sb.pins[0]!.accepted.block.budget.maxAttempts;
+ pause(b, "budget-exhausted");
+ assert.deepEqual(select({ ...b, rules: rules({ rendirse: "seguir" }) }), { kind: "give-up", reason: "budget-exhausted", stage: "land" });
+});
+test("operation-failed lee Intentos: sin Intentos pausa como siempre; con Intentos repite hasta agotarlos", () => {
+ const i = reviewed(), s = enabled(i), review = s.operations[0]!;
+ if (review.status !== "confirmed") throw new Error("fixture");
+ review.receipt.outcome = "failed";
+ pause(i, "operation-failed"); pause({ ...i, rules: rules({ intentos: 0 }) }, "operation-failed");
+ action({ ...i, rules: rules({ intentos: 1 }) }, "review");
+ s.operations.push({ ...review, id: "review2", correlationId: "correlation2", retryOf: "review1" });
+ pause({ ...i, rules: rules({ intentos: 1 }) }, "operation-failed");
+ action({ ...i, rules: rules({ intentos: 2 }) }, "review");
+});
+test("la Review que no corre, sin intentos: frenar pausa; seguir la salta y Land sigue sin Review (#115)", () => {
+ const i = reviewed(), s = enabled(i), review = s.operations[0]!;
+ if (review.status !== "confirmed") throw new Error("fixture");
+ review.receipt.outcome = "failed";
+ pause({ ...i, rules: rules({ intentos: 0 }) }, "operation-failed");
+ assert.deepEqual(select({ ...i, rules: rules({ intentos: 0, rendirse: "seguir" }) }), { kind: "give-up", reason: "review-failed", stage: "land" });
+ s.reviewSkips = [{ subjectId: "head1", operationId: "review1", reason: "no corrió", at }];
+ action({ ...i, rules: rules({ intentos: 0, rendirse: "seguir" }) }, "land");
+});
+test("acción incierta: frenar pausa; repetir da por fallida la ilegible (acotada por Intentos) y relee la pendiente sin repetirla (#115)", async () => {
+ const { markLifecycleUnknown } = await import("../src/harness/lifecycle-state.ts");
+ const i = input(), s = enabled(i);
+ const intent = { id: "review1", key: "review1", kind: "review", subjectId: "head1", targetId: null, correlationId: "correlation1", retryOf: null };
+ const pending = reserveLifecycleOperation(s, intent, { id: "decision1", kind: "review", subjectId: "head1", targetId: null, configHash: s.pinHash, source: "person", at }, "owner", at);
+ const withPending = { ...i, workflow: { ...i.workflow, lifecycle: pending } };
+ pause(withPending, "operation-unsettled");
+ action({ ...withPending, rules: rules({ incierta: "repetir", intentos: 2 }) }, "review");
+ const unreadable = { ...i, workflow: { ...i.workflow, lifecycle: markLifecycleUnknown(pending, "review1", "GitHub no responde", at) } };
+ pause(unreadable, "operation-unsettled"); pause({ ...unreadable, rules: rules({ incierta: "frenar", intentos: 2 }) }, "operation-unsettled");
+ assert.deepEqual(select({ ...unreadable, rules: rules({ incierta: "repetir", intentos: 2 }) }), { kind: "assume-failed", operationId: "review1", stage: "review" });
+ pause({ ...unreadable, rules: rules({ incierta: "repetir", intentos: 0 }) }, "operation-unsettled");
+});
+// Review #118: «Todo automático» guarda repetir sin Intentos. Sin Intentos, repetir usa las rondas post-PR del pin (2 por defecto).
+test("Acción incierta = repetir sin Intentos: repite tantas veces como rondas post-PR tiene el pin; sin reglas nuevas, ninguna", async () => {
+ const { markLifecycleUnknown } = await import("../src/harness/lifecycle-state.ts");
+ const auto = rules({ dudas: "decidir", rendirse: "seguir", incierta: "repetir" });
+ const i = input(), s = enabled(i);
+ const intent = { id: "review1", key: "review1", kind: "review", subjectId: "head1", targetId: null, correlationId: "correlation1", retryOf: null };
+ const pending = reserveLifecycleOperation(s, intent, { id: "decision1", kind: "review", subjectId: "head1", targetId: null, configHash: s.pinHash, source: "person", at }, "owner", at);
+ const unreadable = { ...i, workflow: { ...i.workflow, lifecycle: markLifecycleUnknown(pending, "review1", "GitHub no responde", at) } };
+ assert.deepEqual(select({ ...unreadable, rules: auto }), { kind: "assume-failed", operationId: "review1", stage: "review" }, "antes frenaba: 0 reintentos");
+ pause({ ...unreadable, rules: rules() }, "operation-unsettled");
+ const failed = reviewed(), review = enabled(failed).operations[0]!;
+ if (review.status !== "confirmed") throw new Error("fixture");
+ review.receipt.outcome = "failed";
+ action({ ...failed, rules: auto }, "review");
+ pause({ ...failed, rules: rules() }, "operation-failed");
+ enabled(failed).operations.push({ ...review, id: "review2", correlationId: "correlation2", retryOf: "review1" }, { ...review, id: "review3", correlationId: "correlation3", retryOf: "review2" });
+ assert.deepEqual(select({ ...failed, rules: auto }), { kind: "give-up", reason: "review-failed", stage: "land" }, "agotó las 2 rondas: Al rendirse = seguir salta la Review");
+});
+// Review #118: el host sólo trata como fallo de Intentos el de una operación que cerró el intento (reservada o reconciliada en él).
+test("failedInAttempt: sólo la operación que el intento cerró como fallida; un error sin operación nueva (presupuesto, un no) no lo es", () => {
+ const { failedInAttempt, settledOperations } = module!;
+ const i = reviewed(), s = enabled(i), review = s.operations[0]!, retry = rules({ intentos: 2 });
+ if (review.status !== "confirmed") throw new Error("fixture");
+ review.receipt.outcome = "failed";
+ assert.equal(failedInAttempt(settledOperations(undefined), s, retry), true, "la Review que falló en este intento");
+ assert.equal(failedInAttempt(settledOperations(s), s, retry), false, "ya había fallado antes: el error es de otra cosa, por ejemplo el presupuesto");
+ assert.equal(failedInAttempt(settledOperations(undefined), s, rules()), false, "sin reintentos no hay nada que repetir");
+ const pending = { ...s, operations: [{ ...review, status: "pending" as const }] };
+ assert.equal(failedInAttempt(settledOperations(pending as typeof s), s, retry), true, "una pendiente que el intento reconcilió como fallida también");
+});
