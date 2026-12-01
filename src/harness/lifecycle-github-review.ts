@@ -5,6 +5,7 @@ import { ExpectedReviewSchema, PullSchema, ReviewSchema, CommentSchema, InlineSc
 import { readGitHubProtection, unknownProtection, type GitHubProtection, type RequiredGitHubCheck } from "./lifecycle-github-protection.ts";
 import { lifecycleRef } from "./lifecycle-config.ts";
 import { effectiveGitHubReviews } from "./github-review-opinions.ts";
+import { reviewerFinding } from "./github-findings.ts";
 export { GitHubReadClient, GitHubReadError, MAX_GITHUB_READ_BYTES };
 export interface GitHubFindingObservation {
  externalId: string; source: "review" | "inline" | "comment"; reviewer: string | null; body: string;
@@ -74,7 +75,9 @@ async function collectGitHubReview(client: GitHubReadClient, input: unknown, con
   result.protection = await readGitHubProtection(client, expected.base, extraChecks, signal);
   result.inlineComments = inline.map(comment => inlineObservation(comment, expected.headSha));
   result.comments = comments.map(comment => ({ externalId: String(comment.id), source: "comment", reviewer: comment.user?.login ?? null, body: comment.body, commitSha: null, binding: "unbound", path: null, line: null, resolved: null, outdated: false }));
-  result.findings = [...result.inlineComments, ...result.comments, ...result.reviews.filter(review => review.body.trim()).map(review => ({ externalId: String(review.id), source: "review" as const, reviewer: review.user?.login ?? null, body: review.body, commitSha: review.commit_id, binding: review.commit_id === expected.headSha ? "head" as const : "outdated" as const, path: null, line: null, resolved: null, outdated: review.commit_id !== expected.headSha }))];
+  const reviewBodies = result.reviews.filter(review => review.body.trim()).map(review => ({ externalId: String(review.id), source: "review" as const, reviewer: review.user?.login ?? null, body: review.body, commitSha: review.commit_id, binding: review.commit_id === expected.headSha ? "head" as const : "outdated" as const, path: null, line: null, resolved: null, outdated: review.commit_id !== expected.headSha }));
+  // Hallazgo = lo escribió un revisor configurado y no es una nota de OMI (#115). Land relee con este mismo filtro.
+  result.findings = [...result.inlineComments, ...result.comments, ...reviewBodies].filter(finding => reviewerFinding(reviewers, finding.reviewer, finding.body));
   result.checks = observedChecks(statuses, runs, expected.headSha);
   const after = githubChecked(PullSchema, await client.json(pr, signal)); pullIdentity(after, expected);
   if (after.state !== before.state || after.merged !== before.merged || after.draft !== before.draft) throw new GitHubReadError("Cambió el PR durante la lectura");

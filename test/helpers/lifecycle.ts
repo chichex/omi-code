@@ -31,7 +31,12 @@ export async function acceptLifecycleConfig(kb: MemoryKb, home: string, cwd: str
 }
 export interface FakePull { number: number; branch: string; draft: boolean; merged: boolean; mergeSha: string | null; head: () => string; base: string }
 export interface FakeGitHub {
-	pull: FakePull; inline: { id: number; body: string; commit_id: string; path: string; line: number }[]; reviews: { id: number; login: string; state: string; commit_id: string; body: string }[];
+	pull: FakePull;
+	/** Comentarios inline del PR; por defecto los escribe ada, la revisora del fixture. */
+	inline: { id: number; body: string; commit_id: string; path: string; line: number; login?: string }[]; reviews: { id: number; login: string; state: string; commit_id: string; body: string }[];
+	/** Comentarios del PR (`issues/<n>/comments`) con su autor. Los que OMI publica (`notes`) también aparecen acá,
+	 * como del autor del PR: OMI comenta con la cuenta de `gh`, la misma que abrió el PR. */
+	comments: { id: number; login: string; body: string }[];
 	checks: { id: number; name: string; app: number; conclusion: string }[]; mutations: string[][]; reads: string[];
 	/** Efectos que no ocurren (la respuesta se pierde antes de aplicarse): el merge o el paso a listo. */
 	drop: { merge: boolean; ready: boolean };
@@ -48,7 +53,7 @@ const json = (body: unknown, status = 200) => ({ code: status === 200 ? 0 : 1, s
 export function fakeGitHub(repo: string, root: string, pull: Omit<FakePull, "head" | "base"> & { head?: () => string }): FakeGitHub {
 	const base = execFileSync("git", ["rev-parse", "main"], { cwd: root, encoding: "utf8" }).trim();
 	const head = pull.head ?? (() => execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim());
-	const gh: FakeGitHub = { pull: { ...pull, head, base }, inline: [], reviews: [], checks: [{ id: 1001, name: "cierre", app: 15368, conclusion: "success" }], mutations: [], reads: [], drop: { merge: false, ready: false }, notes: [], issues: [], mergeAs: undefined, handle: () => undefined };
+	const gh: FakeGitHub = { pull: { ...pull, head, base }, inline: [], reviews: [], comments: [], checks: [{ id: 1001, name: "cierre", app: 15368, conclusion: "success" }], mutations: [], reads: [], drop: { merge: false, ready: false }, notes: [], issues: [], mergeAs: undefined, handle: () => undefined };
 	const pr = () => ({ number: gh.pull.number, state: gh.pull.merged ? "closed" : "open", draft: gh.pull.draft, merged: gh.pull.merged, merge_commit_sha: gh.pull.mergeSha, merged_at: gh.pull.merged ? AT : null, mergeable: true, mergeable_state: "clean", user: { login: "author" },
 		head: { sha: gh.pull.head(), ref: gh.pull.branch, repo: { full_name: repo } }, base: { sha: gh.pull.base, ref: "main", repo: { full_name: repo } } });
 	gh.handle = (args, input) => {
@@ -62,7 +67,10 @@ export function fakeGitHub(repo: string, root: string, pull: Omit<FakePull, "hea
 		const endpoint = args.find(a => a.startsWith("repos/")) ?? "";
 		if (method !== "GET") {
 			gh.mutations.push(args);
-			if (method === "POST" && endpoint === `repos/${repo}/issues/${gh.pull.number}/comments`) { gh.notes.push(String(JSON.parse(input ?? "{}").body)); return { stdout: JSON.stringify({ id: gh.notes.length }) }; }
+			if (method === "POST" && endpoint === `repos/${repo}/issues/${gh.pull.number}/comments`) {
+				const body = String(JSON.parse(input ?? "{}").body), id = 9000 + gh.notes.length + 1;
+				gh.notes.push(body); gh.comments.push({ id, login: "author", body }); return { stdout: JSON.stringify({ id }) };
+			}
 			if (method === "PUT" && endpoint === `repos/${repo}/pulls/${gh.pull.number}/merge`) { if (gh.drop.merge) throw new Error("respuesta perdida"); gh.pull.merged = true; gh.pull.mergeSha = gh.mergeAs ?? "f".repeat(40); return { stdout: JSON.stringify({ merged: true, sha: gh.pull.mergeSha, message: "merged" }) }; }
 			return { code: 1, stdout: "" };
 		}
@@ -72,8 +80,9 @@ export function fakeGitHub(repo: string, root: string, pull: Omit<FakePull, "hea
 		if (path === prefix) return json({ full_name: repo, default_branch: "main", allow_squash_merge: true, allow_merge_commit: true, allow_rebase_merge: true, permissions: { push: true, admin: false } });
 		if (path === `${prefix}/pulls/${number}`) return json(pr());
 		if (path === `${prefix}/pulls/${number}/reviews`) return json(gh.reviews.map(r => ({ id: r.id, user: { login: r.login }, state: r.state, commit_id: r.commit_id, submitted_at: AT, body: r.body })));
-		if (path === `${prefix}/pulls/${number}/comments`) return json(gh.inline.map(c => ({ ...c, user: { login: "ada" }, created_at: AT, updated_at: AT })));
-		if (path === `${prefix}/issues/${number}/comments` || path.endsWith("/statuses") || path === `${prefix}/rules/branches/main`) return json([]);
+		if (path === `${prefix}/pulls/${number}/comments`) return json(gh.inline.map(({ login, ...c }) => ({ ...c, user: { login: login ?? "ada" }, created_at: AT, updated_at: AT })));
+		if (path === `${prefix}/issues/${number}/comments`) return json(gh.comments.map(c => ({ id: c.id, user: { login: c.login }, body: c.body, created_at: AT, updated_at: AT })));
+		if (path.endsWith("/statuses") || path === `${prefix}/rules/branches/main`) return json([]);
 		if (path.endsWith("/check-runs")) return json({ total_count: gh.checks.length, check_runs: gh.checks.map(c => ({ id: c.id, name: c.name, head_sha: gh.pull.head(), status: "completed", conclusion: c.conclusion, app: { id: c.app } })) });
 		if (path === `${prefix}/branches/main/protection`) return json({ url: `https://api.github.com/${prefix}/branches/main/protection`, required_status_checks: { strict: false, checks: [{ context: "cierre", app_id: 15368 }], contexts: ["cierre"] }, required_pull_request_reviews: { required_approving_review_count: 1 } });
 		if (path === `${prefix}/branches/main`) return json({ name: "main", protected: true, commit: { sha: gh.pull.base } });

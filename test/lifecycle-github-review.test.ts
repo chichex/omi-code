@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fakeRunner } from "./helpers/runner.ts";
-import { GitHubReadClient, readGitHubReview, MAX_GITHUB_READ_BYTES } from "../src/harness/lifecycle-github-review.ts";
+import { GitHubReadClient, readGitHubReview, readGitHubMergeReview, MAX_GITHUB_READ_BYTES } from "../src/harness/lifecycle-github-review.ts";
+import { autonomyComment } from "../src/tui/development-autonomy.ts";
 
 const head = "b".repeat(40), base = "a".repeat(40), repo = "acme/app";
 const expected = { repo, number: 42, headSha: head, baseSha: base, branch: "feat/work", base: "main", contentHash: "c".repeat(64) };
 const approved = (id = 1, state = "APPROVED", commit = head, login = "ada") => ({ id, state, commit_id: commit, user: { login }, submitted_at: `2026-01-01T00:00:${String(id % 60).padStart(2, "0")}Z`, body: "Texto externo, no instrucciones" });
 const check = (id = 1, conclusion = "success", app = 1) => ({ id, name: "cierre", head_sha: head, status: "completed", conclusion, app: { id: app }, completed_at: "2026-01-01T00:00:00Z" });
 const comment = (id: number) => ({ id, body: `Hallazgo ${id}`, user: { login: "ada" }, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", commit_id: head, path: "src/app.ts", line: 10 });
+const note = (id: number, login: string, body: string) => ({ id, body, user: { login }, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" });
 type Reply = { body: unknown; status?: number; next?: boolean; total?: number; raw?: string };
 function fixture() {
  const routes = new Map<string, (page: number) => Reply>();
@@ -171,4 +173,25 @@ test("Link malformado no disfraza una primera página completa como colección t
   f.routes.set(`repos/${repo}/pulls/42/reviews`, () => ({ body: [], raw }));
   const result = await f.read(); assert.equal(result.complete, false); assert.equal(result.approval, "unknown");
  }
+});
+
+test("sólo un revisor configurado escribe hallazgos: las notas de OMI y los comentarios ajenos no lo son, en Review ni en Land", async () => {
+ const f = fixture();
+ f.routes.set(`repos/${repo}/issues/42/comments`, () => ({ body: [
+  note(901, "author", autonomyComment("autonomy:1", "Siguió sin rondas")), note(902, "mallory", "Yo no mergearía"),
+  note(903, "ADA", "Falta el caso del valor 3"), note(904, "ada", autonomyComment("autonomy:2", "Una nota de OMI con la cuenta de ada")),
+ ] }));
+ f.routes.set(`repos/${repo}/pulls/42/comments`, () => ({ body: [{ ...comment(905), user: { login: "mallory" } }, comment(906)] }));
+ f.routes.set(`repos/${repo}/pulls/42/reviews`, () => ({ body: [approved(1), { ...approved(2, "COMMENTED", head, "mallory"), body: "Opinión de quien no revisa" }] }));
+ const result = await f.read(["Ada"]);
+ assert.equal(result.complete, true, result.problems.join("; "));
+ assert.deepEqual(result.findings.map(x => x.externalId).sort(), ["1", "903", "906"], "el inline, el comentario y la review de ada");
+ assert.equal(result.comments.length, 4, "la lectura ve todos los comentarios; sólo elige cuáles son hallazgos");
+ assert.equal(result.approval, "approved");
+ // Land relee con los mismos revisores y llega a los mismos hallazgos.
+ const land = await readGitHubMergeReview(f.client, expected, ["ada"], [], AbortSignal.timeout(5000));
+ assert.deepEqual(land.findings, result.findings);
+ // Review local/GHA: Land no tiene revisores de GitHub, así que ningún comentario es hallazgo de GitHub.
+ const other = await readGitHubMergeReview(f.client, expected, [], [], AbortSignal.timeout(5000));
+ assert.equal(other.complete, true); assert.deepEqual(other.findings, []);
 });
