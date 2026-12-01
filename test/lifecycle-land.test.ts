@@ -75,6 +75,24 @@ test("COMMENTED o PENDING posterior no cancela CHANGES_REQUESTED del mismo HEAD"
  }
 });
 
+// Review #118: los comentarios sueltos no frenan Land; para frenar se usa «Request changes», como en GitHub. Vale de
+// cualquier persona, esté o no entre los revisores, y un push no lo retira: lo retira su APPROVED posterior o descartarlo.
+test("#118: un CHANGES_REQUESTED de quien no revisa frena Land, también en un commit anterior; lo retira su aprobación o descartarlo", () => {
+ const old = "d".repeat(40), mallory = (id: number, state: string, commit: string) => ({ id, user: { login: "mallory" }, state, commit_id: commit, submitted_at: at, body: state === "CHANGES_REQUESTED" ? "No mergear: rompe X" : "" });
+ for (const [label, reviews, ready] of [
+  ["sobre el HEAD", [mallory(200, "CHANGES_REQUESTED", head)], false],
+  ["sobre un commit anterior: el push no lo retira", [mallory(200, "CHANGES_REQUESTED", old)], false],
+  ["un comentario posterior no lo retira", [mallory(200, "CHANGES_REQUESTED", old), mallory(201, "COMMENTED", head)], false],
+  ["su aprobación posterior lo retira", [mallory(200, "CHANGES_REQUESTED", old), mallory(201, "APPROVED", head)], true],
+  ["descartado no frena", [mallory(200, "DISMISSED", old)], true],
+ ] as const) {
+  const r = shipKnown(workflow("auto")), f = facts(); f.reviews.push(...reviews);
+  const readiness = landReadiness(r, f, risk(r));
+  assert.equal(readiness.ready, ready, label);
+  if (!ready) assert.match(readiness.reasons.join("; "), /CHANGES_REQUESTED/, label);
+ }
+});
+
 test("auto exige Ship conocido y riesgo de host verificable, no etiqueta del modelo", () => {
  let r = workflow("auto"); assert.equal(landReadiness(r, facts(), risk(r)).auto, false);
  r = shipKnown(r); assert.equal(landReadiness(r, facts(), risk(r)).auto, true);

@@ -16,9 +16,11 @@ export { landPullRequest } from "./land-operation.ts";
 // riskExceeded: lo único que faltó es que land.maxRisk acepte el riesgo de la receta (todo lo anterior se cumplió).
 // Con maxRisk high-despite-warnings los avisos de seguridad siguen en attention, pero no sacan el merge automático.
 export interface LandReadiness { ready: boolean; auto: boolean; riskExceeded: boolean; reasons: string[]; attention: string[]; summary: string; hash: string }
+// Los comentarios sueltos no frenan Land; «Request changes» sí, de quien sea, esté o no entre los revisores (#118). Vale el
+// del HEAD y el último de cada persona en un commit anterior: un push no lo retira, como en GitHub.
 function approvalFacts(f: LandFacts, configured: string[], required: number): boolean {
- const { valid, latest, forHead } = effectiveGitHubReviews(f.reviews, f.headSha); if (!valid) return false;
- if ([...forHead.values()].some(r => r.state === "CHANGES_REQUESTED")) return false;
+ const { valid, latest, forHead, standing } = effectiveGitHubReviews(f.reviews, f.headSha); if (!valid) return false;
+ if ([...forHead.values(), ...standing.values()].some(r => r.state === "CHANGES_REQUESTED")) return false;
  const approved = [...latest].filter(([login, r]) => f.reviewerPermissions.some(p => p.login.toLowerCase() === login && ["admin", "maintain", "write"].includes(p.permission)) && login !== f.pull.user.login.toLowerCase() && r.state === "APPROVED" && r.commit_id === f.headSha && r.submitted_at !== null).map(([login]) => login);
  return approved.length >= required && configured.every(r => approved.includes(r.toLowerCase()));
 }

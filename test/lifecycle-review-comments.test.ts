@@ -2,11 +2,14 @@
 // Las notas que OMI deja en el PR (lo que decidió sola) y los comentarios de otros no traban la cadena hasta Land.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Workflow } from "../src/harness/model.ts";
+import type { Workflow, WorkflowV2 } from "../src/harness/model.ts";
 import type { LifecycleConfig } from "../src/harness/lifecycle-config.ts";
 import { omiAuthored } from "../src/harness/github-findings.ts";
+import { persistGhaReviewRequest } from "../src/harness/gha-review-io.ts";
 import { autonomyComment } from "../src/tui/development-autonomy.ts";
+import type { LifecyclePorts } from "../src/tui/development-lifecycle.ts";
 import { autoContinuity, continuityFixture } from "./helpers/lifecycle-continuity.ts";
+import { fakeRunner } from "./helpers/runner.ts";
 
 // Todo automático: continuidad y modos en auto, y las tres reglas de #115 sin frenar.
 const rules = { dudas: "decidir", rendirse: "seguir", incierta: "repetir" } as const;
@@ -46,3 +49,49 @@ test("un comentario de 10000 caracteres de un revisor no rompe Review ni Land: q
  assert.ok(gh.notes.some(omiAuthored), "OMI anotó en el PR que siguió, y Land releyó esa nota");
  assert.equal(gh.pull.merged, true, "Land relee el mismo hallazgo recortado y mergea");
 });
+
+// Review GHA que pasa sin hallazgos: un run del workflow configurado y su recibo omi-review-v1, sin red.
+function passingGhaReview(checkout: Parameters<typeof persistGhaReviewRequest>[0]): NonNullable<LifecyclePorts["ghaReview"]> {
+ return (state: WorkflowV2, id: string) => {
+  const s = enabled(state), op = s.operations.find(o => o.id === id)!, subject = s.subjects.find(x => x.id === op.subjectId)!, workflowSha = "e".repeat(40);
+  const request = { repo: s.root.repo, pr: subject.number, headSha: subject.headSha, baseSha: subject.baseSha, correlationId: op.correlationId, createdAfter: new Date(Date.parse(op.history[0]!.at) - 300000).toISOString(), workflow: { id: 7, path: ".github/workflows/claude-review.yml", ref: "main", sha: workflowSha } };
+  const run = { id: 1001, workflow_id: 7, path: request.workflow.path, head_sha: workflowSha, head_branch: "main", event: "workflow_dispatch", display_title: `omi-review-v1 PR #${subject.number} ${op.correlationId}`, run_attempt: 1, status: "completed", conclusion: "success", created_at: new Date().toISOString(), repository: { full_name: s.root.repo } };
+  let clock = 0;
+  return { request, ports: { runner: fakeRunner(), timeoutSeconds: 60, now: () => clock, wait: async () => { clock += 10000; }, signal: AbortSignal.timeout(10000), beforeDispatch: async () => {},
+   recordRequest: input => persistGhaReviewRequest(checkout, 42, id, input), listRuns: async () => [run],
+   loadArtifact: async () => JSON.stringify({ version: 1, contract: "omi-review-v1", repo: request.repo, pr: request.pr, headSha: request.headSha, baseSha: request.baseSha, diffBaseSha: request.baseSha, workflowSha, materialHash: "f".repeat(64), correlationId: request.correlationId, runId: 1001, runAttempt: 1, fileCount: 1, materialComplete: true, state: "complete", verdict: "pass", findings: [] }),
+   currentSubject: async () => ({ repo: request.repo, pr: request.pr, headSha: request.headSha, baseSha: request.baseSha }) } };
+ };
+}
+/** Todo automático con Review por GHA: ningún comentario de GitHub es hallazgo. ada aprueba el HEAD, como pide la rama. */
+async function allAutoWithGha(t: Parameters<typeof continuityFixture>[0]) {
+ let ports: LifecyclePorts["ghaReview"];
+ const fixture = await continuityFixture(t, { historical: true, rules, lifecycle: { ghaReview: (state, id) => ports?.(state, id) }, change: block => {
+  allAuto(block); block.review.provider = { kind: "gha", workflow: "claude-review.yml", ref: "main", contract: "omi-review-v1" };
+ } });
+ ports = passingGhaReview(fixture.f.checkout);
+ fixture.gh.reviews.push({ id: 601, login: "ada", state: "APPROVED", commit_id: fixture.head, body: "" });
+ fixture.gh.comments.push({ id: 702, login: "mallory", body: "No mergear: rompe X" });
+ return fixture;
+}
+
+// Review #118: los comentarios sueltos no frenan Land; para frenar se usa «Request changes», como en GitHub.
+test("Todo automático con Review GHA: el comentario suelto de quien no revisa no frena; Land mergea", async t => {
+ const { f, gh } = await allAutoWithGha(t);
+ await f.command("adopt");
+ const s = enabled(await f.state());
+ assert.ok(s.operations.some(o => o.kind === "review" && o.status === "confirmed" && o.receipt.outcome === "succeeded"), "la Review GHA pasó");
+ assert.deepEqual(s.ledger, [], "con GHA ningún comentario de GitHub es hallazgo");
+ assert.equal(gh.pull.merged, true, "el comentario de mallory no frena el merge");
+});
+for (const [where, commit] of [["sobre el HEAD", "head"], ["sobre un commit anterior (un push no lo retira)", "old"]] as const) {
+ test(`Todo automático con Review GHA: un Request changes de quien no está configurado, ${where}, frena Land`, async t => {
+  const { f, gh, head } = await allAutoWithGha(t);
+  gh.reviews.push({ id: 602, login: "mallory", state: "CHANGES_REQUESTED", commit_id: commit === "head" ? head : gh.pull.base, body: "No mergear: rompe X" });
+  await f.command("adopt");
+  const state = await f.state(), pause = state.version === 2 ? state.continuityPause : undefined;
+  assert.equal(gh.pull.merged, false, "no mergea"); assert.equal(gh.mutations.filter(args => args.includes("PUT")).length, 0);
+  assert.deepEqual(pause && { reason: pause.reason, stage: pause.stage }, { reason: "land-not-ready", stage: "land" });
+  assert.match(pause?.detail ?? "", /CHANGES_REQUESTED/, "dice por qué");
+ });
+}
