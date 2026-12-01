@@ -28,13 +28,20 @@ test("reserves only closed categories and times; deduplication and quota survive
 	assert.equal(await reserveFeedbackAttempt(dir, "search", now + 8 * day, AbortSignal.abort()), false);
 });
 
-test("parallel processes cannot both reserve an attempt", async t => {
-	const { dir } = await fixture(t);
+test("parallel processes cannot both reserve; a later process reads persisted quota after the lock is gone", async t => {
+	const { dir, ledger } = await fixture(t);
 	const moduleUrl = new URL("../src/feedback/ledger.ts", import.meta.url).href;
-	const code = `import { reserveFeedbackAttempt } from ${JSON.stringify(moduleUrl)}; console.log(await reserveFeedbackAttempt(process.argv[1], process.argv[2], ${now}));`;
+	const code = `import { reserveFeedbackAttempt } from ${JSON.stringify(moduleUrl)}; console.log(await reserveFeedbackAttempt(process.argv[1], process.argv[2], Number(process.argv[3])));`;
 	const run = promisify(execFile);
-	const attempts = await Promise.all(["editing", "search"].map(category => run(process.execPath, ["--input-type=module", "-e", code, dir, category])));
-	assert.deepEqual(attempts.map(result => result.stdout.trim()).sort(), ["false", "true"]);
+	const reserve = async (category: string, at: number) => (await run(process.execPath, ["--input-type=module", "-e", code, dir, category, String(at)])).stdout.trim();
+	const attempts = await Promise.all([reserve("editing", now), reserve("search", now)]);
+	assert.deepEqual([...attempts].sort(), ["false", "true"]);
+	const winner = attempts[0] === "true" ? "editing" : "search";
+	await assert.rejects(lstat(join(dir, "feedback", "attempts.lock")), { code: "ENOENT" });
+	assert.deepEqual(JSON.parse(await readFile(ledger, "utf8")), { [winner]: now });
+	assert.equal(await reserve("commands", now + day - 1), "false");
+	assert.equal(await reserve(winner, now + 7 * day - 1), "false");
+	assert.equal(await reserve(winner, now + 7 * day), "true");
 });
 
 test("a symlinked agent directory is rejected before any lock or ledger is created", async t => {

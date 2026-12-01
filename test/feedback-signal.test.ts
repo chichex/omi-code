@@ -38,13 +38,32 @@ test("a clear rejection requires recent repeated, actually executed failures of 
 	detector.tool(fail("find"), 22);
 	detector.tool({ ...fail("grep"), isError: false }, 23);
 	assert.equal(detector.input(reject, 24), undefined);
+	detector.finishTurn();
 	detector.tool(fail("grep"), 25);
 	detector.tool(fail("find"), 26);
 	assert.equal(detector.input(reject, 300_027), undefined, "expires old evidence");
+	detector.finishTurn();
 	detector.tool(fail("bash"), 300_028);
 	detector.tool(fail("bash"), 300_029);
 	assert.equal(detector.input({ source: "extension", text: "test" }, 300_030), undefined);
 	assert.equal(detector.input(reject, 300_031), undefined, "non-human input drops the evidence");
+});
+
+test("mixed failure categories are ambiguous regardless of completion order or intervening success", () => {
+	for (const tools of [["edit", "write", "grep", "find"], ["find", "grep", "write", "edit"]]) {
+		const detector = new FeedbackDetector();
+		detector.tool(fail(tools[0]!), 1);
+		detector.tool(fail(tools[1]!), 2);
+		detector.tool({ ...fail("ls"), isError: false }, 3);
+		detector.tool(fail(tools[2]!), 4);
+		detector.tool(fail(tools[3]!), 5);
+		detector.finishTurn();
+		assert.equal(detector.input(human("Esto sigue fallando"), 6), undefined);
+		detector.tool(fail("edit"), 7);
+		detector.tool(fail("write"), 8);
+		detector.finishTurn();
+		assert.equal(detector.input(human("Otra vez falló"), 9), "editing", "only the mixed turn is discarded");
+	}
 });
 
 test("an intervening turn with no matching tool activity invalidates old failures", () => {

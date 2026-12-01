@@ -12,7 +12,7 @@ export interface FeedbackReceiverPorts {
 }
 
 const MAX_CATEGORY_BYTES = 16;
-const empty = (status: number, headers?: HeadersInit) => new Response(null, { status, headers });
+const empty = (status: number, headers?: Record<string, string>) => new Response(null, headers ? { status, headers } : { status });
 
 async function readCategory(body: ReadableStream<Uint8Array> | null, signal: AbortSignal): Promise<FeedbackCategory | 400 | 413> {
 	if (!body) return 400;
@@ -46,7 +46,7 @@ async function readCategory(body: ReadableStream<Uint8Array> | null, signal: Abo
 /** Un manejador, no un servidor desplegable: no conecta puertos de producción por defecto. */
 export function feedbackReceiver({ reserve, createPublicIssue }: FeedbackReceiverPorts = {}) {
 	return async (request: Request): Promise<Response> => {
-		const reject = (status: number, headers?: HeadersInit) => {
+		const reject = (status: number, headers?: Record<string, string>) => {
 			void request.body?.cancel().catch(() => {});
 			return empty(status, headers);
 		};

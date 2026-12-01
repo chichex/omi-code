@@ -34,11 +34,12 @@ async function fixture(options: { offline?: boolean; mode?: string; hasUI?: bool
 				screens.push(...result.screens); return result.value;
 			},
 		} } as unknown as ExtensionCommandContext;
+	const gateway: FeedbackGateway = { async publish(category, signal) {
+		sent.push(category);
+		return options.publish ? options.publish(category, signal) : url;
+	} };
 	await feedbackExtension("/omi/agent", options.offline ?? false, {
-		gateway: options.unconfigured ? undefined : { async publish(category, signal) {
-			sent.push(category);
-			return options.publish ? options.publish(category, signal) : url;
-		} },
+		...(options.unconfigured ? {} : { gateway }),
 		reserve: async () => { reserved++; return options.reserve ? options.reserve() : true; },
 	}).factory({
 		on(name: string, handler: Event) { events.set(name, handler); return () => {}; },

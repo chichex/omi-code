@@ -9,7 +9,7 @@ const path = "/v1/feedback";
 const issue = "https://github.com/chichex/omi-code/issues/42";
 const mediaType = "text/plain; charset=utf-8";
 const signal = new AbortController().signal;
-const post = (body: BodyInit = "commands", url = origin + path, type = mediaType, cancel?: AbortSignal) =>
+const post = (body: NonNullable<RequestInit["body"]> = "commands", url = origin + path, type = mediaType, cancel?: AbortSignal) =>
 	new Request(url, { method: "POST", headers: { "content-type": type }, body, signal: cancel, duplex: "half" } as RequestInit);
 
 test("the client and the receiver publish only a fixed template under the canonical public capability", async () => {

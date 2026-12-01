@@ -31,14 +31,20 @@ const fresh = (time: number, now: number) => now >= time && now - time <= WINDOW
 
 export class FeedbackDetector {
 	private recent: Recent | undefined;
-	private failureInTurn = false;
+	private failureInTurn: FeedbackCategory | "mixed" | undefined;
 
 	tool({ toolName, isError, durationMs, parentToolCallId }: ToolOutcome, now: number): void {
 		if (parentToolCallId !== undefined || durationMs === undefined) return;
 		const category = TOOL_GROUPS.get(toolName);
 		const previous = this.recent;
-		if (!category || !isError) { this.clear(); return; }
-		this.failureInTurn = true;
+		if (!category || !isError) { this.recent = undefined; return; }
+		if (this.failureInTurn && this.failureInTurn !== category) {
+			// El último grupo en completar no desambigua un rechazo genérico de un turno mixto.
+			this.failureInTurn = "mixed";
+			this.recent = undefined;
+			return;
+		}
+		this.failureInTurn = category;
 		this.recent = previous?.category === category && fresh(previous.last, now)
 			? { category, last: now, prior: previous.last } : { category, last: now };
 	}
@@ -57,9 +63,9 @@ export class FeedbackDetector {
 
 	// No arrastrar fallos de otra conversación después de un turno sin fallos relevantes.
 	finishTurn(): void {
-		if (!this.failureInTurn) this.recent = undefined;
-		this.failureInTurn = false;
+		if (!this.failureInTurn || this.failureInTurn === "mixed") this.recent = undefined;
+		this.failureInTurn = undefined;
 	}
 
-	clear(): void { this.recent = undefined; this.failureInTurn = false; }
+	clear(): void { this.recent = undefined; this.failureInTurn = undefined; }
 }
