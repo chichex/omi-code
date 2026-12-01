@@ -17,6 +17,7 @@ import { registerDevelopmentTools } from "./development-tools.ts";
 import { trackExtensionMessages } from "./development-agreement.ts";
 import { beginDevelopment, registerBeginTool, type BeginChatResult } from "./development-begin.ts";
 import { developmentProfiles, type DevelopmentProfiles } from "./development-profile-selection.ts";
+import { DevelopmentProfileState } from "./development-profile-state.ts";
 import { developmentProfileRouter } from "./development-profile-routing.ts";
 import { beginCommand, BEGIN_SUBCOMMAND, holdSessionSwitch, revokeDevelopmentTicket, sessionSwitchOwner, takeDevelopmentTicket } from "./development-tickets.ts";
 import { restoreIssueTriage } from "./workspace/issue-triage.ts";
@@ -61,8 +62,10 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 		const session = new DevelopmentSession(pi, io, args, deps);
 		const router = developmentProfileRouter(pi, session, profiles);
 		const onboarding = new LifecycleOnboarding(session);
+		const background = deps.background ?? ((work: Promise<void>) => { void work.catch(() => {}); });
+		const profileState = new DevelopmentProfileState(pi, session, profiles, background);
 		// La pestaña OMI (otra extensión) muestra lo que este harness lee de la configuración.
-		const config = new ConfigState(pi, session, onboarding, deps.background ?? ((work) => { void work.catch(() => {}); }));
+		const config = new ConfigState(pi, session, onboarding, background);
 		// Pi lee sus rutas al importarse: se importa al cargar la extensión, no con el módulo.
 		const cli = (await import("@earendil-works/pi-coding-agent")).parseArgs([...args]);
 		const held = new HeldLoadout(pi, cli);
@@ -75,7 +78,7 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 			pi.setActiveTools([...names].filter((name) => name === "subagent" || WORKFLOW_TOOLS.includes(name) || (session.state ? workflowToolAllowed(session.state, name, {}) : ["read", "grep", "find", "ls", ASK_TOOL].includes(name))));
 		};
 		session.onChange = loadout;
-		const setup = registerConfigSetup(pi, session, config, { profiles, detected: (root) => onboarding.detected(root) }, deps, loadout);
+		const setup = registerConfigSetup(pi, session, config, { profiles, detected: (root) => onboarding.detected(root) }, { ...deps, background, onSaved: (ctx) => profileState.update(ctx) }, loadout);
 		registerDevelopmentTools(pi, session);
 		// El arranque del harness también queda guardado como mensaje "user": no es una cita de la persona.
 		trackExtensionMessages(pi, session, [KICKOFF]);
@@ -92,6 +95,7 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 		const startHere = async (ctx: ExtensionContext) => {
 			await session.start(ctx);
 			if (!await router.sync(ctx)) return;
+			profileState.update(ctx);
 			if (session.state?.status === "paused") await session.apply({ type: "resume" }, ctx);
 			// Al entrar al harness se ofrece lo que falta (Foundations y lifecycle): las consultas simples y un needs-info que vuelve al chat no llegan acá.
 			await setup.offer(ctx, "harness");
@@ -187,7 +191,7 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 					else if (command === "refresh") await session.refresh(ctx);
 					else if (command === "pr") await session.publish(ctx);
 					else if (command === "stack") await syncWorkStack(session, ctx);
-					else if (command === "stop") { await session.stop(ctx); await router.sync(ctx); }
+					else if (command === "stop") { await session.stop(ctx); await router.sync(ctx); profileState.update(ctx); }
 					else throw new Error(USAGE);
 					loadout();
 					if (["resume", "approve", "accept-risk", "extra-round", "refresh"].includes(command) || command === "pr" && session.state?.phase === "implement") await proceed(ctx);
@@ -196,9 +200,9 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 			},
 		});
 		// Pi ya restauró las tools de la rama: con el harness activo, las restringidas.
-		pi.on("session_start", async (event, ctx) => { held.recall(ctx.sessionManager.getBranch(), event.reason === "reload" ? "reload" : "start"); session.foundations.load(ctx); onboarding.detect(ctx.cwd); await session.restore(ctx); await router.sync(ctx); loadout(); setup.sessionStarted(event.reason, ctx, cli.messages.length > 0 || cli.fileArgs.length > 0); config.observe(ctx); });
-		pi.on("session_tree", async (_event, ctx) => { held.recall(ctx.sessionManager.getBranch(), "tree"); await session.restore(ctx); await router.sync(ctx, true); loadout(); });
-		pi.on("session_shutdown", () => { readsInFlight.clear(); config.shutdown(); session.shutdown(); });
+		pi.on("session_start", async (event, ctx) => { held.recall(ctx.sessionManager.getBranch(), event.reason === "reload" ? "reload" : "start"); session.foundations.load(ctx); onboarding.detect(ctx.cwd); await session.restore(ctx); await router.sync(ctx); loadout(); setup.sessionStarted(event.reason, ctx, cli.messages.length > 0 || cli.fileArgs.length > 0); config.observe(ctx); profileState.observe(ctx); });
+		pi.on("session_tree", async (_event, ctx) => { held.recall(ctx.sessionManager.getBranch(), "tree"); await session.restore(ctx); await router.sync(ctx, true); loadout(); profileState.observe(ctx); });
+		pi.on("session_shutdown", () => { readsInFlight.clear(); profileState.shutdown(); config.shutdown(); session.shutdown(); });
 		pi.on("before_agent_start", async (event, ctx) => {
 			if (session.lockedReason) {
 				event.systemPromptOptions.sections ??= {};

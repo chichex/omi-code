@@ -18,7 +18,11 @@ import type { DevelopmentSession } from "./development-session.ts";
 
 export type SetupTrigger = "harness" | "session" | "publication";
 /** `background`: dónde corre la oferta de una sesión nueva, que espera la lectura de la KB sin frenar el arranque. */
-export interface ConfigSetupDeps { background?: (work: Promise<void>) => void }
+export interface ConfigSetupDeps {
+	background?: (work: Promise<void>) => void;
+	/** Se llama sólo después de un Guardar exitoso; por ejemplo, para republicar estado local a la pestaña OMI. */
+	onSaved?: (ctx: ExtensionContext) => void;
+}
 type Parts = Record<SetupOfferArea, SetupPart>;
 type Offered = { area: SetupOfferArea; revision: string };
 
@@ -38,9 +42,10 @@ export class ConfigSetup {
 	private readonly config: ConfigState;
 	private readonly process: ProcessDeps;
 	private readonly background: (work: Promise<void>) => void;
+	private readonly onSaved: ((ctx: ExtensionContext) => void) | undefined;
 	constructor(session: DevelopmentSession, config: ConfigState, process: ProcessDeps, deps: ConfigSetupDeps) {
 		this.session = session; this.config = config; this.process = process;
-		this.background = deps.background ?? ((work) => { void work.catch(() => {}); });
+		this.background = deps.background ?? ((work) => { void work.catch(() => {}); }); this.onSaved = deps.onSaved;
 	}
 	/** Sólo una sesión interactiva nueva (arranque o /new, sin mensajes); restore, reload, resume y fork nunca.
 	 * `initialPrompt`: la CLI trae un prompt (`omi "…"`); ese arranque empieza con un turno, no con la oferta. */
@@ -102,6 +107,7 @@ export class ConfigSetup {
 		try { saved = await configureProcess(ctx, this.session, this.process, options); }
 		// Lo guardado se relee de la KB; si no, la pestaña muestra la lectura de la sesión.
 		finally { this.config.update(ctx, saved ? { kind: "fresh" } : { kind: "session" }); }
+		if (saved) this.onSaved?.(ctx);
 		return saved;
 	}
 	/** Toma la configuración sin ceder el turno entre el chequeo de `busy` y la marca. */

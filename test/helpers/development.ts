@@ -7,6 +7,7 @@ import { Value } from "typebox/value";
 import { SessionManager, type ExtensionAPI, type ExtensionContext, type ExtensionToolContext, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { processRunner, type Runner } from "../../src/core/exec.ts";
 import { developmentHarnessExtension } from "../../src/tui/development.ts";
+import type { DevelopmentProfiles } from "../../src/tui/development-profile-selection.ts";
 import type { DevelopmentDeps } from "../../src/tui/development-session.ts";
 import type { ConfigSetupDeps } from "../../src/tui/development-config-setup.ts";
 import { readGit } from "../../src/tui/workspace/data.ts";
@@ -29,7 +30,7 @@ import { fakeLensModel } from "./lens-model.ts";
 
 /** `foundations`: una revisión v2 aceptada con esas políticas y `confirmar` (por defecto `*`). Sin ella, vale el default: nada pregunta. */
 /** `repo`: owner/name de origin y del issue. `github`: responde primero una llamada a gh (undefined sigue con la falsa de siempre). `deps`: puertos extra del harness. `args`: los de la CLI, por ejemplo --offline. */
-export async function developmentFixture(t: TestContext, options: { kb?: KbClient; foundations?: FoundationsPolicy; confirmar?: readonly string[]; foundationsExtra?: Partial<Pick<FoundationsBlock, "reglas" | "intentos" | "confirmar_apagado">>; repo?: string; github?: (args: string[], input: string | undefined) => { code?: number; stdout: string } | undefined; deps?: Omit<DevelopmentDeps & ConfigSetupDeps, "runner" | "kb">; args?: readonly string[] } = {}) {
+export async function developmentFixture(t: TestContext, options: { kb?: KbClient; foundations?: FoundationsPolicy; confirmar?: readonly string[]; foundationsExtra?: Partial<Pick<FoundationsBlock, "reglas" | "intentos" | "confirmar_apagado">>; repo?: string; github?: (args: string[], input: string | undefined) => { code?: number; stdout: string } | undefined; deps?: Omit<DevelopmentDeps & ConfigSetupDeps & { profiles?: DevelopmentProfiles }, "runner" | "kb">; args?: readonly string[] } = {}) {
 	const repo = options.repo ?? "test/repo"; const github = options.github; const deps = options.deps ?? {}; const args = options.args ?? [];
 	const home = await realpath(await tempDir(t)); const root = join(home, "repo"); await mkdir(root);
 	const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();

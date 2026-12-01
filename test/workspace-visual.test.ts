@@ -29,6 +29,7 @@ import { omiViewLines } from "../src/tui/workspace/omi-view.ts";
 import { foundationsHash } from "../src/harness/foundations.ts";
 import { lifecycleHash } from "../src/harness/lifecycle-config.ts";
 import { assembleConfigSnapshot, CONFIG_EVENT, CONFIG_REFRESH_EVENT, lifecycleSnapshot, storeConfigView } from "../src/tui/development-config-view.ts";
+import { PROFILE_EDIT_EVENT, PROFILE_EVENT, PROFILE_REFRESH_EVENT, storeProfileView } from "../src/tui/development-profile-view.ts";
 
 const theme = { fg: (_role: string, value: string) => value, bold: (value: string) => value, style: (value: string) => value, getColorMode: () => "truecolor" } as unknown as Theme;
 
@@ -38,7 +39,7 @@ async function visualHarness(home: string, options: { env?: Record<string, strin
 	const handlers = new Map<string, (event: unknown, ctx: ExtensionContext) => unknown>();
 	const bus = createEventBus(); let subscriptions = 0; let renders = 0;
 	const events = { emit: bus.emit, on: (name: string, listener: (data: unknown) => void) => { subscriptions++; const off = bus.on(name, listener); return () => { subscriptions--; off(); }; } };
-	let root: Component | undefined; let focus: Component | undefined; let hasMessages = false; let unknownUsage = false; let approveSensitive = false;
+	let root: Component | undefined; let focus: Component | undefined; let hasMessages = false; let unknownUsage = false; let approveSensitive = false; let overlay = false;
 	const prompts: string[] = []; const confirmations: string[] = []; const paletteOptions: string[][] = []; const notices: string[] = [];
 	const browserCalls: { command: string; args: string[]; options: { cwd?: string; timeout?: number } }[] = [];
 	const dispatched: { text: string; options: unknown }[] = []; const switches: string[] = []; let authChecks = 0;
@@ -54,7 +55,7 @@ async function visualHarness(home: string, options: { env?: Record<string, strin
 	const ui = {
 		[Symbol.for("@earendil-works/pi-tui/viewport")]: true, mode: options.regular ? "regular" : "fullscreen", terminal: { columns: 132, rows: 40 },
 		children: [document, new Container(), new Container(), above, editor, new Container(), footer, ...(options.incompatibleLayout ? [new Container()] : [])],
-		requestRender() { renders++; }, setLayoutRoot: (next: Component) => { root = next; }, hasOverlay: () => false, setFocus: (component: Component) => { focus = component; },
+		requestRender() { renders++; }, setLayoutRoot: (next: Component) => { root = next; }, hasOverlay: () => overlay, setFocus: (component: Component) => { focus = component; },
 	} as unknown as TUI;
 	const ctx = {
 		mode: options.mode ?? "tui", cwd: options.cwd ?? home, model: { id: "real", name: "Modelo real", provider: "proveedor-real", contextWindow: 200000 }, thinkingLevel: "high",
@@ -123,7 +124,7 @@ async function visualHarness(home: string, options: { env?: Record<string, strin
 		command: (name: string, args = "") => commands.get(name)!.handler(args, ctx as ExtensionCommandContext),
 		changes: () => commands.get("omi-changes")!.handler("", ctx as ExtensionCommandContext),
 		input: (data: string) => focus?.handleInput?.(data),
-		approve: () => { approveSensitive = true; },
+		approve: () => { approveSensitive = true; }, setOverlay: (value: boolean) => { overlay = value; },
 		frame: (width = 132, height = 40) => { Object.assign(ui.terminal, { columns: width, rows: height }); return renderLayoutFrame(root!, width, height, () => {}); },
 		unknown: () => { unknownUsage = true; },
 		messages: () => { hasMessages = true; chat.addChild(new Text("CONVERSACIÓN REAL", 0, 0)); },
@@ -341,6 +342,28 @@ test("workspace_las seis vistas funcionan por teclado, comandos, clic y Escape s
 		if (item.id !== "chat") { ui.input("\x1b"); assert.match(ui.frame(width, 32).lines.map(stripTerminalSequences)[1]!, /\[1 Chat\]/); }
 	}
 	await ui.command("omi"); assert.deepEqual(ui.paletteOptions.at(-1)?.slice(0, 6), ["Chat", "Issues", "PRs", "Cambios", "OMI", "Progreso"]);
+});
+
+test("workspace_Perfiles abre sólo desde OMI, explica las selecciones y vuelve sin alterar la pestaña global", async (t) => {
+	const home = await tempDir(t), sessionFile = join(home, "profiles.jsonl"), ui = await visualHarness(home, { sessionFile }); t.after(ui.stop);
+	storeProfileView(sessionFile, { catalog: { version: 1, defaultProfile: "Rápido", profiles: [{ name: "Rápido", models: {} }, { name: "Cuidadoso", models: {} }] }, next: "Cuidadoso", work: { selection: null } });
+	ui.events.emit(PROFILE_EVENT, { sessionFile });
+	assert.equal(ui.terminal("p"), undefined, "el chat conserva letras normales");
+	await ui.command("omi-platform");
+	const screen = () => ui.frame(132, 40).lines.map(stripTerminalSequences).join("\n");
+	assert.match(screen(), /p\/P perfiles/);
+	ui.setOverlay(true); assert.equal(ui.terminal("P"), undefined, "un overlay recibe la tecla"); assert.equal(ui.terminal("p"), undefined, "un overlay recibe ambas teclas"); assert.doesNotMatch(screen(), /PERFILES DE MODELOS/); ui.setOverlay(false);
+	ui.emitSession("ui_prompt_start"); assert.equal(ui.terminal("P"), undefined, "un diálogo recibe la tecla"); assert.equal(ui.terminal("p"), undefined, "un diálogo recibe ambas teclas"); assert.match(screen(), /\[1 Chat\]/); assert.doesNotMatch(screen(), /PERFILES DE MODELOS/); ui.emitSession("ui_prompt_end");
+	await ui.command("omi-platform");
+	assert.deepEqual(ui.terminal("P"), { consume: true });
+	assert.match(screen(), /PERFILES DE MODELOS/); assert.match(screen(), /Disponibles: Rápido · Cuidadoso/); assert.match(screen(), /Predeterminado local: Rápido/);
+	assert.match(screen(), /Próximo trabajo: Cuidadoso · un solo uso/); assert.match(screen(), /Trabajo activo: ningún perfil · fijado/); assert.match(screen(), /no queda seleccionado por existir/);
+	let refresh: unknown; const unsubscribeRefresh = ui.events.on(PROFILE_REFRESH_EVENT, event => { refresh = event; });
+	ui.input("r"); assert.deepEqual(refresh, { sessionFile }, "r recarga los perfiles desde la subvista"); unsubscribeRefresh();
+	let edit: unknown; const unsubscribe = ui.events.on(PROFILE_EDIT_EVENT, event => { edit = event; });
+	ui.input("\r"); assert.deepEqual(edit, { sessionFile }, "Enter pide el editor local desde la subvista"); unsubscribe();
+	ui.input("\x1b"); assert.match(screen(), /PROYECTO OMI/); assert.match(screen(), /\[5 OMI\]/);
+	ui.input("\x1b"); assert.match(screen(), /\[1 Chat\]/);
 });
 
 test("workspace_Issues, PRs y OMI tienen datos independientes, detalle seleccionado y errores sin inventar vacíos", { skip: process.platform === "win32" }, async (t) => {
@@ -688,7 +711,7 @@ test("workspace_paleta: una sola entrada «Foundations» despacha /omi-foundatio
 test("workspace_SUBAGENTS: bus real, render inmediato, sigue al quedar padre idle y finaliza por end", async (t) => {
 	const ui = await visualHarness(await tempDir(t)); t.after(ui.stop);
 	const screen = () => ui.frame(132, 70).lines.map(stripTerminalSequences).join("\n");
-	assert.equal(ui.subscriptions(), 3, "un listener de subagentes, uno del progreso de desarrollo y uno de la configuración"); assert.match(screen(), /SUBAGENTES/); assert.match(screen(), /Sin subagentes activos/);
+	assert.equal(ui.subscriptions(), 4, "listeners de subagentes, progreso, configuración y perfiles"); assert.match(screen(), /SUBAGENTES/); assert.match(screen(), /Sin subagentes activos/);
 	ui.emitSession("tool_execution_start", { toolCallId: "native", toolName: "subagent", args: { agent: "worker", task: "No duplicar" } });
 	await ui.command("omi-subagents"); assert.match(ui.prompts.at(-1)!, /Sin subagentes activos/);
 	ui.events.emit("omi:subagents", { phase: "start", id: "bus-job", args: { tasks: [{ agent: "worker", task: "Implementar monitor" }, { agent: "scout", task: "Inspeccionar código" }] }, details: { results: [{ status: "pending" }, { status: "pending" }] } });
@@ -849,7 +872,7 @@ test("workspace_OMI muestra Foundations completo con su procedencia; f y la pale
 		const empty = plain.frame().lines.map((line) => stripTerminalSequences(sliceByColumn(line, 0, 91))).join("\n");
 		assert.match(empty, /FOUNDATIONS/); assert.match(empty, /Todavía no se leyó de la KB/, "sin pin todavía, lo dice");
 		assert.match(empty, /Sin sesión persistente: la configuración no se lee/, "sin sesión no hay datos de configuración y lo dice");
-		assert.match(empty, /r actualizar · f configurar \(\/omi-foundations\) · Esc chat/, "las teclas están en la ayuda de la vista");
+		assert.match(empty, /r actualizar · f configurar \(\/omi-foundations\) · p\/P perfiles · Esc chat/, "las teclas están en la ayuda de la vista");
 	} finally { await plain.stop(); }
 	// El pin vive en el harness, otra extensión: se fija con su propia API, como lo haría una sesión.
 	const gate = new FoundationsGate({ kb: undefined, runner: { run: async () => ({ code: 1, stdout: "", stderr: "" }) }, trustDir: join(home, "trust"), now: () => "" });

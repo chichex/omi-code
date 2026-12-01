@@ -22,7 +22,7 @@ async function askDefault(ask: Ask, title: string, catalog: ProfileCatalog): Pro
 	return askPaged(ask, title, { id: "perfil", header: "Perfil", question: "¿Qué perfil de modelos usa por defecto?", detail: "Los perfiles son de esta máquina y valen para todos tus repos. Los trabajos ya empezados no cambian.",
 		choices, current: { value: catalog.defaultProfile, ...named(catalog.defaultProfile) } });
 }
-async function askAction(ask: Ask, title: string, catalog: ProfileCatalog, facts: ProcessFacts): Promise<Action> {
+async function askAction(ask: Ask, title: string, catalog: ProfileCatalog, facts: Pick<ProcessFacts, "session">): Promise<Action> {
 	const choices: Choice<Action>[] = [
 		{ label: "Listo", description: "Vuelve a elegir el perfil por defecto", value: { kind: "done" } },
 		...(catalog.profiles.length < 64 ? [{ label: "Crear perfil", description: "Un perfil nuevo; después elegís el modelo de cada etapa", value: { kind: "create" } } as Choice<Action>] : []),
@@ -57,11 +57,14 @@ async function pickProfile(ask: Ask, title: string, catalog: ProfileCatalog, cur
 		current: current === null ? undefined : { value: current, label: visibleText(current), description: "El elegido hoy" } });
 }
 
-async function editProfiles(draft: ProcessDraft, facts: ProcessFacts, ask: Ask, title: string): Promise<ProcessDraft> {
+export interface ModelProfilesDraft { readonly profiles: ProfileCatalog; readonly next: string | null }
+export interface ModelProfilesFacts { models(): readonly ProfileModelId[]; readonly session: boolean }
+/** Preguntas puras compartidas por el bloque Modelos y el editor directo de Perfiles. No guarda nada. */
+export async function editModelProfiles(draft: ModelProfilesDraft, facts: ModelProfilesFacts, ask: Ask, title: string): Promise<ModelProfilesDraft> {
 	let catalog = draft.profiles, next = draft.next;
 	for (;;) {
 		const chosen = await askDefault(ask, title, catalog);
-		if (chosen !== EDIT) return { ...draft, profiles: parseProfileCatalog({ ...catalog, defaultProfile: chosen }), next };
+		if (chosen !== EDIT) return { profiles: parseProfileCatalog({ ...catalog, defaultProfile: chosen }), next };
 		for (let action = await askAction(ask, title, catalog, facts); action.kind !== "done"; action = await askAction(ask, title, catalog, facts)) {
 			if (action.kind === "create") {
 				const name = await askName(ask, title, catalog);
@@ -85,5 +88,8 @@ export const modelsBlock: ProcessBlock = {
 		const count = profiles.profiles.length;
 		return [`por defecto: ${profiles.defaultProfile ? visibleText(profiles.defaultProfile) : "ningún perfil"}`, count === 1 ? "1 perfil" : `${count} perfiles`, ...(next ? [visibleText(`próximo trabajo: ${next}`)] : []), "de esta máquina, valen para todos tus repos"].join(" · ");
 	},
-	edit: (draft, facts, ask, title) => editProfiles(draft, facts, ask, title),
+	async edit(draft, facts, ask, title) {
+		const edited = await editModelProfiles({ profiles: draft.profiles, next: draft.next }, facts, ask, title);
+		return { ...draft, ...edited };
+	},
 };
