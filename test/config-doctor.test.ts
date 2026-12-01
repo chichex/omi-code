@@ -27,7 +27,7 @@ const item = (diagnosis: ReturnType<typeof diagnoseConfig>, id: string) => { con
 test("config_doctor: Foundations ausente en la KB falta y corre; con la KB caída u offline no se ofrece", () => {
 	const missing = diagnoseConfig(input({ kind: "missing", key, perillas }));
 	assert.equal(item(missing, "foundations").status, "falta"); assert.equal(item(missing, "foundations").area, "foundations");
-	assert.match(item(missing, "foundations").message, /Sin Foundations para acme\/app/); assert.match(item(missing, "foundations").resolve, /\/omi-setup/);
+	assert.match(item(missing, "foundations").message, /Sin Foundations para acme\/app/); assert.match(item(missing, "foundations").resolve, /\/omi-foundations/);
 	assert.deepEqual(missing.foundations, { kind: "run", revision: "foundations:missing" });
 	for (const reason of ["sin red (--offline o PI_OFFLINE) o MCP desactivado (--no-mcp)", "la KB no conectó a tiempo (sin login en /mcp, sin red o lenta)"]) {
 		const down = diagnoseConfig(input({ kind: "unavailable", key, reason }, { lifecycle: { state: { status: "unavailable", revision: null, reason, recommendations: [] }, local: { kind: "missing" } } }));
@@ -131,7 +131,7 @@ test("config_doctor: las líneas muestran área, estado y cómo resolver, sin re
 	const text = lines.join("\n");
 	assert.match(text, /Foundations · falta: Sin Foundations para acme\/app/);
 	assert.match(text, /Lifecycle · falta:/); assert.match(text, /Proyecto OMI · opcional:/);
-	assert.match(text, /\/omi-setup/); assert.doesNotMatch(text, /\|/);
+	assert.match(text, /\/omi-foundations/); assert.doesNotMatch(text, /\||omi-setup|omi init --development/);
 	assert.ok(lines.every((line) => line.length > 0));
 });
 
@@ -166,7 +166,7 @@ test("config_doctor: un lifecycle aceptado sin Ship no se diagnostica como ausen
 	const found = item(diagnosis, "lifecycle");
 	assert.equal(found.status, "falta"); assert.doesNotMatch(found.message, /Sin lifecycle/);
 	assert.equal(found.message, "Lifecycle aceptado sin Ship: Review y Land corren, pero la entrega no se verifica.");
-	assert.match(found.resolve, /\/omi-setup/);
+	assert.match(found.resolve, /\/omi-foundations/);
 	assert.equal(item(diagnosis, "lifecycle-continuity").status, "falta", "con lifecycle, la continuidad que falta es su propio ítem");
 	assert.deepEqual(diagnosis.lifecycle, { kind: "run", revision: "lifecycle:abc" });
 	assert.equal(stopsAtDraft(diagnosis), true);

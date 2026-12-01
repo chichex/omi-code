@@ -36,7 +36,7 @@ test("cada código, con o sin etapa, se lee en español con un próximo paso y s
 test("los ejemplos del dueño: manual nombra el comando de su etapa; config, incierto, presupuesto y rondas", () => {
  assert.equal(line("manual", "review"), "Review está en manual: corré /omi-work review");
  for (const stage of STAGES) assert.ok(line("manual", stage).endsWith(`corré ${COMMANDS[stage]}`), `manual · ${stage}`);
- assert.equal(line("config-required"), "Falta configurar el lifecycle: /omi-setup");
+ assert.equal(line("config-required"), "Falta configurar el lifecycle: configuralo con /omi-foundations");
  assert.equal(line("operation-unsettled"), "Hay una operación con resultado incierto: no se repite sola; mirá /omi-progress y GitHub antes de repetir");
  // Fix y Review reconcilian: el texto nombra el comando que relee GitHub y cierra la operación, sin repetir el efecto.
  assert.equal(line("operation-unsettled", "fix"), "Hay una operación con resultado incierto: corré /omi-work fix: relee GitHub y no repite el push");
@@ -107,9 +107,9 @@ test("review-facts-required: el próximo paso sale de los hallazgos ya registrad
  assert.match(line("review-facts-required"), /\/omi-work review/, "sin etapa, el comando de siempre");
 });
 
-// Ship manual no se configura con /omi-setup: se declara. Sin configurar, el texto sigue valiendo después de configurarlo.
-test("ship: sin configurar manda a /omi-setup y después a /omi-work ship; manual manda a declararla", () => {
- assert.equal(line("ship-unconfigured"), "Ship no está configurado: configuralo con /omi-setup y después corré /omi-work ship");
+// Ship manual no se configura con /omi-foundations: se declara. Sin configurar, el texto sigue valiendo después de configurarlo.
+test("ship: sin configurar manda a /omi-foundations y después a /omi-work ship; manual manda a declararla", () => {
+ assert.equal(line("ship-unconfigured"), "Ship no está configurado: configuralo con /omi-foundations y después corré /omi-work ship");
  assert.equal(line("ship-manual" as ContinuityPause), "Ship es manual y OMI no verifica la entrega: declarala con /omi-work ship");
- assert.doesNotMatch(line("ship-manual" as ContinuityPause), /\/omi-setup/, "en manual, /omi-setup no hace nada");
+ assert.doesNotMatch(line("ship-manual" as ContinuityPause), /\/omi-foundations/, "en manual, configurar no hace nada");
 });

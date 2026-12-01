@@ -65,7 +65,7 @@ async function classifying<T>(ctx: ExtensionContext, options: BeginOptions, what
 	try { return await options.loader(ctx, `${what} con ${label}`, (signal) => work(AbortSignal.any([signal, options.signal, timeout]), model)); }
 	catch (error) {
 		if (options.signal.aborted) throw error;
-		if (timeout.aborted) throw new Error(`${label} no respondió la clasificación en ${Math.max(1, Math.round(limit / 1000))} s. Reintentá, o elegí otro modelo con ${explicit ? "/omi-work profiles" : "/omi-model"}.`, { cause: error });
+		if (timeout.aborted) throw new Error(`${label} no respondió la clasificación en ${Math.max(1, Math.round(limit / 1000))} s. Reintentá, o elegí otro modelo con ${explicit ? "/omi-foundations (Modelos)" : "/omi-model"}.`, { cause: error });
 		if (!explicit) throw error;
 		throw new Error(`Clasificar · ${label}: el modelo no completó la clasificación. Revisá su autenticación y disponibilidad; no se usó otro modelo.`, { cause: error });
 	}

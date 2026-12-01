@@ -84,7 +84,7 @@ function phaseGuide(state: Workflow, singlePr: boolean): string {
 	return GUIDE[phase];
 }
 /** `singlePr`: la entrada del lifecycle aceptada encadena (auto o ask), así que la receta y la spec van en un solo PR.
- * `missingConfig`: lo que falta configurar (config-guide.ts), que la persona resuelve con /omi-setup. */
+ * `missingConfig`: lo que falta configurar (config-guide.ts), que la persona resuelve con /omi-foundations. */
 export function developmentInstructions(state: Workflow, confirmar: readonly string[] = [], accepted = false, singlePr = false, missingConfig = ""): string {
 	return [
 		"Harness de Desarrollo OMI activo. Las reglas del proyecto prevalecen; este flujo no es un sandbox.",

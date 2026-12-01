@@ -675,18 +675,14 @@ test("workspace_main sólo ofrece volver en worktrees: paleta, Enter en Ubicaci�
 	} finally { await main.stop(); }
 });
 
-test("workspace_paleta: «Configurar lo que falta» despacha /omi-setup al harness, junto a Foundations", async (t) => {
-	const ui = await visualHarness(await tempDir(t), { paletteAction: "Configurar lo que falta" }); t.after(ui.stop);
+// #115: un solo comando, /omi-foundations. La paleta tiene una sola entrada de configuración.
+test("workspace_paleta: una sola entrada «Foundations» despacha /omi-foundations; ya no hay «Configurar lo que falta» ni «Perfiles del harness»", async (t) => {
+	const ui = await visualHarness(await tempDir(t), { paletteAction: "Foundations" }); t.after(ui.stop);
 	await ui.command("omi");
 	const options = ui.paletteOptions.at(-1) ?? [];
-	assert.equal(options[options.indexOf("Foundations") + 1], "Configurar lo que falta");
-	assert.deepEqual(ui.dispatched.at(-1), { text: "/omi-setup", options: { expandPromptTemplates: true } });
-});
-
-test("workspace_paleta: «Perfiles del harness» abre el menú humano", async t => {
-	const ui = await visualHarness(await tempDir(t), { paletteAction: "Perfiles del harness" }); t.after(ui.stop);
-	await ui.command("omi");
-	assert.deepEqual(ui.dispatched.at(-1), { text: "/omi-work profiles", options: { expandPromptTemplates: true } });
+	assert.equal(options.filter((option) => option === "Foundations").length, 1);
+	for (const gone of ["Configurar lo que falta", "Perfiles del harness"]) assert.ok(!options.includes(gone), gone);
+	assert.deepEqual(ui.dispatched.at(-1), { text: "/omi-foundations", options: { expandPromptTemplates: true } });
 });
 
 test("workspace_SUBAGENTS: bus real, render inmediato, sigue al quedar padre idle y finaliza por end", async (t) => {
@@ -845,7 +841,7 @@ test("workspace_OMI: un catálogo largo de Foundations se parte en líneas, no s
 
 // Cambio de requisito del dueño (2026-11-23): «no hagamos que tengas que apretar F para verlo, sino que se muestre todo
 // directamente». La pantalla OMI ya no es un resumen corto: muestra el detalle de Foundations, el lifecycle y lo que falta.
-test("workspace_OMI muestra Foundations completo con su procedencia; f, s y la paleta abren el editor y el setup del harness", async (t) => {
+test("workspace_OMI muestra Foundations completo con su procedencia; f y la paleta abren /omi-foundations y s ya no hace nada", async (t) => {
 	const home = await tempDir(t); const sessionFile = join(home, "sesion.jsonl");
 	const plain = await visualHarness(home);
 	try {
@@ -853,7 +849,7 @@ test("workspace_OMI muestra Foundations completo con su procedencia; f, s y la p
 		const empty = plain.frame().lines.map((line) => stripTerminalSequences(sliceByColumn(line, 0, 91))).join("\n");
 		assert.match(empty, /FOUNDATIONS/); assert.match(empty, /Todavía no se leyó de la KB/, "sin pin todavía, lo dice");
 		assert.match(empty, /Sin sesión persistente: la configuración no se lee/, "sin sesión no hay datos de configuración y lo dice");
-		assert.match(empty, /r actualizar · s configurar lo que falta · f editar Foundations · Esc chat/, "las teclas están en la ayuda de la vista");
+		assert.match(empty, /r actualizar · f configurar \(\/omi-foundations\) · Esc chat/, "las teclas están en la ayuda de la vista");
 	} finally { await plain.stop(); }
 	// El pin vive en el harness, otra extensión: se fija con su propia API, como lo haría una sesión.
 	const gate = new FoundationsGate({ kb: undefined, runner: { run: async () => ({ code: 1, stdout: "", stderr: "" }) }, trustDir: join(home, "trust"), now: () => "" });
@@ -890,8 +886,8 @@ test("workspace_OMI muestra Foundations completo con su procedencia; f, s y la p
 	assert.deepEqual(refreshes, [{ sessionFile }], "r también le pide al harness releer la configuración");
 	ui.input("f");
 	assert.deepEqual(ui.dispatched.at(-1), { text: "/omi-foundations", options: { expandPromptTemplates: true } });
-	ui.input("s");
-	assert.deepEqual(ui.dispatched.at(-1), { text: "/omi-setup", options: { expandPromptTemplates: true } }, "s corre el setup de lo que falta");
+	const dispatched = ui.dispatched.length; ui.input("s");
+	assert.equal(ui.dispatched.length, dispatched, "s ya no despacha nada");
 	await ui.command("omi");
 	assert.ok(ui.paletteOptions.at(-1)?.includes("Foundations"));
 	assert.equal(ui.dispatched.filter((entry) => entry.text === "/omi-foundations").length, 2, "la paleta lleva al mismo comando");

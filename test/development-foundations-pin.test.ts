@@ -80,7 +80,7 @@ test("foundations_pin: el detalle muestra los prefijos que no vuelven a pregunta
 	const shown = foundationsDetail(pin(), { reading, local, motive: null, allowed: ["git log", "npm run typecheck"] });
 	const at = shown.indexOf("No vuelven a preguntar en este repo, en esta máquina:");
 	assert.ok(at > 0, shown.join("\n"));
-	assert.deepEqual(shown.slice(at + 1, at + 4), ["  git log *", "  npm run typecheck *", "Quitar: /omi-permitidos"]);
+	assert.deepEqual(shown.slice(at + 1, at + 4), ["  git log *", "  npm run typecheck *", "Quitar: /omi-foundations (Comandos)"]);
 	assert.equal(foundationsDetail(pin(), { reading, local, motive: null, allowed: [] }).some((line) => /No vuelven a preguntar/.test(line)), false, "sin prefijos no agrega ruido");
 	assert.ok(foundationsDetail(pin(), { reading, local, motive: null, allowed: ["git\u001blog"] }).every((line) => !line.includes("\u001b")), "se escapa como el resto");
 });

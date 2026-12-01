@@ -6,7 +6,8 @@ import { darkTheme, fakeTui } from "./helpers/questions.ts";
 import { commandAuthorization } from "../src/harness/authorization.ts";
 import { AUTHORIZE, COMMAND, REPO, accepted, authorizations, block, choose, commandFixture, key, noPermissionAdded, option, saves } from "./helpers/command-permissions.ts";
 import { commandAllowDir, readAllowedPrefixes } from "../src/harness/command-allow-store.ts";
-import { manageAllowedPrefixes } from "../src/tui/development-command-allow.ts";
+import { inDetail } from "./helpers/foundations-guide.ts";
+import { KEYS } from "./helpers/questions.ts";
 
 for (const mode of ["tui", "rpc"] as const) {
 	test(`command_permissions: ${mode} ofrece Sí/No/Editar reglas y muestra comando, alcance y destino`, async (t) => {
@@ -188,7 +189,7 @@ test("command_permissions: «no volver a preguntar» guarda el prefijo del repo 
 	const f = await commandFixture(t, { value: block(["git *"]) }); let shown = "";
 	f.uiControl.select = (title, options) => { shown = title; assert.ok(options.includes(ALWAYS), JSON.stringify(options)); return ALWAYS; };
 	await f.check("git log --oneline -5");
-	assert.match(shown, /no volver a preguntar.*git log/s); assert.match(shown, /\/omi-permitidos/);
+	assert.match(shown, /no volver a preguntar.*git log/s); assert.match(shown, /\/omi-foundations \(Comandos\)/);
 	assert.deepEqual(f.executed, ["git log --oneline -5"]); assert.equal(authorizations(f).length, 1);
 	assert.deepEqual((await f.state()).grants ?? [], [], "no es un grant del trabajo: es del repo");
 	await f.check("git log"); await f.check("git log --stat");
@@ -207,23 +208,25 @@ test("command_permissions: un comando compuesto no ofrece «no volver a pregunta
 	assert.deepEqual(offered, [["Sí", "No", "Editar reglas"], ["Sí", ALWAYS, "No", "Editar reglas"]]);
 	assert.deepEqual(await readAllowedPrefixes(commandAllowDir(f.home), key(f)), []); assert.deepEqual(f.executed, []);
 });
-test("command_permissions: /omi-permitidos lista los prefijos del repo y quita el elegido sólo con su sí", async (t) => {
+// #115: /omi-permitidos se borró; Comandos de /omi-foundations muestra la lista y deja quitar, y sólo Guardar escribe.
+test("command_permissions: /omi-foundations · Comandos lista los prefijos del repo y quita los marcados sólo al Guardar", async (t) => {
 	const f = await commandFixture(t, { value: block(["git *"]) });
 	f.uiControl.select = (_title, options) => options.find((option) => option.startsWith("Sí, y no volver")) ?? "No";
 	await f.check("git log -5"); await f.check("git status");
 	const stored = () => readAllowedPrefixes(commandAllowDir(f.home), key(f));
 	assert.deepEqual(await stored(), ["git log", "git status"]);
-	const offered: string[][] = [];
-	f.uiControl.select = (_title, options) => { offered.push(options); return "git log *"; };
-	f.remote.confirmations = false;
-	assert.equal(await manageAllowedPrefixes(f.context, f.session.foundations), false);
-	assert.deepEqual(await stored(), ["git log", "git status"], "sin el sí no quita nada");
-	f.remote.confirmations = true;
-	assert.equal(await manageAllowedPrefixes(f.context, f.session.foundations), true);
-	assert.deepEqual(offered.at(-1), ["git log *", "git status *", "Cerrar"]);
+	const review = (screen: string) => /¿Cuáles querés quitar\?/.test(screen) ? ["1", KEYS.enter] : ["1", "2", KEYS.enter];
+	for (const summary of [[KEYS.esc], ["3"]]) {
+		f.uiControl.foundations = inDetail({ Comandos: review }, () => summary);
+		await f.run("omi-foundations");
+		assert.deepEqual(await stored(), ["git log", "git status"], "Esc o No guardar no quitan nada");
+	}
+	const shown = f.foundationsScreens.flat().find((screen) => /¿Cuáles querés quitar\?/.test(screen)) ?? "";
+	assert.match(shown, /git log \*[\s\S]*git status \*/, "muestra la lista del repo");
+	f.uiControl.foundations = inDetail({ Comandos: review });
+	await f.run("omi-foundations");
+	assert.ok(f.foundationsScreens.flat().some((screen) => /Comandos · ya no preguntan: quitar «git log \*»/.test(screen)), "el resumen dice qué se quita");
 	assert.deepEqual(await stored(), ["git status"]);
 	choose(f, "no"); await assert.rejects(f.check("git log -5"), /no autorizado/i, "vuelve a preguntar");
-	f.uiControl.select = () => "Cerrar";
-	assert.equal(await manageAllowedPrefixes(f.context, f.session.foundations), false);
-	assert.deepEqual(await stored(), ["git status"], "cerrar no quita nada");
+	assert.equal(saves(f).length, 0, "quitar un permitido es local: no escribe la KB");
 });

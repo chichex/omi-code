@@ -3,42 +3,54 @@ import { test } from "node:test";
 import { agentDir } from "../src/core/paths.ts";
 import { modelProfileStore } from "../src/tui/development-profile-store.ts";
 import { developmentFixture } from "./helpers/development.ts";
+import { inDetail } from "./helpers/foundations-guide.ts";
+import { optionKey } from "./helpers/process-flow.ts";
+import { KEYS, typed } from "./helpers/questions.ts";
 
-test("/omi-work profiles administra varios perfiles, predeterminado y elección temporal sin cambiar el chat", async t => {
+type Step = [RegExp, (screen: string) => readonly string[]];
+const pick = (label: RegExp) => (screen: string) => [optionKey(screen, label)];
+const write = (text: string) => (screen: string) => [optionKey(screen, /^Escribir otra respuesta/), ...typed(text), KEYS.enter];
+const keep: (screen: string) => readonly string[] = () => [KEYS.enter];
+const stages = (models: Partial<Record<string, RegExp>> = {}): Step[] => ["Clasificar", "Explorar", "Planificar", "Implementar", "Verificar", "Review local"].map((stage): Step => [new RegExp(`¿Qué modelo usa en ${stage}`), models[stage] ? pick(models[stage]!) : keep]);
+/** Modelos de /omi-foundations, pantalla por pantalla: cada paso dice qué pregunta espera y qué tecla aprieta. */
+function models(steps: Step[]) {
+	return inDetail({ Modelos: (screen) => {
+		const step = steps.shift(); assert.ok(step, `pantalla de más:\n${screen}`);
+		assert.match(screen, step[0]); return step[1](screen);
+	} });
+}
+
+// #115: /omi-work profiles se borró; los perfiles son el bloque 7 de /omi-foundations y sólo Guardar los escribe.
+test("Modelos de /omi-foundations: crea perfiles, elige el predeterminado y uno para el próximo trabajo, sin KB y sin cambiar el chat", async t => {
 	const f = await developmentFixture(t);
 	const store = modelProfileStore(agentDir(f.home));
 	const chat = f.context.model;
-	const models = ["uno", "dos"].map(provider => ({ provider, id: "same/model", api: "openai-completions" }));
-	Reflect.set(f.context.modelRegistry, "getAvailable", () => models);
-	const choose = async (...answers: RegExp[]) => {
-		f.uiControl.select = (_title, choices) => {
-			const next = answers.shift();
-			if (!next) return undefined;
-			const match = choices.find(label => next.test(label));
-			assert.ok(match, `${next} no aparece en ${choices.join(", ")}`);
-			return match;
-		};
-		await f.command("profiles");
-		assert.deepEqual(answers, []);
-	};
-	f.context.ui.input = async () => "Rápido";
-	await choose(/^Crear perfil/);
-	f.context.ui.input = async () => "Cuidadoso";
-	await choose(/^Crear perfil/);
-	await choose(/^Editar perfil/, /Cuidadoso/, /^Verificar \(incluye lentes locales\)/, /^dos\/same\/model$/);
-	await choose(/^Editar perfil/, /Cuidadoso/, /^Review local post-PR/, /^uno\/same\/model$/);
-	await choose(/^Cambiar predeterminado/, /^Rápido$/);
+	const available = ["uno", "dos"].map(provider => ({ provider, id: "same/model", api: "openai-completions" }));
+	Reflect.set(f.context.modelRegistry, "getAvailable", () => available);
+	const run = async (steps: Step[]) => { f.uiControl.foundations = models(steps); await f.run("omi-foundations"); assert.deepEqual(steps.map(([pattern]) => String(pattern)), [], `se recorrieron todas las pantallas:\n${f.foundationsScreens.map(screens => screens.at(-1)).join("\n---\n")}`); };
+	await run([
+		[/¿Qué perfil de modelos usa por defecto\?/, pick(/^Editar perfiles/)],
+		[/¿Qué hacés con los perfiles\?/, pick(/^Crear perfil/)], [/¿Cómo se llama el perfil\?/, write("Rápido")], ...stages(),
+		[/¿Qué hacés con los perfiles\?/, pick(/^Crear perfil/)], [/¿Cómo se llama el perfil\?/, write("Cuidadoso")], ...stages({ Verificar: /^dos\/same\/model$/, "Review local": /^uno\/same\/model$/ }),
+		[/¿Qué hacés con los perfiles\?/, pick(/^Listo/)], [/¿Qué perfil de modelos usa por defecto\?/, pick(/^Rápido$/)],
+	]);
+	assert.ok(f.messages.some(message => /Sin KB \(KB no disponible\): sólo se editan los modelos/.test(message)), "sin KB avisa qué se edita");
+	assert.equal(f.foundationsScreens.some(screens => /¿Cómo querés configurar OMI/.test(screens[0] ?? "")), false, "sin KB no hay caminos rápidos");
 	assert.deepEqual(await store.readCatalog(), { version: 1, defaultProfile: "Rápido", profiles: [
 		{ name: "Rápido", models: {} }, { name: "Cuidadoso", models: { verify: { provider: "dos", id: "same/model" }, reviewLocal: { provider: "uno", id: "same/model" } } },
 	] });
-	await choose(/^Elegir para el próximo/, /^Cuidadoso$/);
+	await run([[/¿Qué perfil de modelos usa por defecto\?/, pick(/^Editar perfiles/)], [/¿Qué hacés con los perfiles\?/, pick(/^Usar uno sólo en el próximo trabajo/)],
+		[/¿Qué perfil usa sólo el próximo trabajo/, pick(/^Cuidadoso$/)], [/¿Qué hacés con los perfiles\?/, pick(/^Listo/)], [/¿Qué perfil de modelos usa por defecto\?/, keep]]);
+	await f.command("status"); assert.match(f.messages.at(-1) ?? "", /Próximo trabajo: Cuidadoso · \/omi-foundations/);
+	// Esc no escribe: ni el catálogo ni la elección del próximo trabajo.
+	f.uiControl.foundations = models([[/¿Qué perfil de modelos usa por defecto\?/, () => [KEYS.esc]]]); await f.run("omi-foundations");
 	await f.command("status"); assert.match(f.messages.at(-1) ?? "", /Próximo trabajo: Cuidadoso/);
-	await choose(/^Cancelar elección/);
-	await f.command("status"); assert.doesNotMatch(f.messages.at(-1) ?? "", /Próximo trabajo: Cuidadoso/);
-	await choose(/^Cambiar predeterminado/, /^Ningún perfil$/);
-	await choose(/^Eliminar perfil/, /Rápido/);
-	assert.equal((await store.readCatalog()).defaultProfile, null);
-	assert.deepEqual((await store.readCatalog()).profiles.map(p => p.name), ["Cuidadoso"]);
+	await run([[/¿Qué perfil de modelos usa por defecto\?/, pick(/^Editar perfiles/)], [/¿Qué hacés con los perfiles\?/, pick(/^Eliminar Rápido/)],
+		[/¿Qué hacés con los perfiles\?/, pick(/^Usar uno sólo en el próximo trabajo/)], [/¿Qué perfil usa sólo el próximo trabajo/, pick(/^El predeterminado/)],
+		[/¿Qué hacés con los perfiles\?/, pick(/^Listo/)], [/¿Qué perfil de modelos usa por defecto\?/, keep]]);
+	assert.ok(f.foundationsScreens.some(screens => /Modelos · perfil Rápido: eliminado/.test(screens[0] ?? "")), "el resumen dice lo que cambió");
+	assert.deepEqual(await store.readCatalog(), { version: 1, defaultProfile: null, profiles: [{ name: "Cuidadoso", models: { verify: { provider: "dos", id: "same/model" }, reviewLocal: { provider: "uno", id: "same/model" } } }] });
+	await f.command("status"); assert.doesNotMatch(f.messages.at(-1) ?? "", /Próximo trabajo/);
 	assert.equal(f.context.model, chat);
 });
 

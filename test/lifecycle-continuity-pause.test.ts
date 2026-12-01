@@ -85,7 +85,7 @@ test("un no a la entrada queda como motivo de la entrada; adoptar a mano lo deja
  assert.deepEqual(gh.mutations, []);
 });
 
-// El próximo paso de la pausa de Ship sin configurar tiene que funcionar: /omi-setup y después /omi-work ship.
+// El próximo paso de la pausa de Ship sin configurar tiene que funcionar: /omi-foundations y después /omi-work ship.
 test("Ship sin configurar: después de configurarlo, /omi-work ship toma la configuración vigente", async t => {
  const { f, gh, kb, head } = await continuityFixture(t, { historical: true, change: block => {
   block.continuity = { ...autoContinuity, entry: "manual" }; block.review.mode = "auto"; block.land.mode = "auto"; block.ship = { status: "unconfigured", targets: [] };
@@ -94,8 +94,8 @@ test("Ship sin configurar: después de configurarlo, /omi-work ship toma la conf
  await f.command("adopt");
  assert.equal(gh.pull.merged, true, "la cadena llegó a Ship");
  assert.equal(pauseOf(await f.state())?.reason, "ship-unconfigured");
- assert.ok(f.messages.some(m => m.includes("Ship no está configurado: configuralo con /omi-setup y después corré /omi-work ship")));
- // Lo que guarda /omi-setup: otra revisión aceptada, ahora con Ship manual.
+ assert.ok(f.messages.some(m => m.includes("Ship no está configurado: configuralo con /omi-foundations y después corré /omi-work ship")));
+ // Lo que guarda /omi-foundations: otra revisión aceptada, ahora con Ship manual.
  await reacceptLifecycleConfig(kb, f.home, f.checkout.root, lifecycleConfig("acme/app", block => {
   block.continuity = { ...autoContinuity, entry: "manual" }; block.review.mode = "auto"; block.land.mode = "auto"; block.ship = { status: "manual", targets: [] };
  }));

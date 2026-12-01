@@ -72,12 +72,12 @@ export function enabledWork(session: DevelopmentSession, ctx: ExtensionContext):
 export function currentSubject(s: EnabledLifecycle) {
 	const subject = s.subjects.find(x => x.id === s.currentSubject); if (!subject) throw new Error("Falta el sujeto adoptado del PR"); return subject;
 }
-// En la TUI, lo que falta configurar o aceptar se resuelve con /omi-setup; la terminal queda para lo que el setup no corre.
+// En la TUI, lo que falta configurar o aceptar se resuelve con /omi-foundations.
 const UNREADY: Record<Exclude<LifecycleEvaluation["status"], "accepted">, string> = {
-	missing: "sin configurar para {repo}: configuralo con /omi-setup",
-	pending: "con cambios sin aceptar para {repo}: aceptalo con /omi-setup",
+	missing: "sin configurar para {repo}: configuralo con /omi-foundations",
+	pending: "con cambios sin aceptar para {repo}: aceptalo con /omi-foundations",
 	unavailable: "no disponible para {repo}: revisá el login de la KB en /mcp o la red",
-	invalid: "inválido para {repo}: revisá el bloque lifecycle de las perillas en la KB o corré omi init --development en una terminal",
+	invalid: "inválido para {repo}: revisá el bloque lifecycle de las perillas en la KB",
 };
 /** La configuración aceptada vigente (KB + aceptación local). Pendiente, ausente o caída nunca inicia efectos. */
 export async function acceptedPin(session: DevelopmentSession, state: WorkflowV2): Promise<LifecyclePin> {

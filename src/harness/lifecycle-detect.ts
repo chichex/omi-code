@@ -10,7 +10,7 @@ import { GhaReviewEffortSchema, GhaReviewModelSchema, type GhaReviewEffort, type
 const MAX_BYTES = 256 * 1024, MAX_WORKFLOWS = 50, MAX_SCRIPTS = 100;
 const MANIFESTS = ["Cargo.toml", "Dockerfile", "Makefile", "go.mod", "package.json", "pyproject.toml"];
 /** Valores de `model` y `effort` que el workflow_dispatch acepta: vacío si no declara el input. Fijar otro hace fallar el dispatch.
- * `required`: los que exige sin default. El wizard puede dejarlos sin fijar, así que ese workflow no se propone. */
+ * `required`: los que exige sin default. /omi-foundations puede dejarlos sin fijar, así que ese workflow no se propone. */
 export interface ReviewTuning { model: GhaReviewModel[]; effort: GhaReviewEffort[]; required?: ReviewInput[] }
 type ReviewInput = "model" | "effort";
 type DetectedWorkflow = { file: string; dispatch: boolean; release: boolean } & ({ contract: null } | { contract: typeof REVIEW_CONTRACT; tuning: ReviewTuning });

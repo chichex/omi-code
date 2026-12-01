@@ -10,14 +10,15 @@ import { CONFIG_EVENT, CONFIG_REFRESH_EVENT, sessionConfigView, type ConfigSnaps
 import { developmentFixture } from "./helpers/development.ts";
 import { acceptLifecycleConfig, lifecycleConfig } from "./helpers/lifecycle.ts";
 import { memoryKb, type MemoryKb } from "./helpers/mock-kb.ts";
-import { KEYS } from "./helpers/questions.ts";
+import { inDetail } from "./helpers/foundations-guide.ts";
+import { optionKey } from "./helpers/process-flow.ts";
 
 const saves = (kb: MemoryKb) => kb.calls.filter((call) => call.tool === "guardar").length;
 async function fixture(t: TestContext, options: { args?: readonly string[] } = {}) {
 	const kb = memoryKb({ products: ["repo"] });
 	const background: Promise<void>[] = [];
 	const f = await developmentFixture(t, { kb, ...(options.args ? { args: options.args } : {}), deps: { background: (work) => { background.push(work); } } });
-	// La rama base que el wizard del lifecycle lee de origin/HEAD.
+	// La rama base que /omi-foundations lee de origin/HEAD.
 	execFileSync("git", ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], { cwd: f.checkout.root });
 	const file = f.manager.getSessionFile(); assert.ok(file);
 	const settled = async () => { for (let seen = -1; seen !== background.length;) { seen = background.length; await Promise.all(background); } };
@@ -48,15 +49,14 @@ test("config_state: r relee la KB: un lifecycle guardado desde otra terminal apa
 	assert.equal(saves(f.kb), 0, "releer no escribe la KB");
 });
 
-test("config_state: después de guardar con /omi-setup la pestaña ve el lifecycle aceptado y lo postergado", async (t) => {
+test("config_state: después de guardar con /omi-foundations la pestaña ve lo guardado y lo postergado", async (t) => {
 	const f = await fixture(t); await f.settled();
-	const answers: [RegExp, string[]][] = [[/Foundations de/, ["2"]], [/Ship de/, ["3"]], [/Continuidad del lifecycle/, ["1"]], [/Resumen antes de guardar/, ["1", KEYS.enter]]];
-	f.uiControl.questions = (screen) => answers.find(([pattern]) => pattern.test(screen))?.[1] ?? [KEYS.esc];
-	await f.run("omi-setup"); await f.settled();
-	assert.equal(saves(f.kb), 1, "guardó el lifecycle");
+	f.uiControl.foundations = inDetail({ Ship: (screen) => [optionKey(screen, /no necesita Ship/)] });
+	await f.run("omi-foundations"); await f.settled();
+	assert.equal(saves(f.kb), 1, "un solo Guardar escribe los dos bloques");
 	assert.equal(f.snapshot().lifecycle?.state.status, "not-applicable", "la pestaña ve lo recién guardado, no la lectura vieja");
-	assert.equal(f.item("foundations")?.status, "postergado", "Más adelante de Foundations también se ve");
-	assert.equal(f.item("lifecycle-continuity")?.status, "postergado");
+	assert.equal(f.item("foundations")?.status, "ok", "Foundations quedó creado");
+	assert.equal(f.item("lifecycle-continuity")?.status, "postergado", "guardar sin tomar la recomendación la posterga");
 });
 
 test("config_state: sin UI no publica nada; offline, r no consulta la KB y lo que falta se ve igual", async (t) => {

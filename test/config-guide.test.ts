@@ -1,4 +1,4 @@
-// Lo que falta configurar, en el contexto del agente: lo configura la persona con /omi-setup. Git temporal, KB en memoria, sin red.
+// Lo que falta configurar, en el contexto del agente: lo configura la persona con /omi-foundations. Git temporal, KB en memoria, sin red.
 // Integración de áreas (2026-11-23): la guía al agente nombra el setup unificado cuando falta configuración.
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -35,9 +35,9 @@ test("config_guide: lo que falta va con su mensaje y el comando que corre la per
 	const text = configGuide(diagnosis({ kind: "missing", key, perillas }, lifecycle("unconfigured", "missing:doc-7")));
 	assert.match(text, /^Falta configurar en este repo: /);
 	assert.match(text, /Sin Foundations para acme\/app/); assert.match(text, /Sin lifecycle: el trabajo termina en el PR draft/);
-	assert.match(text, /Lo configura la persona con \/omi-setup/);
+	assert.match(text, /Lo configura la persona con \/omi-foundations/);
 	assert.match(text, /No lo configures vos: no edites la KB ni las perillas/);
-	assert.doesNotMatch(text, /omi init/, "en la TUI el comando es /omi-setup");
+	assert.doesNotMatch(text, /omi init|omi-setup/, "en la TUI el comando es /omi-foundations");
 	assert.match(configGuide(diagnosis(valid, lifecycle("pending"))), /revisión del lifecycle sin aceptar/);
 });
 
@@ -52,7 +52,7 @@ test("config_guide: el harness se lo pasa al agente mientras falta y deja de hac
 	await settled(); await f.start(); await settled();
 	const missing = await prompt();
 	assert.match(missing, /Falta configurar en este repo: Sin lifecycle: el trabajo termina en el PR draft/);
-	assert.match(missing, /Lo configura la persona con \/omi-setup/);
+	assert.match(missing, /Lo configura la persona con \/omi-foundations/);
 	assert.doesNotMatch(missing, /Foundations para test\/repo/, "Foundations aceptada no aparece como faltante");
 	await acceptLifecycleConfig(kb, f.home, f.checkout.root, lifecycleConfig("test/repo", (config) => { config.ship = { status: "not-applicable", targets: [] }; config.continuity = { ...autoContinuity }; }));
 	await f.emitBus(CONFIG_REFRESH_EVENT, { sessionFile: f.manager.getSessionFile() }); await settled();

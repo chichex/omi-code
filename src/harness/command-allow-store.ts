@@ -95,7 +95,7 @@ export async function addAllowedPrefix(dir: string, key: TrustKey, prefix: strin
 	if (!allowable(prefix)) throw new Error(`«${prefix}» no es un prefijo que se pueda permitir; no se guardó`);
 	await update(dir, key, (prefixes) => {
 		if (prefixes.includes(prefix)) return prefixes;
-		if (prefixes.length >= MAX_ALLOWED) throw new Error(`Ya hay el máximo de ${MAX_ALLOWED} comandos permitidos en este repo: quitá alguno con /omi-permitidos`);
+		if (prefixes.length >= MAX_ALLOWED) throw new Error(`Ya hay el máximo de ${MAX_ALLOWED} comandos permitidos en este repo: quitá alguno con /omi-foundations (Comandos)`);
 		return [...prefixes, prefix];
 	});
 }

@@ -15,7 +15,7 @@ test("sonda de oferta al arrancar", async (t) => {
 	Reflect.set(f.context, "sessionManager", SessionManager.create(f.checkout.root, join(f.home, "fresh")));
 	f.uiControl.questions = () => [KEYS.esc];
 	await f.attach(); await f.emit("session_start", { reason: "startup" }); await Promise.all(background);
-	for (const [first] of f.asked) assert.match(first ?? "", /Foundations de/);
+	for (const [first] of f.asked) assert.match(first ?? "", /Configurar OMI en /);
 	assert.equal(kb.calls.filter(call => call.tool === "guardar").length, 0);
 	process.stdout.write(`SETUP_OFFER=${f.asked.length}\n`);
 });
