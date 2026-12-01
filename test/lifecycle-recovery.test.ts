@@ -204,5 +204,8 @@ test("#115: «Si la entrega falla» decide el paso: frenar pausa, fix-forward ab
  }
  const rollback = shipRecoveryStep(fixture("rollback", true, "gha"), "delivery:ship1:1");
  assert.equal(rollback.kind, "stop", "sin la versión previa capturada no hay rollback que correr");
+ assert.match(rollback.kind === "stop" ? rollback.reason : "", /^Rollback sin la versión previa capturada antes del Ship: frena sin compensar$/);
+ const why = shipRecoveryStep(fixture("rollback", true, "gha"), "delivery:ship1:1", "no hay verificador de health/version para el destino");
+ assert.match(why.kind === "stop" ? why.reason : "", /\(no hay verificador de health\/version para el destino\)/, "el freno dice por qué no hubo previa");
  assert.equal(shipRecoveryStep(fixture("fix-forward", false), "delivery:ship1:1").kind, "stop", "sin fallo confirmado no hay recuperación");
 });

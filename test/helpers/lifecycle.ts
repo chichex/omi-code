@@ -37,6 +37,10 @@ export interface FakeGitHub {
 	drop: { merge: boolean; ready: boolean };
 	/** Comentarios que OMI publicó en el PR (#115: lo que decidió sola). */
 	notes: string[];
+	/** Issues que OMI abrió con `gh issue create` (#115: el arreglo de un fix-forward). */
+	issues: { title: string; body: string; url: string }[];
+	/** SHA que GitHub informa al mergear; por defecto ffff…, que no existe en el checkout. */
+	mergeAs: string | undefined;
 	handle: (args: string[], input: string | undefined) => { code?: number; stdout: string } | undefined;
 }
 const json = (body: unknown, status = 200) => ({ code: status === 200 ? 0 : 1, stdout: `HTTP/2.0 ${status} Status\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(body)}` });
@@ -44,10 +48,14 @@ const json = (body: unknown, status = 200) => ({ code: status === 200 ? 0 : 1, s
 export function fakeGitHub(repo: string, root: string, pull: Omit<FakePull, "head" | "base"> & { head?: () => string }): FakeGitHub {
 	const base = execFileSync("git", ["rev-parse", "main"], { cwd: root, encoding: "utf8" }).trim();
 	const head = pull.head ?? (() => execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim());
-	const gh: FakeGitHub = { pull: { ...pull, head, base }, inline: [], reviews: [], checks: [{ id: 1001, name: "cierre", app: 15368, conclusion: "success" }], mutations: [], reads: [], drop: { merge: false, ready: false }, notes: [], handle: () => undefined };
+	const gh: FakeGitHub = { pull: { ...pull, head, base }, inline: [], reviews: [], checks: [{ id: 1001, name: "cierre", app: 15368, conclusion: "success" }], mutations: [], reads: [], drop: { merge: false, ready: false }, notes: [], issues: [], mergeAs: undefined, handle: () => undefined };
 	const pr = () => ({ number: gh.pull.number, state: gh.pull.merged ? "closed" : "open", draft: gh.pull.draft, merged: gh.pull.merged, merge_commit_sha: gh.pull.mergeSha, merged_at: gh.pull.merged ? AT : null, mergeable: true, mergeable_state: "clean", user: { login: "author" },
 		head: { sha: gh.pull.head(), ref: gh.pull.branch, repo: { full_name: repo } }, base: { sha: gh.pull.base, ref: "main", repo: { full_name: repo } } });
 	gh.handle = (args, input) => {
+		if (args[0] === "issue" && args[1] === "create" && args[args.indexOf("--repo") + 1] === repo) {
+			gh.mutations.push(args); const url = `https://github.com/${repo}/issues/${100 + gh.issues.length}`;
+			gh.issues.push({ title: args[args.indexOf("--title") + 1] ?? "", body: input ?? "", url }); return { stdout: `${url}\n` };
+		}
 		if (args[0] === "pr" && args[1] === "ready") { gh.mutations.push(args); if (gh.drop.ready) throw new Error("respuesta perdida"); gh.pull.draft = false; return { stdout: "" }; }
 		if (args[0] !== "api" || !args.includes("--hostname")) return undefined;
 		const method = args[args.indexOf("--method") + 1];
@@ -55,7 +63,7 @@ export function fakeGitHub(repo: string, root: string, pull: Omit<FakePull, "hea
 		if (method !== "GET") {
 			gh.mutations.push(args);
 			if (method === "POST" && endpoint === `repos/${repo}/issues/${gh.pull.number}/comments`) { gh.notes.push(String(JSON.parse(input ?? "{}").body)); return { stdout: JSON.stringify({ id: gh.notes.length }) }; }
-			if (method === "PUT" && endpoint === `repos/${repo}/pulls/${gh.pull.number}/merge`) { if (gh.drop.merge) throw new Error("respuesta perdida"); gh.pull.merged = true; gh.pull.mergeSha = "f".repeat(40); return { stdout: JSON.stringify({ merged: true, sha: gh.pull.mergeSha, message: "merged" }) }; }
+			if (method === "PUT" && endpoint === `repos/${repo}/pulls/${gh.pull.number}/merge`) { if (gh.drop.merge) throw new Error("respuesta perdida"); gh.pull.merged = true; gh.pull.mergeSha = gh.mergeAs ?? "f".repeat(40); return { stdout: JSON.stringify({ merged: true, sha: gh.pull.mergeSha, message: "merged" }) }; }
 			return { code: 1, stdout: "" };
 		}
 		gh.reads.push(endpoint);

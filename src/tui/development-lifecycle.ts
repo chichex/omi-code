@@ -26,6 +26,7 @@ import { operationRetries } from "../harness/process-rules.ts";
 import { lifecycleBlocks } from "../harness/lifecycle-progress.ts";
 import { stackUnsupportedText } from "../harness/continuity-pause-text.ts";
 import type { GhaShipDeps } from "../harness/ship-context.ts";
+import type { GhaRecoveryDeps } from "../harness/gha-recovery.ts";
 import type { ToolRuntime } from "../tools/types.ts";
 import { createLocalReviewCall, localReviewModel } from "./development-local-review.ts";
 import { HARNESS_KB_URL } from "./defaults.ts";
@@ -43,6 +44,8 @@ export interface LifecyclePorts {
 	/** Esperas entre lecturas del PR tras un push (ms). Sin ellas, las de `PUSH_READ_DELAYS`. */
 	pushReadDelays?: readonly number[];
 	ghaShip?: (state: WorkflowV2, operationId: string) => GhaShipDeps;
+	/** Puertos del rollback GHA de un destino (#115). Sin ellos, los reales: workflow de rollback, runs y recibo por GitHub. */
+	ghaRollback?: (state: WorkflowV2, operationId: string) => GhaRecoveryDeps;
 	/** Request y puertos de la Review GHA (sin red). Sin ellos, los reales: resolución del workflow y GETs de GitHub. */
 	ghaReview?: (state: WorkflowV2, operationId: string) => { request: GhaReviewRequest; ports: GhaReviewPorts } | undefined;
 	omi?: (ctx: ExtensionContext) => { runtime: ToolRuntime; fetch?: typeof fetch };

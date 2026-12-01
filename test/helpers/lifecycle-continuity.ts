@@ -15,6 +15,7 @@ import { acceptLifecycle } from "../../src/harness/lifecycle-kb.ts";
 import { lifecycleTrustDir, readLifecycleTrust } from "../../src/harness/lifecycle-trust.ts";
 import type { MemoryKb } from "./mock-kb.ts";
 import type { FoundationsBlock } from "../../src/harness/foundations.ts";
+import type { LifecyclePorts } from "../../src/tui/development-lifecycle.ts";
 
 export const autoContinuity = { entry: "auto", review: "auto", fix: "auto", land: "auto", ship: "auto" } as const;
 export async function continuityFixture(t: TestContext, options: {
@@ -24,12 +25,14 @@ export async function continuityFixture(t: TestContext, options: {
  foundations?: { arranque: "auto" | "ask"; receta: "auto" | "ask"; push_pr: "auto" | "ask" };
  /** Reglas de #115 en la Foundations aceptada; sin `foundations`, con las tres políticas en auto. */
  rules?: NonNullable<FoundationsBlock["reglas"]>; attempts?: number;
+ /** Puertos de prueba del lifecycle (por ejemplo Ship GHA y su rollback), sin red. */
+ lifecycle?: LifecyclePorts;
 } = {}) {
  const repo = options.repo ?? "acme/app", kb = memoryKb({ products: [repo.split("/")[1]!] });
  let gh: FakeGitHub | undefined;
  const politica = options.foundations ?? (options.rules || options.attempts ? { arranque: "auto", receta: "auto", push_pr: "auto" } as const : undefined);
  const extra = { ...(options.rules ? { reglas: options.rules } : {}), ...(options.attempts ? { intentos: options.attempts } : {}) };
- const f = await developmentFixture(t, { kb, repo, ...(politica ? { foundations: politica, confirmar: [], foundationsExtra: extra } : {}), github: (args, input) => gh?.handle(args, input), ...(options.background ? { deps: { background: options.background } } : {}) });
+ const f = await developmentFixture(t, { kb, repo, ...(politica ? { foundations: politica, confirmar: [], foundationsExtra: extra } : {}), github: (args, input) => gh?.handle(args, input), ...(options.background || options.lifecycle ? { deps: { ...(options.background ? { background: options.background } : {}), ...(options.lifecycle ? { lifecycle: options.lifecycle } : {}) } } : {}) });
  await f.write("value.cjs", "module.exports = 2;\n");
  await f.write("test.cjs", 'require("node:assert/strict").equal(require("./value.cjs"), 2);\n');
  const git = (...args: string[]) => execFileSync("git", args, { cwd: f.checkout.root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
