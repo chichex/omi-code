@@ -6,8 +6,10 @@ import { currentLifecyclePin } from "./lifecycle-budget.ts";
 import { recoveryPlan } from "./recovery-plan.ts";
 import { fixForwardMarker } from "./fix-forward-issue.ts";
 
-/** El issue del arreglo: el cuerpo empieza con su marcador, y `since` acota su búsqueda (un día antes del merge). */
-export interface FixForwardIssue { targetId: string; title: string; body: string; marker: string; since: string }
+/** El issue del arreglo: el cuerpo empieza con su marcador, y `since` acota su búsqueda (un día antes del merge).
+ * `text`: el cuerpo sin el marcador, lo que ve la persona en el diálogo. Ej.: body «<!-- omi-development:… -->\nLa entrega…»,
+ * text «La entrega…». */
+export interface FixForwardIssue { targetId: string; title: string; body: string; text: string; marker: string; since: string }
 export type ShipRecoveryStep =
 	| { kind: "stop"; reason: string }
 	| ({ kind: "fix-forward"; mode: "ask" | "auto"; reason: string } & FixForwardIssue)
@@ -52,7 +54,7 @@ export function fixForwardIssue(original: unknown, deliveryId: string): FixForwa
 	if (!f?.delivery || f.delivery.result.state !== "failed" || !f.target || !f.merge || f.number === undefined) return undefined;
 	const { state, delivery, target, merge, number } = f, marker = fixForwardMarker(number, merge.mergeSha, target.id), at = Date.parse(merge.at);
 	const title = `Fix-forward: la entrega de ${target.id} falló tras el PR #${number}`.slice(0, 250);
-	const body = [marker, failedLine(target.id, merge.mergeSha, number), "", `> ${delivery.result.reason.slice(0, 2000) || "sin detalle"}`, "",
+	const text = [failedLine(target.id, merge.mergeSha, number), "", `> ${delivery.result.reason.slice(0, 2000) || "sin detalle"}`, "",
 		`El arreglo va en un PR nuevo que pasa por todo el proceso (Foundations: «Si la entrega falla» = fix-forward). El PR #${number} queda mergeado; no se reabre.`, "", `Issue original: #${state.source.number}.`].join("\n");
-	return { targetId: target.id, title, body, marker, since: new Date((Number.isFinite(at) ? at : Date.now()) - DAY_MS).toISOString() };
+	return { targetId: target.id, title, body: `${marker}\n${text}`, text, marker, since: new Date((Number.isFinite(at) ? at : Date.now()) - DAY_MS).toISOString() };
 }

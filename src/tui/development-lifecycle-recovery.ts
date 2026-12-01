@@ -37,7 +37,8 @@ export async function recoverShipFailure(session: DevelopmentSession, ctx: Exten
 /** Decisión → reserva fix-forward → el issue, si no está ya → recibo y pausa. Un no o una reserva fallida pausan sin abrir nada. */
 async function fixForwardShipFailure(session: DevelopmentSession, ctx: ExtensionContext, deliveryId: string, step: Extract<ShipRecoveryStep, { kind: "fix-forward" }>, chain: ChainConsent | undefined): Promise<string> {
 	const { s } = enabledWork(session, ctx), intent = newIntent(s, "fix-forward", step.targetId);
-	const description = `${step.title}\n\n${step.body}\n\nAbre un issue con el arreglo; no reabre ni toca el PR mergeado. Cuenta como PR de recuperación.`;
+	// El diálogo muestra el cuerpo sin el marcador: el comentario HTML es para buscar el issue, no para la persona.
+	const description = `${step.title}\n\n${step.text}\n\nAbre un issue con el arreglo; no reabre ni toca el PR mergeado. Cuenta como PR de recuperación.`;
 	try {
 		const decision = await decide(session, ctx, intent, s, "Fix-forward de la entrega", description, { mode: step.mode, chain });
 		await session.update(ctx, (saved) => {

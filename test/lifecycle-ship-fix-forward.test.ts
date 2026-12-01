@@ -115,3 +115,20 @@ for (const failing of ["la cuenta de gh", "la lista de issues"] as const) test(`
 	assert.equal(state.status, "paused"); assert.equal(s.stage, "paused");
 	assert.match(f.messages.at(-1) ?? "", new RegExp(`Fix-forward: ${gh.issues[0]?.url}`));
 });
+
+// Review #118: el cuerpo del issue empieza con un comentario HTML (el marcador). En el diálogo, la persona lo veía crudo.
+test("fix-forward ask: el diálogo «Fix-forward de la entrega» muestra el fallo sin el marcador; el issue sí lo lleva", async t => {
+	const world = ghaShipWorld("acme/app");
+	const { f, gh } = await continuityFixture(t, { historical: true, lifecycle: world.ports, change: block => {
+		block.review.mode = "auto"; block.land.mode = "auto";
+		block.ship = { status: "configured", targets: [shipTarget({ action: "fix-forward", mode: "ask" })] };
+	} });
+	gh.reviews.push({ id: 601, login: "ada", state: "APPROVED", commit_id: gh.pull.head(), body: "" });
+	await f.command("adopt"); await f.command("review"); await f.command("land");
+	await f.command("ship");
+	const dialog = f.prompts.lastIndexOf("Fix-forward de la entrega"), shown = f.confirmationDetails[dialog] ?? "";
+	assert.ok(dialog >= 0, "ask pregunta");
+	assert.match(shown, /La entrega del merge ffffffffffff \(PR #42\) en el destino `prod` falló/, "muestra el fallo");
+	assert.doesNotMatch(shown, /<!--|-->|omi-development:/, "sin el comentario HTML");
+	assert.equal(gh.issues.length, 1); assert.equal(gh.issues[0]?.body.split("\n")[0], MARKER, "el cuerpo del issue sigue empezando con el marcador");
+});
