@@ -297,8 +297,8 @@ export async function landLifecycle(session: DevelopmentSession, ctx: ExtensionC
 	await session.update(ctx, saved => prepareLand(saved, observed.facts, risk, session.now()));
 	({ state, s } = enabledWork(session, ctx));
 	const intent = newIntent(s, "land"); let merged: unknown;
-	// Con Intentos configurado (#115), repetir un merge que GitHub rechazó no pide otro sí; sin Intentos, como siempre.
-	const retries = operationRetries(await session.foundations.rules(ctx, state));
+	// Con reintentos de operaciones (#115: Intentos, o Acción incierta = repetir), repetir un merge que GitHub rechazó no pide otro sí; sin ellos, como siempre.
+	const retries = operationRetries(await session.foundations.rules(ctx, state), config.corrections.maxRounds);
 	const description = [...readiness.attention.flatMap(reason => [`${reason}.`, ""]), `${client.repo} PR #${subject.number} · ${config.land.method} · HEAD ${subject.headSha.slice(0, 12)} → ${subject.base}`, `Checks: ${observed.facts.checks.map(c => `${c.context} ${c.state}`).join(", ") || "ninguno"}`, `Reviews: ${observed.facts.reviews.map(r => `${r.user?.login ?? "?"} ${r.state}`).join(", ") || "ninguna"}`, "", "Mergear integra el cambio; no lo entrega. Ship se verifica después."].join("\n");
 	try {
 		await operate(session, ctx, intent, activity => decide(session, ctx, intent, s, `Mergear el PR #${subject.number}`, description, { mode: config.land.mode, human: landIsHuman(readiness.auto, retries > 0 ? null : intent.retryOf), effectHash: readiness.hash, activity, chain }),

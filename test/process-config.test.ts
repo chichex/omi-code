@@ -8,7 +8,7 @@ import { defaultLifecycleConfig, defaultLifecycleTarget, lifecycleHash, parseLif
 import { applyPreset, applyStageChoice, processConfig, readAutonomy, readPreset, readStageChoice, withLifecycleDefaults, type ProcessConfig } from "../src/harness/process-config.ts";
 import { applyAttempts, applyCommands, applyGitHubReviewers, applyLandAllowance, applyRules, applyShipFailure, attemptsLabel, readAttempts, readCommands, readLandAllowance, readRules } from "../src/harness/process-knobs.ts";
 import { composeProcessPerillas, processChanges } from "../src/harness/process-summary.ts";
-import { LEGACY_RULES, processRules } from "../src/harness/process-rules.ts";
+import { LEGACY_RULES, operationRetries, processRules } from "../src/harness/process-rules.ts";
 import { commandAuthorization } from "../src/harness/authorization.ts";
 import { createWorkflow } from "../src/harness/state.ts";
 import { sourceHash } from "../src/harness/model.ts";
@@ -109,10 +109,10 @@ test("Todo con tu sí fija lo contrario y vuelve a encender las reglas de comand
 	assert.equal(readPreset(config()), "mixed", "un lifecycle por defecto está en manual: va primero Configurar en detalle");
 });
 
-test("Intentos: un número para antes y después del PR, presupuesto derivado; hoy se lee 3 antes / 2 después", () => {
+test("Intentos: un número para antes y después del PR, presupuesto derivado; hoy se lee 3 antes / 2 después, sin reintentos", () => {
 	const today = config(foundations(), lifecycle(withShip));
-	assert.deepEqual(readAttempts(today), { kind: "split", before: 3, after: 2 });
-	assert.equal(attemptsLabel(readAttempts(today)), "3 antes / 2 después");
+	assert.deepEqual(readAttempts(today), { kind: "split", before: 3, after: 2, retries: 0 });
+	assert.equal(attemptsLabel(readAttempts(today)), "3 antes / 2 después · sin reintentos de operaciones", "sin reglas nuevas no repite nada: el bloque lo dice");
 	const five = applyAttempts(today, 5);
 	assert.deepEqual(readAttempts(five), { kind: "single", value: 5 });
 	assert.equal(five.lifecycle?.corrections.maxRounds, 5);
@@ -158,4 +158,19 @@ test("un solo Guardar: el documento de perillas lleva los dos bloques y el resum
 	assert.ok(changes.includes("Autonomía · Land: Manual → Automático"));
 	assert.deepEqual(processChanges(after, after), [], "mantener todo no tiene cambios que guardar");
 	assert.equal(withLifecycleDefaults(processConfig(repo), "main").lifecycle?.land.base, "main");
+});
+
+// Review #118: «Todo automático» guarda «repetir» sin tocar Intentos. Sin Intentos, repetir usa las rondas de después del PR
+// (lo que el bloque muestra como «después»); el bloque y el resumen dicen lo mismo que hace el selector.
+test("Todo automático sin Intentos configurado: los reintentos son el «después» del bloque, y el resumen lo dice", () => {
+	const today = config(foundations(), lifecycle(withShip)), auto = applyPreset(today, "auto");
+	assert.equal(auto.foundations.intentos, undefined, "el preset sigue sin tocar Intentos");
+	assert.equal(operationRetries(readRules(auto), auto.lifecycle!.corrections.maxRounds), 2, "repite de verdad: 2 veces, las rondas de después");
+	assert.equal(operationRetries(readRules(today), today.lifecycle!.corrections.maxRounds), 0, "un repo sin reglas nuevas sigue sin reintentos");
+	assert.deepEqual(readAttempts(auto), { kind: "split", before: 3, after: 2, retries: 2 });
+	assert.equal(attemptsLabel(readAttempts(auto)), "3 antes / 2 después");
+	assert.ok(processChanges(today, auto).includes("Intentos: 3 antes / 2 después · sin reintentos de operaciones → 3 antes / 2 después"), "el resumen muestra que ahora repite");
+	assert.deepEqual(readAttempts(applyPreset(auto, "ask")), readAttempts(today), "Todo con tu sí vuelve a lo de siempre, como un repo sin reglas");
+	assert.equal(operationRetries(readRules(applyAttempts(auto, 5)), 2), 5, "con Intentos configurado manda ese número");
+	assert.deepEqual(readAttempts(applyAttempts(auto, 5)), { kind: "single", value: 5 });
 });

@@ -3,7 +3,7 @@
 import type { FoundationsRules } from "./foundations.ts";
 import type { LifecycleConfig, LifecycleReviewProvider, LifecycleTarget } from "./lifecycle-schema.ts";
 import { checkedProcess, type ProcessConfig } from "./process-config.ts";
-import { LEGACY_ROUNDS_BEFORE_PR, processRules, type ProcessRules } from "./process-rules.ts";
+import { LEGACY_ROUNDS_BEFORE_PR, operationRetries, processRules, type ProcessRules } from "./process-rules.ts";
 
 export const readRules = (config: ProcessConfig): ProcessRules => processRules(config.foundations);
 /** Dudas, Al rendirse y Acción incierta: se escriben las tres, así lo guardado no depende de un default. */
@@ -17,14 +17,22 @@ export function applyRules(original: ProcessConfig, change: Partial<FoundationsR
 export const ATTEMPT_OPTIONS: readonly number[] = Object.freeze([2, 3, 5, 10]);
 /** Rondas de corrección post-PR de un lifecycle por defecto: el «después» de un repo sin Intentos. */
 const LEGACY_ROUNDS_AFTER_PR = 2;
-/** single: un solo número. split: hoy difieren antes y después del PR (por ejemplo, 3 antes / 2 después). */
-export type AttemptsReading = { kind: "single"; value: number } | { kind: "split"; before: number; after: number };
+/** single: un solo número para todo. split: hoy difieren antes y después del PR (por ejemplo, 3 antes / 2 después), o los
+ * reintentos de operaciones que fallan no son el «después» (sin Intentos y con Acción incierta = frenar no hay ninguno). */
+export type AttemptsReading = { kind: "single"; value: number } | { kind: "split"; before: number; after: number; retries: number };
 export function readAttempts(config: ProcessConfig): AttemptsReading {
 	const before = config.foundations.intentos ?? LEGACY_ROUNDS_BEFORE_PR;
 	const after = config.lifecycle ? config.lifecycle.corrections.maxRounds : config.foundations.intentos ?? LEGACY_ROUNDS_AFTER_PR;
-	return before === after ? { kind: "single", value: before } : { kind: "split", before, after };
+	const retries = operationRetries(readRules(config), after);
+	return before === after && after === retries ? { kind: "single", value: before } : { kind: "split", before, after, retries };
 }
-export const attemptsLabel = (reading: AttemptsReading): string => reading.kind === "single" ? String(reading.value) : `${reading.before} antes / ${reading.after} después`;
+/** «3 antes / 2 después»: el «después» incluye los reintentos. Si no coinciden, se dicen: «3 antes / 2 después · sin reintentos de operaciones». */
+export function attemptsLabel(reading: AttemptsReading): string {
+	if (reading.kind === "single") return String(reading.value);
+	const rounds = reading.before === reading.after ? String(reading.before) : `${reading.before} antes / ${reading.after} después`;
+	if (reading.retries === reading.after) return rounds;
+	return `${rounds} · ${reading.retries ? `${reading.retries} reintentos de operaciones` : "sin reintentos de operaciones"}`;
+}
 /** El presupuesto deja de ser perilla: sale de Intentos. Con 2 da el default de siempre (12 intentos, 1 fix-forward, 2 h). */
 export function derivedBudget(attempts: number): LifecycleConfig["budget"] {
 	return { maxAttempts: 4 + 4 * attempts, maxFixForwardPRs: 1, activeSeconds: 3600 * attempts };

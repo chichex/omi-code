@@ -355,3 +355,21 @@ test("acción incierta: frenar pausa; repetir da por fallida la ilegible (acotad
  assert.deepEqual(select({ ...unreadable, rules: rules({ incierta: "repetir", intentos: 2 }) }), { kind: "assume-failed", operationId: "review1", stage: "review" });
  pause({ ...unreadable, rules: rules({ incierta: "repetir", intentos: 0 }) }, "operation-unsettled");
 });
+// Review #118: «Todo automático» guarda repetir sin Intentos. Sin Intentos, repetir usa las rondas post-PR del pin (2 por defecto).
+test("Acción incierta = repetir sin Intentos: repite tantas veces como rondas post-PR tiene el pin; sin reglas nuevas, ninguna", async () => {
+ const { markLifecycleUnknown } = await import("../src/harness/lifecycle-state.ts");
+ const auto = rules({ dudas: "decidir", rendirse: "seguir", incierta: "repetir" });
+ const i = input(), s = enabled(i);
+ const intent = { id: "review1", key: "review1", kind: "review", subjectId: "head1", targetId: null, correlationId: "correlation1", retryOf: null };
+ const pending = reserveLifecycleOperation(s, intent, { id: "decision1", kind: "review", subjectId: "head1", targetId: null, configHash: s.pinHash, source: "person", at }, "owner", at);
+ const unreadable = { ...i, workflow: { ...i.workflow, lifecycle: markLifecycleUnknown(pending, "review1", "GitHub no responde", at) } };
+ assert.deepEqual(select({ ...unreadable, rules: auto }), { kind: "assume-failed", operationId: "review1", stage: "review" }, "antes frenaba: 0 reintentos");
+ pause({ ...unreadable, rules: rules() }, "operation-unsettled");
+ const failed = reviewed(), review = enabled(failed).operations[0]!;
+ if (review.status !== "confirmed") throw new Error("fixture");
+ review.receipt.outcome = "failed";
+ action({ ...failed, rules: auto }, "review");
+ pause({ ...failed, rules: rules() }, "operation-failed");
+ enabled(failed).operations.push({ ...review, id: "review2", correlationId: "correlation2", retryOf: "review1" }, { ...review, id: "review3", correlationId: "correlation3", retryOf: "review2" });
+ assert.deepEqual(select({ ...failed, rules: auto }), { kind: "give-up", reason: "review-failed", stage: "land" }, "agotó las 2 rondas: Al rendirse = seguir salta la Review");
+});

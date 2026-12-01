@@ -6,7 +6,7 @@ export type DoubtRule = FoundationsRules["dudas"];
 export type GiveUpRule = FoundationsRules["rendirse"];
 export type UncertainRule = FoundationsRules["incierta"];
 export interface ProcessRules extends FoundationsRules {
-	/** Intentos antes de rendirse. null: sin configurar, rige lo de siempre (3 vueltas antes del PR y ningún reintento de operaciones). */
+	/** Intentos antes de rendirse. null: sin configurar; 3 vueltas antes del PR y los reintentos que dice operationRetries. */
 	intentos: number | null;
 }
 /** Vueltas antes del PR de un trabajo sin `intentos` configurado: el valor de siempre de `createWorkflow`. */
@@ -26,7 +26,9 @@ export const decidesAlone = (rules: ProcessRules): boolean => rules.dudas === "d
 export function keepsGoing(rules: ProcessRules, security = false): boolean {
 	return rules.rendirse === "seguir" || rules.rendirse === "seguir_salvo_security" && !security;
 }
-/** Reintentos automáticos de una operación que falló de forma confirmada. Sin `intentos`, ninguno (lo de siempre). */
-export const operationRetries = (rules: ProcessRules): number => rules.intentos ?? 0;
 /** Una acción incierta que GitHub no deja leer: frenar, o darla por fallida y repetirla. La que se puede leer se reconcilia siempre. */
 export const retriesUnreadable = (rules: ProcessRules): boolean => rules.incierta === "repetir";
+/** Reintentos automáticos de una operación que falló (de forma confirmada, o incierta con repetir). Con Intentos, ese número.
+ * Sin Intentos, Acción incierta = repetir usa `roundsAfterPr` (las rondas post-PR del lifecycle, el «después» del bloque
+ * Intentos): así «Todo automático» repite aunque nunca se configuró Intentos. Con frenar, ninguno: lo de siempre. */
+export const operationRetries = (rules: ProcessRules, roundsAfterPr: number): number => rules.intentos ?? (retriesUnreadable(rules) ? roundsAfterPr : 0);

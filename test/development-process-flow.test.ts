@@ -111,12 +111,14 @@ test("process_flow: Autonomía aplica cada etapa con una sola elección; una eta
 	assert.equal(readRules(draft.config).rendirse, "seguir_salvo_security");
 });
 
-test("process_flow: Intentos con valores distintos muestra «3 antes / 2 después (actual)» y un número vale para todo", async () => {
+test("process_flow: Intentos con valores distintos muestra «3 antes / 2 después · sin reintentos de operaciones (actual)» y un número vale para todo", async () => {
 	const { result, shown } = await flow(detail({ Intentos: (screen) => [optionKey(screen, /^5$/)] }));
-	assert.match(shown.find((item) => item.batch.questions[0]?.id === "intentos")!.screens[0]!, /1\. 3 antes \/ 2 después \(actual\)/);
+	const screen = shown.find((item) => item.batch.questions[0]?.id === "intentos")!.screens[0]!;
+	assert.match(screen, /1\. 3 antes \/ 2 después · sin reintentos de operaciones \(actual\)/);
+	assert.match(screen.replace(/\s+/g, " "), /Hoy: 3 vueltas con rojos antes del PR, 2 rondas de hallazgos después y ningún reintento de operaciones que fallan/);
 	const { draft, changes } = saved(result);
 	assert.deepEqual(readAttempts(draft.config), { kind: "single", value: 5 });
-	assert.ok(changes.includes("Intentos: 3 antes / 2 después → 5"));
+	assert.ok(changes.includes("Intentos: 3 antes / 2 después · sin reintentos de operaciones → 5"));
 });
 
 test("process_flow: Land ofrece sólo los métodos que permite la rama y los checks del último PR, en multiselección", async () => {
@@ -225,7 +227,8 @@ test("process_flow: sin lifecycle (sin origin/HEAD) saltea Review, Land y Ship y
 	assert.deepEqual(result, { kind: "unchanged" });
 	assert.deepEqual(shown.slice(1).map((item) => blockOf(item.title)), ["Autonomía", "Comandos", "Intentos", "Modelos"]);
 	const quick = await flow((screen, title) => isPath(screen) ? ["2"] : isSummary(title) ? ["1"] : [KEYS.esc], draft, facts);
-	assert.ok(saved(quick.result).changes.every((line) => /^(Autonomía|Comandos)/.test(line)), saved(quick.result).changes.join("\n"));
+	// Intentos no cambia: «repetir» hace que el «después» también cuente los reintentos, y el resumen lo dice.
+	assert.ok(saved(quick.result).changes.every((line) => /^(Autonomía|Comandos)/.test(line) || line === "Intentos: 3 antes / 2 después · sin reintentos de operaciones → 3 antes / 2 después"), saved(quick.result).changes.join("\n"));
 	assert.equal(saved(quick.result).draft.config.lifecycle, null);
 });
 

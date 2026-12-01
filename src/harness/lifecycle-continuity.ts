@@ -75,13 +75,15 @@ function uncertain(s: EnabledLifecycle, config: LifecycleConfig, rules: ProcessR
  const stage = stageOfOperation(op.kind), known = op.kind in RETRY_ACTION ? RETRY_ACTION[op.kind as keyof typeof RETRY_ACTION] : undefined;
  const stop: ContinuitySelection = { kind: "pause", reason: "operation-unsettled", stage };
  if (!retriesUnreadable(rules) || !known) return stop;
- if (op.status === "unknown") return retryChain(s, op) < operationRetries(rules) ? { kind: "assume-failed", operationId: op.id, stage } : stop;
+ if (op.status === "unknown") return retryChain(s, op) < operationRetries(rules, config.corrections.maxRounds) ? { kind: "assume-failed", operationId: op.id, stage } : stop;
  return op.kind === "ship" ? stop : offer(config, known[1], known[0]);
 }
+/** La configuración del pin vigente: la que rige la cadena. */
+const pinned = (s: EnabledLifecycle): LifecycleConfig | undefined => s.pins.find(pin => pin.accepted.blockHash === s.pinHash)?.accepted.block;
 /** La última operación falló de forma confirmada y todavía le quedan Intentos: el host la repite. */
 export function retriesFailedOperation(s: EnabledLifecycle, rules: ProcessRules): boolean {
- const op = s.operations.at(-1);
- return !!op && op.status === "confirmed" && op.receipt.outcome === "failed" && op.kind in RETRY_ACTION && retryChain(s, op) < operationRetries(rules);
+ const op = s.operations.at(-1), config = pinned(s);
+ return !!op && !!config && op.status === "confirmed" && op.receipt.outcome === "failed" && op.kind in RETRY_ACTION && retryChain(s, op) < operationRetries(rules, config.corrections.maxRounds);
 }
 const reviewSkipped = (s: EnabledLifecycle) => !!s.reviewSkips?.some(k => k.subjectId === s.currentSubject);
 function retryFailed(s: EnabledLifecycle, config: LifecycleConfig, rules: ProcessRules): ContinuitySelection {
@@ -155,7 +157,7 @@ export function selectLifecycleContinuation(input: ContinuityInput): ContinuityS
  if (s.stage === "paused") return pause("lifecycle-paused");
  if (s.stage === "complete" || s.stage === "delivered") return { kind: "complete" };
  if (!s.currentSubject || !s.subjects.some(subject => subject.id === s.currentSubject)) return pause("subject-required");
- const config = s.pins.find(pin => pin.accepted.blockHash === s.pinHash)?.accepted.block;
+ const config = pinned(s);
  if (!config) return pause("config-required");
  const round = s.corrections?.at(-1);
  // coding guarda una reserva pending durante todo el TDD. Continuar su modelo o verificarla
