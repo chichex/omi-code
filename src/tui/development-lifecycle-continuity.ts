@@ -13,7 +13,7 @@ import { shipLifecycle } from "./development-lifecycle-ship.ts";
 import { fixLifecycle, pushLifecycleCorrection } from "./development-lifecycle-fix.ts";
 import { ChainConsent } from "./development-lifecycle-chain.ts";
 import { offerSetupAfterPublication } from "./development-config-setup.ts";
-import { deferRemaining } from "./development-lifecycle-giveup.ts";
+import { assumeFailed, deferRemaining, skipReview } from "./development-lifecycle-giveup.ts";
 import { decideAlone } from "./development-autonomy.ts";
 import { retriesFailedOperation } from "../harness/lifecycle-continuity.ts";
 import type { DevelopmentSession } from "./development-session.ts";
@@ -135,11 +135,15 @@ export class LifecycleContinuityHost {
     if (selection.kind === "give-up") {
      const key = `give-up:${enabled?.currentSubject}`;
      if (actions.has(key)) { await this.pause(ctx, { reason: "no-progress", stage }); return; }
-     actions.add(key); await deferRemaining(this.session, ctx, selection.reason); continue;
+     actions.add(key);
+     if (selection.reason === "review-failed") await skipReview(this.session, ctx); else await deferRemaining(this.session, ctx, selection.reason);
+     continue;
     }
+    // #115: Acción incierta = repetir. Acotado por Intentos en el selector; cada una se anota.
+    if (selection.kind === "assume-failed") { await assumeFailed(this.session, ctx, selection.operationId); continue; }
     if (selection.doubt) await decideAlone(this.session, ctx, { brake: "human-required", rule: "dudas", choice: "corregir los hallazgos que pedían una persona", detail: "La Review marcó hallazgos para una decisión humana" });
     // Cada intento reserva otra operación: un reintento de Intentos es progreso, no la misma acción repetida.
-    const key = `${selection.action}:${enabled ? enabled.currentSubject : publication?.head}:${enabled?.operations.length ?? 0}`;
+    const key = `${selection.action}:${enabled ? enabled.currentSubject : publication?.head}:${enabled?.operations.map(o => o.status).join(",") ?? ""}`;
     if (actions.has(key)) { await this.pause(ctx, { reason: "no-progress", stage }); return; }
     actions.add(key);
     const pr = enabled ? enabled.subjects.find(subject => subject.id === enabled.currentSubject)?.number : publication?.number;

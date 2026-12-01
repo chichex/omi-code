@@ -333,3 +333,25 @@ test("operation-failed lee Intentos: sin Intentos pausa como siempre; con Intent
  pause({ ...i, rules: rules({ intentos: 1 }) }, "operation-failed");
  action({ ...i, rules: rules({ intentos: 2 }) }, "review");
 });
+test("la Review que no corre, sin intentos: frenar pausa; seguir la salta y Land sigue sin Review (#115)", () => {
+ const i = reviewed(), s = enabled(i), review = s.operations[0]!;
+ if (review.status !== "confirmed") throw new Error("fixture");
+ review.receipt.outcome = "failed";
+ pause({ ...i, rules: rules({ intentos: 0 }) }, "operation-failed");
+ assert.deepEqual(select({ ...i, rules: rules({ intentos: 0, rendirse: "seguir" }) }), { kind: "give-up", reason: "review-failed", stage: "land" });
+ s.reviewSkips = [{ subjectId: "head1", operationId: "review1", reason: "no corrió", at }];
+ action({ ...i, rules: rules({ intentos: 0, rendirse: "seguir" }) }, "land");
+});
+test("acción incierta: frenar pausa; repetir da por fallida la ilegible (acotada por Intentos) y relee la pendiente sin repetirla (#115)", async () => {
+ const { markLifecycleUnknown } = await import("../src/harness/lifecycle-state.ts");
+ const i = input(), s = enabled(i);
+ const intent = { id: "review1", key: "review1", kind: "review", subjectId: "head1", targetId: null, correlationId: "correlation1", retryOf: null };
+ const pending = reserveLifecycleOperation(s, intent, { id: "decision1", kind: "review", subjectId: "head1", targetId: null, configHash: s.pinHash, source: "person", at }, "owner", at);
+ const withPending = { ...i, workflow: { ...i.workflow, lifecycle: pending } };
+ pause(withPending, "operation-unsettled");
+ action({ ...withPending, rules: rules({ incierta: "repetir", intentos: 2 }) }, "review");
+ const unreadable = { ...i, workflow: { ...i.workflow, lifecycle: markLifecycleUnknown(pending, "review1", "GitHub no responde", at) } };
+ pause(unreadable, "operation-unsettled"); pause({ ...unreadable, rules: rules({ incierta: "frenar", intentos: 2 }) }, "operation-unsettled");
+ assert.deepEqual(select({ ...unreadable, rules: rules({ incierta: "repetir", intentos: 2 }) }), { kind: "assume-failed", operationId: "review1", stage: "review" });
+ pause({ ...unreadable, rules: rules({ incierta: "repetir", intentos: 0 }) }, "operation-unsettled");
+});

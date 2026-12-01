@@ -38,12 +38,13 @@ export function landReadiness(original: unknown, observed: unknown, witness: unk
   lifecycleAssert(!(config.land.method === "merge" && f.protection.constraints.includes("required_linear_history")), "regla efectiva exige historia lineal");
   lifecycleAssert(["success", "not-required"].includes(f.checkState) && f.checks.every(c => c.state === "success"), "checks pendientes/fallidos/desconocidos");
   for (const required of [...f.protection.requiredChecks, ...config.land.requiredChecks]) lifecycleAssert(f.checks.some(c => c.context === required.context && (required.appId === null || c.appId === required.appId) && c.state === "success"), "falta required check context/appId actual");
-  const provider = config.review.provider;
+  // Al rendirse = seguir (#115): una Review que no corrió queda saltada y anotada; Land sigue con sus otras comprobaciones.
+  const provider = config.review.provider, skipped = !!s.reviewSkips?.some(k => k.subjectId === subject.id);
   lifecycleAssert(approvalFacts(f, provider.kind === "github" ? provider.reviewers : [], f.protection.requiredReviewCount), "reviews GitHub exigidas ausentes/dismissed/CHANGES_REQUESTED o del autor");
-  lifecycleAssert(s.operations.some(o => o.kind === "review" && o.status === "confirmed" && o.receipt.outcome === "succeeded" && (o.receipt.verifiedSubjectId ?? o.subjectId) === subject.id), "falta Review inicial confirmada del SHA actual");
+  lifecycleAssert(skipped || s.operations.some(o => o.kind === "review" && o.status === "confirmed" && o.receipt.outcome === "succeeded" && (o.receipt.verifiedSubjectId ?? o.subjectId) === subject.id), "falta Review inicial confirmada del SHA actual");
   // Al rendirse = seguir (#115): con hallazgos diferidos y anotados, la Review que pidió cambios no frena Land.
   const deferred = s.ledger.some(f => f.dispositions.at(-1)?.status === "deferred" && f.dispositions.at(-1)?.subjectId === subject.id);
-  if (provider.kind !== "github") lifecycleAssert(deferred || s.approvals.some(a => a.subjectId === subject.id && a.provider === provider.kind && a.state === "approved"), "review local/GHA actual no confirmada; no sustituye GitHub");
+  if (provider.kind !== "github") lifecycleAssert(deferred || skipped || s.approvals.some(a => a.subjectId === subject.id && a.provider === provider.kind && a.state === "approved"), "review local/GHA actual no confirmada; no sustituye GitHub");
   lifecycleAssert(!lifecycleFindingBlocks(s).length, "hay hallazgos pendientes/humano/evidencia obsoleta");
   for (const finding of f.findings.filter(x => x.body.trim())) lifecycleAssert(s.ledger.some(entry => {
    const o = entry.observations.at(-1); return o?.provider === "github" && o.externalId === finding.externalId && o.subjectId === subject.id && o.text === finding.body && o.resolved === (finding.resolved === true) && o.outdated === finding.outdated;

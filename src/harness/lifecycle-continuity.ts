@@ -4,7 +4,7 @@ import type { LifecycleConfig, LifecycleContinuity, ContinuityMode } from "./lif
 import type { EnabledLifecycle, LifecycleState } from "./lifecycle-state-schema.ts";
 import type { SelectedPause } from "./continuity-pause.ts";
 import { stageOfOperation, unsettledOperation } from "./lifecycle-unsettled.ts";
-import { decidesAlone, keepsGoing, LEGACY_RULES, operationRetries, type ProcessRules } from "./process-rules.ts";
+import { decidesAlone, keepsGoing, LEGACY_RULES, operationRetries, retriesUnreadable, type ProcessRules } from "./process-rules.ts";
 
 export type ContinuityStage = keyof LifecycleContinuity;
 /** push publica la corrección ya verificada en el mismo PR; fix abre o confirma una ronda. Ambas son de la etapa fix. */
@@ -13,7 +13,10 @@ export type ContinuitySelection =
  // doubt: la acción la eligió Dudas = decidir solo ante un hallazgo que pedía una persona (#115).
  | { kind: "action"; action: ContinuityAction; stage: ContinuityStage; mode: Exclude<ContinuityMode, "manual">; doubt?: "human-required" }
  // Al rendirse = seguir (#115): el host deja los hallazgos pendientes anotados para después y la cadena sigue hacia Land.
- | { kind: "give-up"; reason: "rounds-exhausted" | "budget-exhausted"; stage: ContinuityStage }
+ // review-failed: la Review no corrió y no quedan intentos; el host lo anota y Land sigue sin Review.
+ | { kind: "give-up"; reason: "rounds-exhausted" | "budget-exhausted" | "review-failed"; stage: ContinuityStage }
+ // Acción incierta que no se pudo leer y Acción incierta = repetir (#115): el host la da por fallida y Intentos la repite.
+ | { kind: "assume-failed"; operationId: string; stage: ContinuityStage }
  | { kind: "pause"; reason: SelectedPause; stage?: ContinuityStage }
  | { kind: "yield"; reason: "correction-model" }
  | { kind: "complete" };
@@ -66,13 +69,25 @@ function retryChain(s: EnabledLifecycle, op: EnabledLifecycle["operations"][numb
  return count;
 }
 const RETRY_ACTION = { review: ["review", "review"], correction: ["fix", "fix"], push: ["push", "fix"], ready: ["land", "land"], land: ["land", "land"], ship: ["ship", "ship"] } as const;
+/** Acción incierta (#115). Con frenar, la pausa de siempre. Con repetir: pendiente, se reconcilia leyéndola con el comando de su
+ * etapa (no la repite); desconocida (ya no se pudo leer), se da por fallida mientras queden Intentos. Ship no reconcilia: sólo se repite. */
+function uncertain(s: EnabledLifecycle, config: LifecycleConfig, rules: ProcessRules, op: EnabledLifecycle["operations"][number]): ContinuitySelection {
+ const stage = stageOfOperation(op.kind), known = op.kind in RETRY_ACTION ? RETRY_ACTION[op.kind as keyof typeof RETRY_ACTION] : undefined;
+ const stop: ContinuitySelection = { kind: "pause", reason: "operation-unsettled", stage };
+ if (!retriesUnreadable(rules) || !known) return stop;
+ if (op.status === "unknown") return retryChain(s, op) < operationRetries(rules) ? { kind: "assume-failed", operationId: op.id, stage } : stop;
+ return op.kind === "ship" ? stop : offer(config, known[1], known[0]);
+}
 /** La última operación falló de forma confirmada y todavía le quedan Intentos: el host la repite. */
 export function retriesFailedOperation(s: EnabledLifecycle, rules: ProcessRules): boolean {
  const op = s.operations.at(-1);
  return !!op && op.status === "confirmed" && op.receipt.outcome === "failed" && op.kind in RETRY_ACTION && retryChain(s, op) < operationRetries(rules);
 }
+const reviewSkipped = (s: EnabledLifecycle) => !!s.reviewSkips?.some(k => k.subjectId === s.currentSubject);
 function retryFailed(s: EnabledLifecycle, config: LifecycleConfig, rules: ProcessRules): ContinuitySelection {
  const op = s.operations.at(-1);
+ // Sin intentos, una Review que no corre sigue a Land con Al rendirse = seguir. Un merge rechazado frena siempre.
+ if (op && !retriesFailedOperation(s, rules) && op.kind === "review" && keepsGoing(rules)) return { kind: "give-up", reason: "review-failed", stage: "land" };
  if (!op || !retriesFailedOperation(s, rules)) return pause("operation-failed");
  const [action, stage] = RETRY_ACTION[op.kind as keyof typeof RETRY_ACTION];
  return offer(config, stage, action);
@@ -95,6 +110,7 @@ function unobservedReview(s: EnabledLifecycle): ContinuitySelection {
 function reviewOrFix(input: ContinuityInput, s: EnabledLifecycle, config: LifecycleConfig): ContinuitySelection {
  const op = s.operations.findLast(o => o.kind === "review" && o.subjectId === s.currentSubject);
  if (!op) return offer(config, "review", "review");
+ if (reviewSkipped(s)) return offer(config, "land", "land");
  if (!observedReview(s, input.reviewObserved)) return unobservedReview(s);
  const rules = input.rules ?? LEGACY_RULES, findings = findingStatus(s);
  // #115: un hallazgo que pide una persona es una duda; con Dudas = decidir solo se corrige (la recomendada) y se anota.
@@ -147,10 +163,10 @@ export function selectLifecycleContinuation(input: ContinuityInput): ContinuityS
  const coding = round?.status === "coding" || round?.status === "planned";
  const unsettled = unsettledOperation(s);
  // La etapa del efecto sin cerrar: así la pausa nombra el comando que lo reconcilia.
- if (unsettled) return { kind: "pause", reason: "operation-unsettled", stage: stageOfOperation(unsettled.kind) };
+ if (unsettled) return uncertain(s, config, input.rules ?? LEGACY_RULES, unsettled);
  // Un fallo confirmado no es incierto, pero no concede un retry automático sin diagnóstico.
  const latest = s.operations.at(-1), rules = input.rules ?? LEGACY_RULES;
- if (latest?.status === "confirmed" && latest.receipt.outcome === "failed") return retryFailed(s, config, rules);
+ if (latest?.status === "confirmed" && latest.receipt.outcome === "failed" && !(latest.kind === "review" && reviewSkipped(s))) return retryFailed(s, config, rules);
  if (s.segments.some(segment => segment.mode !== "closed")) return pause("activity-unsettled");
  // Sin presupuesto, Al rendirse decide; Land y Ship no gastan el tope (cerrar no es reintentar).
  const goOn = keepsGoing(rules, blockerLeft(s)), attemptsOut = s.budget.attemptsUsed >= config.budget.maxAttempts;
@@ -167,7 +183,7 @@ export function selectLifecycleContinuation(input: ContinuityInput): ContinuityS
   case "review": return reviewOrFix(input, s, config);
   case "corrections": return pause("correction-facts-required");
   case "ready": case "land":
-   if (!observedReview(s, input.reviewObserved)) return unobservedReview(s);
+   if (!reviewSkipped(s) && !observedReview(s, input.reviewObserved)) return unobservedReview(s);
    if (findingStatus(s) !== "clear") return reviewOrFix(input, s, config);
    return offer(config, "land", "land");
   case "ship":

@@ -4,13 +4,13 @@
 import { Type, type Static } from "typebox";
 import type { WorkflowV2 } from "./model.ts";
 
-export const AUTONOMY_BRAKES = ["needs-info", "inference", "agreement", "pause", "human-required", "correction-scope", "security-blocker", "rounds-exhausted", "budget-exhausted", "operation-failed"] as const;
+export const AUTONOMY_BRAKES = ["needs-info", "inference", "agreement", "pause", "human-required", "correction-scope", "security-blocker", "rounds-exhausted", "budget-exhausted", "operation-failed", "review-failed", "uncertain"] as const;
 export type AutonomyBrake = (typeof AUTONOMY_BRAKES)[number];
-export type AutonomyRule = "dudas" | "rendirse" | "intentos";
+export type AutonomyRule = "dudas" | "rendirse" | "intentos" | "incierta";
 const text = (maxLength: number) => Type.String({ minLength: 1, maxLength, pattern: "\\S" });
 export const MAX_AUTONOMY = 100;
 export const AutonomyEntrySchema = Type.Object({
-	id: text(100), brake: Type.Enum(AUTONOMY_BRAKES), rule: Type.Enum(["dudas", "rendirse", "intentos"]),
+	id: text(100), brake: Type.Enum(AUTONOMY_BRAKES), rule: Type.Enum(["dudas", "rendirse", "intentos", "incierta"]),
 	/** Qué eligió, en una línea: la opción recomendada o el camino de «seguir». */
 	choice: text(400),
 	/** Por qué hacía falta decidir: la duda, el hallazgo o lo que se agotó. */
@@ -25,8 +25,9 @@ export const BRAKE_LABELS: Record<AutonomyBrake, string> = {
 	"needs-info": "Pedido ambiguo", inference: "Inferencia sin confirmar", agreement: "Cambio de alcance sin cita", pause: "El agente quería pausar",
 	"human-required": "Hallazgo que pedía una persona", "correction-scope": "Corrección que el evaluador no dio por segura",
 	"security-blocker": "Blocker de seguridad", "rounds-exhausted": "Intentos agotados", "budget-exhausted": "Presupuesto agotado", "operation-failed": "Operación fallida",
+	"review-failed": "La Review no corrió", uncertain: "Acción incierta que no se pudo leer",
 };
-const RULES: Record<AutonomyRule, string> = { dudas: "Dudas: decidir solo", rendirse: "Al rendirse: seguir", intentos: "Intentos: repetir" };
+const RULES: Record<AutonomyRule, string> = { dudas: "Dudas: decidir solo", rendirse: "Al rendirse: seguir", intentos: "Intentos: repetir", incierta: "Acción incierta: asumir que falló y repetir" };
 /** El motivo que firma lo que OMI acepta al rendirse (riesgos y rojos): el PR lo separa de lo que aceptó una persona. */
 export const OMI_GIVE_UP_REASON = "Al rendirse = seguir (Foundations): OMI lo aceptó al agotar las vueltas; queda anotado en el PR";
 export const acceptedByOmi = (a: { reason: string }): boolean => a.reason === OMI_GIVE_UP_REASON;

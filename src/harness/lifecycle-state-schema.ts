@@ -63,6 +63,8 @@ export const EnabledLifecycleSchema = Type.Object({
  stage: Type.Enum(["review", "corrections", "ready", "land", "ship", "paused", "delivered", "complete"]),
  corrections: Type.Optional(Type.Array(CorrectionRoundSchema, { maxItems: 10 })),
  ready: Type.Optional(ReadyLandSchema), readyHistory: Type.Optional(Type.Array(ReadyLandSchema, { maxItems: 100 })), merges: Type.Optional(Type.Array(MergeFactSchema, { maxItems: 10 })),
+ // La Review no corrió (falló sin intentos) y Al rendirse = seguir (#115): ese sujeto pasa a Land sin Review, anotado en el PR.
+ reviewSkips: Type.Optional(Type.Array(Type.Object({ subjectId: boundedText(), operationId: boundedText(), reason: boundedText(4000), at: boundedText(100) }, closed), { maxItems: 100 })),
  currentSubject: nullableText(), subjects: Type.Array(AdoptedSubjectSchema, { maxItems: 1000 }),
  decisions: Type.Array(DecisionSchema, { maxItems: 100 }), operations: Type.Array(OperationSchema, { maxItems: 100 }),
  budget: Type.Object({ attemptsUsed: Count, fixForwardPRsUsed: Count, roundsUsed: Count, activeMilliseconds: Count }, closed),
