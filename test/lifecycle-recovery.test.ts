@@ -220,3 +220,18 @@ test("#118: el fix-forward no lo frena un tope de intentos que Ship no gasta; si
  assert.equal(none.kind, "stop");
  assert.equal(none.kind === "stop" ? none.reason : "", "Fix-forward sin presupuesto: 0 de 0 PRs de recuperación usados; no se abre el issue del arreglo", "el freno dice el motivo real, no «no comprobable»");
 });
+
+// Review #118: el issue del arreglo es una operación fix-forward. Cuenta en maxFixForwardPRs, no en los intentos.
+test("#118: el fix-forward reserva su operación aunque no queden intentos; ya abierto no se repite y un intento fallido gasta el tope", () => {
+ const reserve = (state: ReturnType<typeof fixture>, id: string, outcome: "succeeded" | "failed") => {
+  assert.ok(state.lifecycle.status === "enabled"); const subjectId = state.lifecycle.currentSubject; assert.ok(subjectId);
+  const reserved = life.reserveLifecycleOperation(state.lifecycle, { id, key: id, kind: "fix-forward", subjectId, targetId: "delivery", correlationId: `${nonce}-${id}`, retryOf: null }, { id: `${id}-decision`, kind: "fix-forward", subjectId, targetId: "delivery", configHash: state.lifecycle.pinHash, source: "person", at }, "process", at);
+  return { ...state, lifecycle: life.confirmLifecycleOperation(reserved, { operationId: id, correlationId: `${nonce}-${id}`, subjectId, targetId: "delivery", verifiedSubjectId: subjectId, externalId: `https://github.com/${repo}/issues/7`, outcome, at }) };
+ };
+ const spent = fixture("fix-forward", true, "omi", { maxAttempts: 1, maxFixForwardPRs: 2 });
+ const opened = reserve(spent, "ff1", "succeeded");
+ assert.ok(opened.lifecycle.status === "enabled"); assert.equal(opened.lifecycle.budget.fixForwardPRsUsed, 1, "con los intentos agotados, el fix-forward igual se reserva y cuenta");
+ assert.deepEqual(recoveryPlan(opened, "delivery:ship1:1"), { action: "blocked", reason: `Fix-forward ya abierto: https://github.com/${repo}/issues/7; no se abre otro issue` });
+ const failed = reserve(fixture("fix-forward", true, "omi", { maxFixForwardPRs: 1 }), "ff1", "failed");
+ assert.deepEqual(recoveryPlan(failed, "delivery:ship1:1"), { action: "blocked", reason: "Fix-forward sin presupuesto: 1 de 1 PRs de recuperación usados; no se abre el issue del arreglo" });
+});

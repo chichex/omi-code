@@ -11,7 +11,10 @@ export function recoveryPlan(original: unknown, deliveryId: string) {
   if (target.onFailure.action === "stop") return { action: "stop" as const, reason: "Merge hecho; Ship fallido. Stop configurado, sin compensación ni entrega" };
   const cause = recoveryCause(state, deliveryId);
   if (target.onFailure.action === "fix-forward") {
-   // Abre el issue del arreglo (#115): no reserva intentos ni tiempo, que Ship tampoco gasta. Sólo frena el tope de PRs de recuperación.
+   // Abre el issue del arreglo (#115) con una operación fix-forward: cuenta en el tope de PRs de recuperación (también
+   // un intento fallido) y no la frenan los intentos ni el tiempo, que Ship tampoco gasta. Uno ya abierto no se repite.
+   const opened = s.operations.findLast(o => o.kind === "fix-forward" && o.subjectId === sub.id && o.targetId === target.id && o.status === "confirmed" && o.receipt.outcome === "succeeded");
+   if (opened?.status === "confirmed") return { action: "blocked" as const, reason: `Fix-forward ya abierto: ${opened.receipt.externalId}; no se abre otro issue` };
    const used = s.budget.fixForwardPRsUsed, max = config.budget.maxFixForwardPRs;
    if (used >= max) return { action: "blocked" as const, reason: `Fix-forward sin presupuesto: ${used} de ${max} PRs de recuperación usados; no se abre el issue del arreglo` };
    return { action: "fix-forward" as const, reason: "Abre el issue del arreglo, un PR nuevo que pasa por todo el proceso; no reabre el PR mergeado" };

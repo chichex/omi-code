@@ -16,8 +16,8 @@ export function lifecycleBudgetBlock(s: EnabledLifecycle, intent: LifecycleInten
  if (!STAGES[s.stage].includes(intent.kind)) return "Operación fuera de la etapa lifecycle";
  if (s.segments.some(segment => segment.mode !== "closed" && segment.owner !== owner)) return "Actividad interrumpida: reconciliar duración antes de otro proceso";
  // Cerrar no es reintentar (#115): ready, Land y Ship no gastan el tope; con Al rendirse = seguir la cadena llega hasta ahí.
- // Su fix-forward tampoco: abre un issue sin reservar operación (recoveryPlan).
- const closing = FINISHING.has(intent.kind);
+ // El fix-forward de una entrega fallida tampoco: lo limita sólo maxFixForwardPRs (recoveryPlan).
+ const closing = FINISHING.has(intent.kind) || intent.kind === "fix-forward";
  if (!closing && s.budget.attemptsUsed >= block.budget.maxAttempts) return "Presupuesto global de intentos agotado";
  if (!closing && s.budget.activeMilliseconds >= block.budget.activeSeconds * 1000) return "Presupuesto de tiempo activo agotado";
  if (intent.kind === "correction" && s.budget.roundsUsed >= block.corrections.maxRounds) return "Se agotaron las rondas de corrección post-PR";

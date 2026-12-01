@@ -21,7 +21,7 @@ import type { DevelopmentSession } from "./development-session.ts";
 import { currentSubject, decide, enabledWork, freshPin, githubClient, newIntent } from "./development-lifecycle.ts";
 import type { ChainConsent } from "./development-lifecycle-chain.ts";
 import { askDeployedVersion } from "./development-question-inputs.ts";
-import { recoverShipFailure } from "./development-lifecycle-recovery.ts";
+import { recoverShipFailure, settleFixForward } from "./development-lifecycle-recovery.ts";
 
 const SHIP_TIMEOUT_SECONDS = 1800, BASELINE_TIMEOUT_MS = 60000;
 const OUTCOMES = { verified: "Entrega verificada en todos los destinos aplicables.", "externally-attested": "Entrega atestiguada por una persona; el origen no quedó demostrado.", "not-applicable": "Ship no aplica: el lifecycle terminó sin entrega que verificar.", "manual-attested": "Entrega declarada a mano por una persona; OMI no la verificó." } as const;
@@ -73,6 +73,10 @@ export async function shipLifecycle(session: DevelopmentSession, ctx: ExtensionC
 	// Sin Ship en el pin, el próximo paso fue /omi-foundations: se toma la revisión aceptada vigente antes de decidir. Sin efectos.
 	if (currentLifecyclePin(enabledWork(session, ctx).s).accepted.block.ship.status === "unconfigured") await freshPin(session, ctx);
 	const { s } = enabledWork(session, ctx); const config = currentLifecyclePin(s).accepted.block, subject = currentSubject(s);
+	// Un fix-forward sin cerrar va primero: su issue se busca por el marcador y la entrega no se repite. El de un PR de
+	// recuperación (con su checkout) no es un issue: ese no se toca acá.
+	const unsettled = s.operations.find(o => o.kind === "fix-forward" && o.status !== "confirmed" && o.subjectId === subject.id && !s.recoveryWorkspaces?.some(w => w.operationId === o.id));
+	if (unsettled) { ctx.ui.notify(`${await settleFixForward(session, ctx, unsettled.id)}\n${session.status()}`, "warning"); return; }
 	if (s.stage !== "ship" || !subject.mergedSha) throw new Error(s.completion ? `Ship ya terminó: ${OUTCOMES[s.completion.outcome]}` : "Ship espera el merge observado: /omi-work land.");
 	const ship = config.ship;
 	if (ship.status === "unconfigured") throw new Error("Ship sin configurar: el merge está hecho pero la entrega no se verifica. Configuralo con /omi-foundations y después corré /omi-work ship.");

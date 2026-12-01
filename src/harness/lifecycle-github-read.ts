@@ -44,7 +44,7 @@ export class GitHubReadClient {
   const prefix = `repos/${this.repo}`; const path = endpoint.split("?")[0]!;
   const tail = path.slice(prefix.length);
   const allowed = path === prefix || path.startsWith(prefix + "/") && (/^\/pulls\/[1-9]\d*(?:\/(?:reviews|comments))?$/.test(tail)
-   || /^\/issues\/[1-9]\d*\/comments$/.test(tail)
+   || /^\/issues(?:\/[1-9]\d*\/comments)?$/.test(tail)
    || /^\/commits\/[a-f0-9]{40}(?:[a-f0-9]{24})?\/(?:statuses|check-runs)$/.test(tail)
    || /^\/(?:branches|rules\/branches)\/[^/?#]+(?:\/protection)?$/.test(tail)
    || /^\/actions\/workflows\/(?:[1-9]\d*|[A-Za-z0-9_.-]+\.ya?ml)(?:\/runs)?$/.test(tail)
@@ -55,8 +55,10 @@ export class GitHubReadClient {
    || /^\/git\/ref\/(?:heads|tags)\/[^/?#]+$/.test(tail) || /^\/git\/tags\/[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(tail));
   const url = new URL(endpoint, "https://api.github.com/");
   const queryAllowed = (key: string, value: string): boolean => ["page", "per_page"].includes(key) ? /^[1-9]\d*$/.test(value)
-   : tail.startsWith("/actions/") && (key === "event" && ["workflow_dispatch", "push", "release", "workflow_run"].includes(value)
-    || key === "branch" && lifecycleRef(value) || key === "created" && value.startsWith(">=") && Number.isFinite(Date.parse(value.slice(2))));
+   : tail.startsWith("/actions/") ? key === "event" && ["workflow_dispatch", "push", "release", "workflow_run"].includes(value)
+    || key === "branch" && lifecycleRef(value) || key === "created" && value.startsWith(">=") && Number.isFinite(Date.parse(value.slice(2)))
+    // Los issues de una cuenta desde una fecha: así se busca el de un fix-forward sin leer todo el repo.
+    : tail === "/issues" && (key === "state" && ["open", "closed", "all"].includes(value) || key === "creator" && GITHUB_LOGIN.test(value) || key === "since" && Number.isFinite(Date.parse(value)));
   if (!allowed || endpoint.length > 4096 || url.hostname !== "api.github.com" || url.hash || [...url.searchParams].some(([key, value]) => !queryAllowed(key, value))) throw new GitHubReadError("Endpoint fuera del contrato de lectura GitHub");
   const branch = /^\/(?:branches|rules\/branches)\/([^/?#]+)(?:\/protection)?$/.exec(tail)?.[1];
   if (branch && !lifecycleRef(decodeURIComponent(branch))) throw new GitHubReadError("Branch GitHub inválida");
