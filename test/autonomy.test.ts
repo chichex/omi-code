@@ -34,15 +34,18 @@ function prWith(...brakes: ("rounds-exhausted" | "human-required")[]): WorkflowV
 	for (const brake of brakes) state = recordAutonomy(state, { brake, rule: "rendirse", choice: "seguir hacia Land", detail: brake }, "2026-12-01T00:00:03Z");
 	return state;
 }
-function github(comments: () => { status: number; body: unknown }) {
-	const posts: string[] = [];
+type Reply = { status: number; body: unknown };
+/** GitHub falso: `GET user` es la cuenta de `gh` (omi, la que publica las notas); cualquier otro GET, los comentarios. */
+function github(comments: () => Reply, account: () => Reply = () => ({ status: 200, body: { login: "omi" } })) {
+	const posts: string[] = [], reads = { user: 0 };
 	const runner: Runner = { run: async (_command, args, options) => {
 		const method = args[args.indexOf("--method") + 1];
 		if (method === "POST") { posts.push(String(JSON.parse(options?.input ?? "{}").body)); return { code: 0, stdout: "{}", stderr: "" }; }
-		const { status, body } = comments();
+		if (args.at(-1) === "user") reads.user++;
+		const { status, body } = args.at(-1) === "user" ? account() : comments();
 		return { code: status === 200 ? 0 : 1, stdout: `HTTP/2.0 ${status} Status\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(body)}`, stderr: "" };
 	} };
-	return { posts, runner };
+	return { posts, runner, reads };
 }
 async function note(state: WorkflowV2, runner: Runner) {
 	const notices: string[] = [];
@@ -60,6 +63,24 @@ test("notePendingAutonomy: si el comentario de la decisión ya está en el PR s�
 	const kept = await note(prWith("rounds-exhausted"), unreadable.runner);
 	assert.deepEqual(unreadable.posts, [], "sin saber si ya está, no comenta: no duplica");
 	assert.equal(kept.state.autonomy?.[0]?.noted, undefined, "queda pendiente para la próxima decisión"); assert.match(kept.notices.join("\n"), /No se pudo anotar en el PR #8/);
+});
+// Review #118: los ids son predecibles. Si el marcador de otra cuenta contara, cualquiera taparía la nota de OMI.
+test("notePendingAutonomy: el marcador sólo cuenta si lo publicó la cuenta de gh; sin leer esa cuenta no comenta", async () => {
+	const forged = github(() => ({ status: 200, body: [{ id: 1, body: autonomyComment("autonomy:1", "Intentos agotados"), user: { login: "mallory" } }] }));
+	const done = await note(prWith("rounds-exhausted"), forged.runner);
+	assert.equal(forged.posts.length, 1, "mallory copió el marcador antes: OMI publica igual su nota");
+	assert.match(forged.posts[0]!, /^<!-- omi-development:autonomy id=autonomy:1 -->/);
+	assert.equal(done.state.autonomy?.[0]?.noted, true);
+	await note(prWith("rounds-exhausted"), forged.runner);
+	assert.equal(forged.reads.user, 1, "la cuenta se lee una vez por runner");
+	// «OMI» con mayúsculas: el login se compara sin distinguirlas.
+	const own = github(() => ({ status: 200, body: [{ id: 1, body: autonomyComment("autonomy:1", "Intentos agotados"), user: { login: "OMI" } }] }));
+	await note(prWith("rounds-exhausted"), own.runner);
+	assert.deepEqual(own.posts, [], "el suyo sí cuenta: no lo repite");
+	const anonymous = github(() => ({ status: 200, body: [] }), () => ({ status: 401, body: { message: "Bad credentials" } }));
+	const kept = await note(prWith("rounds-exhausted"), anonymous.runner);
+	assert.deepEqual(anonymous.posts, [], "sin saber con qué cuenta comenta, no comenta: no duplica");
+	assert.equal(kept.state.autonomy?.[0]?.noted, undefined); assert.match(kept.notices.join("\n"), /No se pudo anotar en el PR #8/);
 });
 test("publicar el PR deja anotadas las decisiones que su cuerpo ya muestra", () => {
 	let state = recordAutonomy(work(), { brake: "inference", rule: "dudas", choice: "usar npm", detail: "¿qué gestor?" }, "2026-12-01T00:00:01Z");

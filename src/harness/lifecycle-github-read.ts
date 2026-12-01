@@ -26,6 +26,10 @@ export const boundedGitHubRunner: Runner = { run(command, args, options = {}) {
  });
 } };
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+/** Un login de GitHub, de persona o de bot. Ej.: «ada», «claude[bot]». */
+export const GITHUB_LOGIN = /^[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?$/;
+// La cuenta de `gh` no cambia dentro de un proceso: se lee una vez por runner.
+const logins = new WeakMap<Runner, string>();
 interface Packet { body: unknown; next: string | null }
 export interface GitHubReadOptions { repo: string; cwd: string; runner?: Runner; delay?: (milliseconds: number, signal: AbortSignal) => Promise<void> }
 export class GitHubReadClient {
@@ -36,6 +40,7 @@ export class GitHubReadClient {
   this.repo = options.repo; this.options = options;
  }
  private allowed(endpoint: string): void {
+  if (endpoint === "user") return; // La cuenta autenticada: sólo su login.
   const prefix = `repos/${this.repo}`; const path = endpoint.split("?")[0]!;
   const tail = path.slice(prefix.length);
   const allowed = path === prefix || path.startsWith(prefix + "/") && (/^\/pulls\/[1-9]\d*(?:\/(?:reviews|comments))?$/.test(tail)
@@ -97,6 +102,15 @@ export class GitHubReadClient {
  async json(endpoint: string, signal: AbortSignal): Promise<unknown> {
   const packet = await this.packet(endpoint, signal);
   if (packet.next) throw new GitHubReadError("Se esperaba un objeto sin paginación"); return packet.body;
+ }
+ /** El login del `gh` autenticado: la cuenta con la que OMI publica sus notas. Un marcador de OMI escrito por otra
+  * cuenta no es de OMI. Se lee una vez por runner; un fallo no se guarda. */
+ async login(signal: AbortSignal): Promise<string> {
+  const runner = this.options.runner ?? boundedGitHubRunner, cached = logins.get(runner);
+  if (cached) return cached;
+  const body = await this.json("user", signal);
+  if (!record(body) || typeof body.login !== "string" || !GITHUB_LOGIN.test(body.login)) throw new GitHubReadError("Cuenta GitHub autenticada desconocida");
+  logins.set(runner, body.login); return body.login;
  }
  async collection<S extends TSchema>(endpoint: string, schema: S, signal: AbortSignal, field?: string): Promise<Static<S>[]> {
   const items: Static<S>[] = []; const ids = new Set<string>(); let bytes = 0; let expectedTotal: number | undefined;

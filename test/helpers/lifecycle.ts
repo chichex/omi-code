@@ -64,7 +64,7 @@ export function fakeGitHub(repo: string, root: string, pull: Omit<FakePull, "hea
 		if (args[0] === "pr" && args[1] === "ready") { gh.mutations.push(args); if (gh.drop.ready) throw new Error("respuesta perdida"); gh.pull.draft = false; return { stdout: "" }; }
 		if (args[0] !== "api" || !args.includes("--hostname")) return undefined;
 		const method = args[args.indexOf("--method") + 1];
-		const endpoint = args.find(a => a.startsWith("repos/")) ?? "";
+		const endpoint = args.find(a => a.startsWith("repos/")) ?? (args.at(-1) === "user" ? "user" : "");
 		if (method !== "GET") {
 			gh.mutations.push(args);
 			if (method === "POST" && endpoint === `repos/${repo}/issues/${gh.pull.number}/comments`) {
@@ -77,6 +77,8 @@ export function fakeGitHub(repo: string, root: string, pull: Omit<FakePull, "hea
 		gh.reads.push(endpoint);
 		const path = new URL(`https://api.github.com/${endpoint}`).pathname.replace(/^\//, "");
 		const prefix = `repos/${repo}`, number = gh.pull.number;
+		// La cuenta de `gh`: la del autor del PR, la misma con la que OMI comenta.
+		if (path === "user") return json({ login: "author" });
 		if (path === prefix) return json({ full_name: repo, default_branch: "main", allow_squash_merge: true, allow_merge_commit: true, allow_rebase_merge: true, permissions: { push: true, admin: false } });
 		if (path === `${prefix}/pulls/${number}`) return json(pr());
 		if (path === `${prefix}/pulls/${number}/reviews`) return json(gh.reviews.map(r => ({ id: r.id, user: { login: r.login }, state: r.state, commit_id: r.commit_id, submitted_at: AT, body: r.body })));

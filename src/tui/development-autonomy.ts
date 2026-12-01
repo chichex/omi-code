@@ -12,8 +12,8 @@ const GH_ENV = { GH_HOST: "github.com", GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NO
 const MARKER = /^<!-- omi-development:autonomy id=(autonomy:\d+) -->/;
 /** El marcador identifica la decisión: antes de comentar se busca en el PR, así el mismo comentario no se escribe dos veces. */
 export const autonomyComment = (id: string, line: string): string => `<!-- omi-development:autonomy id=${id} -->\n**OMI decidió sola** · ${text(line)}`;
-// Sólo el cuerpo: un comentario largo de otra persona (una review) no invalida la lectura.
-const CommentSchema = Type.Object({ id: Type.Integer({ minimum: 1 }), body: Type.String() });
+// Sólo el cuerpo y el autor: un comentario largo de otra persona (una review) no invalida la lectura.
+const CommentSchema = Type.Object({ id: Type.Integer({ minimum: 1 }), body: Type.String(), user: Type.Optional(Type.Union([Type.Null(), Type.Object({ login: Type.String() })])) });
 
 /** Registra la decisión y la anota. Antes del PR, el cuerpo del PR draft la muestra al publicarse. */
 export async function decideAlone(session: DevelopmentSession, ctx: ExtensionContext, input: AutonomyInput): Promise<void> {
@@ -22,12 +22,15 @@ export async function decideAlone(session: DevelopmentSession, ctx: ExtensionCon
 	if (entry) ctx.ui.notify(autonomyNotice(entry), "info");
 	await notePendingAutonomy(session, ctx);
 }
-/** Las decisiones que ya tienen su comentario en el PR, por el marcador. undefined: GitHub no dejó leerlo. */
+/** Las decisiones que ya tienen su comentario en el PR, por el marcador. Sólo cuenta el que publicó la cuenta de `gh`
+ * (la de OMI): los ids son predecibles y cualquiera que comente podría copiarlo antes para tapar la nota.
+ * Ej.: «autonomy:3» de mallory no cuenta; el de la cuenta de OMI, sí. undefined: GitHub no dejó leer el PR o la cuenta. */
 async function commentedInPr(session: DevelopmentSession, state: WorkflowV2, repo: string, number: number): Promise<ReadonlySet<string> | undefined> {
 	try {
 		const client = new GitHubReadClient({ repo, cwd: state.checkout.root, ...(session.githubRunner ? { runner: session.githubRunner } : {}) });
+		const login = (await client.login(session.lifecycle.signal)).toLowerCase();
 		const comments = await client.collection(`repos/${repo}/issues/${number}/comments`, CommentSchema, session.lifecycle.signal);
-		return new Set(comments.flatMap((comment) => MARKER.exec(comment.body)?.[1] ?? []));
+		return new Set(comments.flatMap((comment) => comment.user?.login.toLowerCase() === login ? MARKER.exec(comment.body)?.[1] ?? [] : []));
 	} catch { return undefined; }
 }
 /** Con el PR draft abierto: cada decisión sin anotar va en su comentario, en orden. Si su comentario ya está (el POST
