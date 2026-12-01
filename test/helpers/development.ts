@@ -23,13 +23,13 @@ import type { KbClient } from "../../src/tui/kb-client.ts";
 import { questionsExtension } from "../../src/tui/questions/tool.ts";
 import { answerCustom, darkTheme, fakeTui } from "./questions.ts";
 import { foundationsDir } from "../../src/harness/foundations-trust.ts";
-import type { FoundationsPolicy } from "../../src/harness/foundations.ts";
+import type { FoundationsBlock, FoundationsPolicy } from "../../src/harness/foundations.ts";
 import { acceptFoundations } from "./foundations.ts";
 import { fakeLensModel } from "./lens-model.ts";
 
 /** `foundations`: una revisión v2 aceptada con esas políticas y `confirmar` (por defecto `*`). Sin ella, vale el default: nada pregunta. */
 /** `repo`: owner/name de origin y del issue. `github`: responde primero una llamada a gh (undefined sigue con la falsa de siempre). `deps`: puertos extra del harness. `args`: los de la CLI, por ejemplo --offline. */
-export async function developmentFixture(t: TestContext, options: { kb?: KbClient; foundations?: FoundationsPolicy; confirmar?: readonly string[]; repo?: string; github?: (args: string[], input: string | undefined) => { code?: number; stdout: string } | undefined; deps?: Omit<DevelopmentDeps & ConfigSetupDeps, "runner" | "kb">; args?: readonly string[] } = {}) {
+export async function developmentFixture(t: TestContext, options: { kb?: KbClient; foundations?: FoundationsPolicy; confirmar?: readonly string[]; foundationsExtra?: Partial<Pick<FoundationsBlock, "reglas" | "intentos" | "confirmar_apagado">>; repo?: string; github?: (args: string[], input: string | undefined) => { code?: number; stdout: string } | undefined; deps?: Omit<DevelopmentDeps & ConfigSetupDeps, "runner" | "kb">; args?: readonly string[] } = {}) {
 	const repo = options.repo ?? "test/repo"; const github = options.github; const deps = options.deps ?? {}; const args = options.args ?? [];
 	const home = await realpath(await tempDir(t)); const root = join(home, "repo"); await mkdir(root);
 	const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -191,7 +191,7 @@ export async function developmentFixture(t: TestContext, options: { kb?: KbClien
 		modelRegistry: { find: (provider: string, id: string) => virtual.get(`${provider}/${id}`), hasConfiguredAuth: () => true, streamSimple: lensModel },
 	} as unknown as ExtensionContext;
 	const emit = (name: string, event: unknown = {}) => emitLikePi(events.get(name) ?? [], name, event, context);
-	if (options.foundations) await acceptFoundations(foundationsDir(home), options.foundations, { ...(options.kb ? { kbUrl: options.kb.url } : {}), ...(options.confirmar ? { confirmar: options.confirmar } : {}), ...(options.repo ? { repo: options.repo } : {}) });
+	if (options.foundations) await acceptFoundations(foundationsDir(home), options.foundations, { ...(options.kb ? { kbUrl: options.kb.url } : {}), ...(options.confirmar ? { confirmar: options.confirmar } : {}), ...(options.repo ? { repo: options.repo } : {}), ...(options.foundationsExtra ? { extra: options.foundationsExtra } : {}) });
 	const attach = async () => { busHandlers.clear(); events.clear(); tools.clear(); commands.clear(); const extension = developmentHarnessExtension(testIo({ homeDir: home, cwd: checkout.root }), args, { loader, ...deps, runner, ...(options.kb ? { kb: options.kb } : {}) }); if (typeof extension === "function") await extension(pi); else await extension.factory(pi); await questionsExtension().factory(pi); await emit("session_start"); };
 	await attach();
 	const invoke = async (name: string, input: unknown, signal = new AbortController().signal) => {

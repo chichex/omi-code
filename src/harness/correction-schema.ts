@@ -5,9 +5,10 @@ const text = Type.String({ minLength: 1, maxLength: 256 });
 const sha = Type.String({ pattern: "^[a-f0-9]{40}(?:[a-f0-9]{24})?$" });
 const hash = Type.String({ pattern: "^[a-f0-9]{64}$" });
 export const CorrectionProposalSchema = Type.Object({ operationId: text, findingIds: Type.Array(text, { minItems: 1, maxItems: 1000, uniqueItems: true }),
- scope: Type.Object({ source: Type.Enum(["person", "policy"]), scopeHash: hash, withinScope: Type.Boolean(), risk: Type.Enum(["low", "high", "unknown"]), authorityHash: Type.Optional(hash) }, closed), at: text }, closed);
+ // decided: OMI decidió corregir sola porque Foundations dice Dudas = decidir solo (#115); exige su autoridad host.
+ scope: Type.Object({ source: Type.Enum(["person", "policy", "decided"]), scopeHash: hash, withinScope: Type.Boolean(), risk: Type.Enum(["low", "high", "unknown"]), authorityHash: Type.Optional(hash) }, closed), at: text }, closed);
 const fields = { operationId: text, subjectId: text, findings: Type.Array(Type.Object({ id: text, hash, sequence: Type.Integer({ minimum: 1 }), dispositionSequence: Type.Integer({ minimum: 1 }) }, closed), { minItems: 1, maxItems: 1000 }),
- startHead: sha, startFingerprint: hash, scopeHash: hash, scopeSource: Type.Enum(["person", "policy"]), authorityHash: Type.Optional(hash), evidenceOffset: Type.Integer({ minimum: 0, maximum: 1000 }), reviewOffset: Type.Integer({ minimum: 0, maximum: 100 }), at: text };
+ startHead: sha, startFingerprint: hash, scopeHash: hash, scopeSource: Type.Enum(["person", "policy", "decided"]), authorityHash: Type.Optional(hash), evidenceOffset: Type.Integer({ minimum: 0, maximum: 1000 }), reviewOffset: Type.Integer({ minimum: 0, maximum: 100 }), at: text };
 const verified = { stepId: text, newSubjectId: text, head: sha, fingerprint: hash };
 export const CorrectionRoundSchema = Type.Union([
  Type.Object({ ...fields, status: Type.Literal("planned") }, closed),

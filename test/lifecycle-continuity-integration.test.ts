@@ -143,7 +143,7 @@ test("histórico con auto: restore, reload y árbol no adoptan ni consultan GitH
 });
 
 for (const outcome of ["pass", "unknown", "high", "outside", "cancel", "error", "missing-group", "restore"] as const) {
- test(`evaluador host auto ${outcome}: concede sólo código acotado, nunca push/merge`, async t => {
+ test(`evaluador host auto ${outcome}: sólo pass concede sin preguntar; si no, decide la persona (Dudas), nunca push/merge`, async t => {
   const { f, gh, head } = await continuityFixture(t, { historical: true, change: block => {
    block.continuity = { ...autoContinuity, land: "manual" }; block.review.mode = "auto"; block.corrections.mode = "auto";
   } });
@@ -165,12 +165,18 @@ for (const outcome of ["pass", "unknown", "high", "outside", "cancel", "error", 
   await f.command("adopt");
   const state = await f.state(), s = enabled(state);
   assert.equal(calls, 1, "usa el evaluador real conectado al modelo seleccionado, no texto remoto");
-  assert.equal(state.phase === "implement", outcome === "pass");
-  assert.equal(s.budget.roundsUsed, outcome === "pass" ? 1 : 0);
+  // #115: sin evaluación segura es una duda y, con Dudas = preguntarte, se le pregunta a la persona (acá dice que sí).
+  // Restaurar la sesión a mitad de la evaluación descarta todo: no hay a quién atribuir el sí.
+  const opened = outcome !== "restore";
+  assert.equal(state.phase === "implement", opened);
+  assert.equal(s.budget.roundsUsed, opened ? 1 : 0);
   if (outcome === "pass") {
    const round = s.corrections?.at(-1); assert.equal(round?.scopeSource, "policy"); assert.match(round?.authorityHash ?? "", /^[a-f0-9]{64}$/);
    assert.equal(state.steps.at(-1)?.red, null); assert.equal(state.steps.at(-1)?.commit, null, "TDD y commit siguen pendientes");
    assert.equal(f.prompts.filter(p => /Corregir .*hallazgo/.test(p)).length, 0, "riesgo/alcance verificados no fuerzan otro sí");
+  } else if (opened) {
+   assert.equal(s.corrections?.at(-1)?.scopeSource, "person", "el evaluador no concede: lo valida la persona");
+   assert.equal(f.prompts.filter(p => /Corregir .*hallazgo/.test(p)).length, 1);
   } else assert.equal(s.corrections?.length ?? 0, 0);
   assert.equal(f.remote.pushed.size, 0); assert.deepEqual(gh.mutations, []);
  });
@@ -203,19 +209,43 @@ for (const interruption of ["restore", "abort"] as const) {
  });
 }
 
-test("auto fix pausa un hallazgo ambiguo en vez de asumir alcance o riesgo", async t => {
+// #115: lo que el evaluador de corrección no da por seguro es una duda. Antes pausaba la cadena como «error».
+test("auto fix con un hallazgo ambiguo y Dudas = preguntarte: pregunta con el motivo; un no pausa sin «error» ni ronda", async t => {
  const { f, gh, head } = await continuityFixture(t, { historical: true, change: block => {
+  block.continuity = { ...autoContinuity }; block.review.mode = "auto"; block.corrections.mode = "auto";
+ } });
+ gh.inline.push({ id: 501, body: "Tal vez hay que migrar infraestructura compartida; falta información", commit_id: head, path: "value.cjs", line: 1 });
+ const confirm = f.context.ui.confirm.bind(f.context.ui);
+ f.context.ui.confirm = async (title, detail, options) => {
+  const previous = f.remote.confirmations;
+  if (/Corregir/.test(title)) f.remote.confirmations = false;
+  try { return await confirm(title, detail, options); } finally { f.remote.confirmations = previous; }
+ };
+ await f.command("adopt");
+ const state = await f.state(), s = enabled(state);
+ assert.equal(reviews(state).length, 1, "la cadena llegó a ingerir el hallazgo real de GitHub");
+ assert.equal(s.ledger.length, 1); assert.equal(s.budget.roundsUsed, 0);
+ assert.equal(s.corrections?.length ?? 0, 0, "sin el sí no hay ronda");
+ assert.ok(f.confirmationDetails.some(d => /El evaluador aislado no la dio por segura/.test(d)), "la pregunta dice por qué duda");
+ assert.equal(state.version === 2 && state.continuityPause?.reason, "declined", "un no de la persona, no un error");
+ assert.notEqual(state.phase, "implement"); assert.deepEqual(gh.mutations, []);
+ assert.equal(f.remote.pushed.size, 0);
+});
+
+test("auto fix con un hallazgo ambiguo y Dudas = decidir solo: corrige sin preguntar y lo anota en el PR", async t => {
+ const { f, gh, head } = await continuityFixture(t, { historical: true, rules: { dudas: "decidir", rendirse: "frenar", incierta: "frenar" }, change: block => {
   block.continuity = { ...autoContinuity }; block.review.mode = "auto"; block.corrections.mode = "auto";
  } });
  gh.inline.push({ id: 501, body: "Tal vez hay que migrar infraestructura compartida; falta información", commit_id: head, path: "value.cjs", line: 1 });
  await f.command("adopt");
  const state = await f.state(), s = enabled(state);
- assert.equal(reviews(state).length, 1, "la cadena llegó a ingerir el hallazgo real de GitHub");
- assert.equal(s.ledger.length, 1); assert.equal(s.budget.roundsUsed, 0);
- assert.equal(s.corrections?.length ?? 0, 0, "no hay ronda auto autorizada por texto remoto");
- assert.notEqual(state.phase, "implement"); assert.deepEqual(gh.mutations, []);
- assert.equal(f.remote.pushed.size, 0);
- assert.match(f.messages.join("\n"), /alcance|ambigu|información|humano|riesgo/i, "explica por qué espera a una persona");
+ assert.ok(!f.prompts.some(p => /Corregir 1 hallazgo/.test(p)), "decidir solo no pregunta");
+ const round = s.corrections?.at(-1);
+ assert.equal(round?.scopeSource, "decided"); assert.match(round?.authorityHash ?? "", /^[a-f0-9]{64}$/);
+ assert.equal(state.phase, "implement", "la ronda quedó abierta para el agente");
+ assert.equal(state.version === 2 && state.autonomy?.at(-1)?.brake, "correction-scope");
+ assert.equal(gh.notes.length, 1, "la decisión quedó anotada en el PR"); assert.match(gh.notes[0]!, /OMI decidió sola/);
+ assert.equal(f.remote.pushed.size, 0, "decidir la ronda no concede el push");
 });
 
 test("omi-code: Review GHA auto despacha sin pedir permiso, como cualquier repo (#115)", async t => {
