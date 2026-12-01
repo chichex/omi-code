@@ -1,0 +1,33 @@
+// Contrato entre el harness (que lee y escribe los perfiles locales) y la pestaña OMI. No hace I/O ni importa Pi:
+// la vista sólo consume el último snapshot publicado para su sessionFile y pide abrir el editor por el bus.
+import { resolve } from "node:path";
+import type { ProfileCatalog, ProfileSelection } from "../harness/model-profiles.ts";
+
+/** El harness publicó un snapshot nuevo para `{ sessionFile }`; la vista debe volver a renderizar. */
+export const PROFILE_EVENT = "omi:profiles";
+/** La vista pide abrir el editor local de perfiles para `{ sessionFile }`. */
+export const PROFILE_EDIT_EVENT = "omi:profiles:edit";
+const MAX_SESSIONS = 50;
+
+export interface ProfileWorkSnapshot {
+	/** Identidad del trabajo activo; permite no confundir un trabajo legado con la ausencia de trabajo. */
+	id: string;
+	/** `null`: se fijó explícitamente ningún perfil; `undefined`: el trabajo es legado y no tiene selección fijada. */
+	selection: ProfileSelection | undefined;
+}
+/** Snapshot puro por sesión. `next` undefined significa que no hay elección de un solo uso y se usa el predeterminado. */
+export interface ProfileSnapshot {
+	catalog: ProfileCatalog;
+	next: string | undefined;
+	work: ProfileWorkSnapshot | undefined;
+}
+
+const views = new Map<string, ProfileSnapshot>();
+/** Lo último que publicó el harness para esa sesión. Sin I/O ni efectos. */
+export function sessionProfileView(sessionFile: string): ProfileSnapshot | undefined { return views.get(resolve(sessionFile)); }
+/** Guarda sin avisar: el harness emite PROFILE_EVENT después. */
+export function storeProfileView(sessionFile: string, view: ProfileSnapshot): void {
+	const file = resolve(sessionFile);
+	views.delete(file); views.set(file, view);
+	for (const oldest of views.keys()) { if (views.size <= MAX_SESSIONS) break; views.delete(oldest); }
+}
