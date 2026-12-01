@@ -191,3 +191,18 @@ test("fix-forward publica PR43 nuevo ligado a raíz42 con el mismo presupuesto, 
  assert.ok(["fix1", "push1"].every(id => { const op = state.lifecycle.status === "enabled" ? state.lifecycle.operations.find(o => o.id === id) : undefined; return op?.status === "confirmed" && op.receipt.outcome === "succeeded"; }));
  assert.deepEqual(parseWorkflow(JSON.stringify(acceptFixForwardPull(state, "workspace1", "push1", result.pullRequest, at))), state, "aceptar dos veces no duplica sujeto ni recibos");
 });
+
+test("#115: «Si la entrega falla» decide el paso: frenar pausa, fix-forward abre el arreglo con su modo, rollback sin previa frena", async () => {
+ const { shipRecoveryStep } = await import("../src/harness/ship-recovery-step.ts");
+ assert.equal(shipRecoveryStep(fixture("stop"), "delivery:ship1:1").kind, "stop");
+ const forward = shipRecoveryStep(fixture("fix-forward"), "delivery:ship1:1");
+ assert.equal(forward.kind, "fix-forward");
+ if (forward.kind === "fix-forward") {
+  assert.equal(forward.mode, "ask", "el modo de la recuperación es el del destino: ask pregunta, auto avisa");
+  assert.match(forward.title, /^Fix-forward: la entrega de delivery falló tras el PR #42/);
+  assert.match(forward.body, new RegExp(merge.slice(0, 12))); assert.match(forward.body, /health del cambio falló/); assert.match(forward.body, /no se reabre/);
+ }
+ const rollback = shipRecoveryStep(fixture("rollback", true, "gha"), "delivery:ship1:1");
+ assert.equal(rollback.kind, "stop", "sin la versión previa capturada no hay rollback que correr");
+ assert.equal(shipRecoveryStep(fixture("fix-forward", false), "delivery:ship1:1").kind, "stop", "sin fallo confirmado no hay recuperación");
+});

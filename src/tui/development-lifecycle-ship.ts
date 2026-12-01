@@ -1,5 +1,5 @@
 // /omi-work ship: verifica la entrega del merge observado en cada destino aceptado, con recibos y provenance.
-// Fallo, ausencia o desconocido nunca son éxito; la recuperación (stop/rollback/fix-forward) la decide una persona.
+// Fallo, ausencia o desconocido nunca son éxito. Un fallo confirmado sigue «Si la entrega falla» del destino (#115).
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { WorkflowV2 } from "../harness/model.ts";
 import { reserveLifecycleOperation } from "../harness/lifecycle-state.ts";
@@ -16,6 +16,7 @@ import type { DevelopmentSession } from "./development-session.ts";
 import { currentSubject, decide, enabledWork, freshPin, githubClient, newIntent } from "./development-lifecycle.ts";
 import type { ChainConsent } from "./development-lifecycle-chain.ts";
 import { askDeployedVersion } from "./development-question-inputs.ts";
+import { recoverShipFailure } from "./development-lifecycle-recovery.ts";
 
 const SHIP_TIMEOUT_SECONDS = 1800;
 const OUTCOMES = { verified: "Entrega verificada en todos los destinos aplicables.", "externally-attested": "Entrega atestiguada por una persona; el origen no quedó demostrado.", "not-applicable": "Ship no aplica: el lifecycle terminó sin entrega que verificar.", "manual-attested": "Entrega declarada a mano por una persona; OMI no la verificó." } as const;
@@ -64,8 +65,13 @@ export async function shipLifecycle(session: DevelopmentSession, ctx: ExtensionC
 			try { result = await verify(session, ctx, reserved, intent.id, { ...target, timeoutSeconds: Math.min(target.timeoutSeconds, SHIP_TIMEOUT_SECONDS) }); }
 			catch { result = { state: "unknown", proof: null, reason: "Verificación Ship interrumpida; observar sin repetir" }; }
 			await session.update(ctx, saved => recordShipVerification(saved, intent.id, result, session.now()));
+			if (result.state === "failed") {
+				const delivery = enabledWork(session, ctx).s.deliveries?.findLast(d => d.operationId === intent.id);
+				const recovery = delivery ? await recoverShipFailure(session, ctx, delivery.id, chain) : "Sin el fallo registrado no hay recuperación.";
+				ctx.ui.notify(`Ship ${target.id}: failed. ${result.reason}\nEl merge sigue hecho y la entrega no está verificada. ${recovery}\n${session.status()}`, "warning"); return;
+			}
 			if (result.state !== "verified" && result.state !== "not-applicable") {
-				ctx.ui.notify(`Ship ${target.id}: ${result.state}. ${result.reason}\nEl merge sigue hecho y la entrega no está verificada. Stop, rollback o fix-forward los decide una persona; no se repite solo.\n${session.status()}`, "warning"); return;
+				ctx.ui.notify(`Ship ${target.id}: ${result.state}. ${result.reason}\nEl merge sigue hecho y la entrega no está verificada; un resultado incierto no se repite solo.\n${session.status()}`, "warning"); return;
 			}
 		}
 		await chain?.ensure(); // Sin destinos pendientes sólo se completa: la cadena no pasa sin el sí de continuidad.
