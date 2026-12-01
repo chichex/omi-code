@@ -373,3 +373,15 @@ test("Acción incierta = repetir sin Intentos: repite tantas veces como rondas p
  enabled(failed).operations.push({ ...review, id: "review2", correlationId: "correlation2", retryOf: "review1" }, { ...review, id: "review3", correlationId: "correlation3", retryOf: "review2" });
  assert.deepEqual(select({ ...failed, rules: auto }), { kind: "give-up", reason: "review-failed", stage: "land" }, "agotó las 2 rondas: Al rendirse = seguir salta la Review");
 });
+// Review #118: el host sólo trata como fallo de Intentos el de una operación que cerró el intento (reservada o reconciliada en él).
+test("failedInAttempt: sólo la operación que el intento cerró como fallida; un error sin operación nueva (presupuesto, un no) no lo es", () => {
+ const { failedInAttempt, settledOperations } = module!;
+ const i = reviewed(), s = enabled(i), review = s.operations[0]!, retry = rules({ intentos: 2 });
+ if (review.status !== "confirmed") throw new Error("fixture");
+ review.receipt.outcome = "failed";
+ assert.equal(failedInAttempt(settledOperations(undefined), s, retry), true, "la Review que falló en este intento");
+ assert.equal(failedInAttempt(settledOperations(s), s, retry), false, "ya había fallado antes: el error es de otra cosa, por ejemplo el presupuesto");
+ assert.equal(failedInAttempt(settledOperations(undefined), s, rules()), false, "sin reintentos no hay nada que repetir");
+ const pending = { ...s, operations: [{ ...review, status: "pending" as const }] };
+ assert.equal(failedInAttempt(settledOperations(pending as typeof s), s, retry), true, "una pendiente que el intento reconcilió como fallida también");
+});

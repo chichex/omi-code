@@ -15,7 +15,7 @@ import { ChainConsent } from "./development-lifecycle-chain.ts";
 import { offerSetupAfterPublication } from "./development-config-setup.ts";
 import { assumeFailed, deferRemaining, skipReview } from "./development-lifecycle-giveup.ts";
 import { decideAlone } from "./development-autonomy.ts";
-import { retriesFailedOperation } from "../harness/lifecycle-continuity.ts";
+import { failedInAttempt, settledOperations } from "../harness/lifecycle-continuity.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 
 /** Un «manual» con un pin vigente sin continuity no lo eligió nadie: la quitó el pin fresco a mitad de cadena. */
@@ -151,6 +151,7 @@ export class LifecycleContinuityHost {
     if (decision.kind === "declined") { await this.pause(ctx, { reason: "declined", stage }); return; }
     const consent = decision.chain;
     assertCurrent();
+    const before = this.session.current(ctx), settled = settledOperations(before.version === 2 && before.lifecycle.status === "enabled" ? before.lifecycle : undefined);
     try {
     switch (selection.action) {
      case "adopt":
@@ -168,9 +169,10 @@ export class LifecycleContinuityHost {
      default: { const unhandled: never = selection.action; throw new Error(`Acción de continuidad desconocida: ${String(unhandled)}`); }
     }
     } catch (error) {
-     // #115: una operación que falló de forma confirmada se repite mientras queden Intentos; lo incierto nunca.
+     // #115: sólo el fallo confirmado de una operación que cerró este intento se repite mientras queden Intentos; lo incierto
+     // nunca. Un no de la persona, Land no listo o el presupuesto no cierran ninguna: pausan con su motivo, no son de OMI.
      const after = this.session.current(ctx);
-     if (!(after.version === 2 && after.lifecycle.status === "enabled" && retriesFailedOperation(after.lifecycle, rules))) throw error;
+     if (error instanceof LifecycleDeclined || error instanceof LandNotReady || !(after.version === 2 && after.lifecycle.status === "enabled" && failedInAttempt(settled, after.lifecycle, rules))) throw error;
      await decideAlone(this.session, ctx, { brake: "operation-failed", rule: "intentos", choice: `repetir ${selection.action}`, detail: error instanceof Error ? error.message : "falló" });
     }
     trigger = "advance";

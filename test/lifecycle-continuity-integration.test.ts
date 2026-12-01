@@ -2,9 +2,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
-import type { Workflow } from "../src/harness/model.ts";
+import type { Workflow, WorkflowV2 } from "../src/harness/model.ts";
 import { autoContinuity, continuityFixture } from "./helpers/lifecycle-continuity.ts";
 import { continuityPauseLine } from "../src/harness/continuity-pause-text.ts";
+import { persistGhaReviewRequest } from "../src/harness/gha-review-io.ts";
+import type { LifecyclePorts } from "../src/tui/development-lifecycle.ts";
+import { fakeRunner } from "./helpers/runner.ts";
 
 function enabled(state: Workflow) {
  assert.ok(state.version === 2 && state.lifecycle.status === "enabled", "el host adoptó el PR recién publicado");
@@ -364,4 +367,36 @@ test("Al rendirse = frenar: sin rondas pausa como siempre y no mergea", async t 
  const state = await f.state();
  assert.equal(state.version === 2 && state.continuityPause?.reason, "rounds-exhausted");
  assert.equal(gh.pull.merged, false); assert.deepEqual(gh.notes, []);
+});
+
+// Review GHA cuyo material no entra: el recibo la cierra como fallida (no incierta), con su motivo.
+function tooBigGhaReview(checkout: Parameters<typeof persistGhaReviewRequest>[0]): NonNullable<LifecyclePorts["ghaReview"]> {
+ return (state: WorkflowV2, id: string) => {
+  const s = enabled(state), op = s.operations.find(o => o.id === id)!, subject = s.subjects.find(x => x.id === op.subjectId)!, workflowSha = "e".repeat(40);
+  const request = { repo: s.root.repo, pr: subject.number, headSha: subject.headSha, baseSha: subject.baseSha, correlationId: op.correlationId, createdAfter: new Date(Date.parse(op.history[0]!.at) - 300000).toISOString(), workflow: { id: 7, path: ".github/workflows/claude-review.yml", ref: "main", sha: workflowSha } };
+  const run = { id: 1001, workflow_id: 7, path: request.workflow.path, head_sha: workflowSha, head_branch: "main", event: "workflow_dispatch", display_title: `omi-review-v1 PR #${subject.number} ${op.correlationId}`, run_attempt: 1, status: "completed", conclusion: "success", created_at: new Date().toISOString(), repository: { full_name: s.root.repo } };
+  let clock = 0;
+  return { request, ports: { runner: fakeRunner(), timeoutSeconds: 60, now: () => clock, wait: async () => { clock += 10000; }, signal: AbortSignal.timeout(10000), beforeDispatch: async () => {},
+   recordRequest: input => persistGhaReviewRequest(checkout, 42, id, input), listRuns: async () => [run],
+   loadArtifact: async () => JSON.stringify({ version: 1, contract: "omi-review-v1", repo: request.repo, pr: request.pr, headSha: request.headSha, baseSha: request.baseSha, diffBaseSha: request.baseSha, workflowSha, materialHash: "f".repeat(64), correlationId: request.correlationId, runId: 1001, runAttempt: 1, fileCount: 24, materialComplete: false, state: "incomplete", verdict: "unknown", findings: [] }),
+   currentSubject: async () => ({ repo: request.repo, pr: request.pr, headSha: request.headSha, baseSha: request.baseSha }) } };
+ };
+}
+// Review #118: el catch que reintenta sólo traga el fallo de una operación que cerró ESTE intento. Un no al reintento no lo es.
+test("Intentos repite una Review que falló; un no al reintento pausa como un no y no queda como decisión de OMI", async t => {
+ let ports: LifecyclePorts["ghaReview"];
+ const { f } = await continuityFixture(t, { historical: true, attempts: 2, lifecycle: { ghaReview: (state, id) => ports?.(state, id) }, change: block => {
+  block.continuity = { ...autoContinuity, land: "manual" };
+  block.review = { mode: "ask", provider: { kind: "gha", workflow: "claude-review.yml", ref: "main", contract: "omi-review-v1" }, timeoutSeconds: 60 };
+ } });
+ ports = tooBigGhaReview(f.checkout);
+ const confirm = f.context.ui.confirm.bind(f.context.ui); let asked = 0;
+ f.context.ui.confirm = async (title, detail, options) => /^Review del PR/.test(title) && ++asked > 1 ? false : confirm(title, detail, options);
+ await f.command("adopt");
+ const state = await f.state(), s = enabled(state);
+ assert.equal(asked, 2, "Intentos repitió la Review fallida y pidió su sí");
+ assert.deepEqual(s.operations.filter(o => o.kind === "review").map(o => o.status === "confirmed" && o.receipt.outcome), ["failed"], "el no no reservó otra Review");
+ assert.equal(state.version === 2 && state.continuityPause?.reason, "declined", "pausa como un no, no como sin progreso");
+ assert.deepEqual(state.version === 2 && state.autonomy?.map(e => e.brake), ["operation-failed"], "sólo el fallo real se anota como decisión de OMI");
+ assert.match(state.version === 2 ? state.autonomy?.[0]?.detail ?? "" : "", /quedó cerrada como fallida/);
 });

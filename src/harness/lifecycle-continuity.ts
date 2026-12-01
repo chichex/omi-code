@@ -85,6 +85,14 @@ export function retriesFailedOperation(s: EnabledLifecycle, rules: ProcessRules)
  const op = s.operations.at(-1), config = pinned(s);
  return !!op && !!config && op.status === "confirmed" && op.receipt.outcome === "failed" && op.kind in RETRY_ACTION && retryChain(s, op) < operationRetries(rules, config.corrections.maxRounds);
 }
+/** Las operaciones ya cerradas antes de un intento: lo que se cierre después, se cerró en ese intento. */
+export const settledOperations = (s: EnabledLifecycle | undefined): ReadonlySet<string> => new Set(s?.operations.filter(o => o.status === "confirmed").map(o => o.id) ?? []);
+/** El intento cerró como fallida una operación (reservada o reconciliada en él) y le quedan Intentos: su error es ese fallo y
+ * el host la repite. Un error sin operación cerrada en el intento (un no, Land no listo, el presupuesto, la red) no lo es. */
+export function failedInAttempt(settledBefore: ReadonlySet<string>, after: EnabledLifecycle, rules: ProcessRules): boolean {
+ const op = after.operations.at(-1);
+ return !!op && !settledBefore.has(op.id) && retriesFailedOperation(after, rules);
+}
 const reviewSkipped = (s: EnabledLifecycle) => !!s.reviewSkips?.some(k => k.subjectId === s.currentSubject);
 function retryFailed(s: EnabledLifecycle, config: LifecycleConfig, rules: ProcessRules): ContinuitySelection {
  const op = s.operations.at(-1);
