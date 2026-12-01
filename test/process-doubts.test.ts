@@ -51,5 +51,9 @@ test("acuerdo sin cita con Dudas = decidir solo: OMI lo registra sin preguntar, 
 	assert.equal(f.prompts.length, prompts, "no le pregunta a la persona");
 	assert.equal(state.agreements?.at(-1)?.quote, "Decidido por OMI (Dudas: decidir solo)");
 	assert.equal(state.version === 2 && state.autonomy?.at(-1)?.brake, "agreement");
-	await assert.rejects(f.action({ action: "agreed", quote: "Decidido por OMI (Dudas: decidir solo)", agreement: "Otra cosa", replan: false }), /la pone OMI/);
+	// Review #118: el motivo es el de esta cita, no el de la TUI, y no promete una pregunta que con decidir solo no ocurre.
+	await assert.rejects(f.action({ action: "agreed", quote: "Decidido por OMI (Dudas: decidir solo)", agreement: "Otra cosa", replan: false }), (error: Error) => {
+		assert.equal(error.message, "«Decidido por OMI (Dudas: decidir solo)» la pone OMI cuando registra sola el acuerdo porque Foundations dice Dudas = decidir solo: no vale como cita del chat. Mandá agreed sin quote: OMI le pregunta a la persona en la TUI o, con Dudas = decidir solo, lo registra sola.");
+		return true;
+	});
 });

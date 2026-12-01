@@ -61,8 +61,12 @@ const NO_UI = "Sin quote, OMI le pide el sí a la persona en la TUI, y esta sesi
 export interface AgreementInput { quote?: string | undefined; summary: string; replan: boolean }
 /** registered: false si la persona dijo que no en la TUI. note: el aviso de la sección del issue, o el del no. */
 export interface AgreementResult { registered: boolean; note: string }
+/** Las citas fijas que pone OMI y cuándo. Ninguna vale como cita del chat. */
+const FIXED_QUOTES = [[TUI_AGREEMENT_QUOTE, "cuando la persona confirma en la TUI"], [DECIDED_AGREEMENT_QUOTE, "cuando registra sola el acuerdo porque Foundations dice Dudas = decidir solo"]] as const;
+const WITHOUT_QUOTE = "Mandá agreed sin quote: OMI le pregunta a la persona en la TUI o, con Dudas = decidir solo, lo registra sola.";
 function checkQuote(session: DevelopmentSession, ctx: ExtensionContext, quote: string): void {
-	if ([TUI_AGREEMENT_QUOTE, DECIDED_AGREEMENT_QUOTE].some((fixed) => normalize(quote).toLowerCase() === fixed.toLowerCase())) throw new Error(`«${TUI_AGREEMENT_QUOTE}» la pone OMI cuando la persona confirma en la TUI: no vale como cita del chat. Mandá agreed sin quote y OMI le pregunta.`);
+	const fixed = FIXED_QUOTES.find(([text]) => normalize(quote).toLowerCase() === text.toLowerCase());
+	if (fixed) throw new Error(`«${fixed[0]}» la pone OMI ${fixed[1]}: no vale como cita del chat. ${WITHOUT_QUOTE}`);
 	if (!meaningful(quote)) throw new Error(`La cita es demasiado corta: tiene que tener al menos ${MIN_WORDS} palabras o ${MIN_CHARS} letras o números del mensaje de la persona, para que un fragmento trivial no valide. Citá la frase que autoriza el cambio.`);
 	if (!personSaid(session, ctx, quote)) throw new Error("La cita no aparece textual en ningún mensaje de la persona en esta sesión. Citá un fragmento exacto de lo que escribió, sin comillas: no valen tu propio texto, resultados de tools, el issue ni mensajes de OMI.");
 }
