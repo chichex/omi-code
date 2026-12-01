@@ -69,28 +69,47 @@ test("land.base aceptada limita el destino, incluso si el PR/sujeto anterior sig
 
 test("COMMENTED o PENDING posterior no cancela CHANGES_REQUESTED del mismo HEAD", () => {
  for (const state of ["COMMENTED", "PENDING"]) {
-  const r = shipKnown(workflow("auto")), f = facts(); f.protection.requiredReviewCount = 0;
+  const r = shipKnown(workflow("auto")), f = facts(); f.protection.requiredReviewCount = 0; f.reviewerPermissions.push({ login: "bob", permission: "write" });
   f.reviews = [{ ...f.reviews[0]!, id: 200, user: { login: "bob" }, state: "CHANGES_REQUESTED" }, { ...f.reviews[0]!, id: 201, user: { login: "bob" }, state }];
   assert.equal(landReadiness(r, f, risk(r)).ready, false);
  }
 });
 
-// Review #118: los comentarios sueltos no frenan Land; para frenar se usa «Request changes», como en GitHub. Vale de
-// cualquier persona, esté o no entre los revisores, y un push no lo retira: lo retira su APPROVED posterior o descartarlo.
-test("#118: un CHANGES_REQUESTED de quien no revisa frena Land, también en un commit anterior; lo retira su aprobación o descartarlo", () => {
+// Review #118: los comentarios sueltos no frenan Land; para frenar se usa «Request changes». Vale de quien puede escribir
+// en el repo, esté o no entre los revisores, y un push no lo retira: lo retira su APPROVED posterior o descartarlo.
+test("#118: un CHANGES_REQUESTED de quien escribe y no revisa frena Land, también en un commit anterior; lo retira su aprobación o descartarlo", () => {
  const old = "d".repeat(40), mallory = (id: number, state: string, commit: string) => ({ id, user: { login: "mallory" }, state, commit_id: commit, submitted_at: at, body: state === "CHANGES_REQUESTED" ? "No mergear: rompe X" : "" });
- for (const [label, reviews, ready] of [
-  ["sobre el HEAD", [mallory(200, "CHANGES_REQUESTED", head)], false],
-  ["sobre un commit anterior: el push no lo retira", [mallory(200, "CHANGES_REQUESTED", old)], false],
-  ["un comentario posterior no lo retira", [mallory(200, "CHANGES_REQUESTED", old), mallory(201, "COMMENTED", head)], false],
-  ["su aprobación posterior lo retira", [mallory(200, "CHANGES_REQUESTED", old), mallory(201, "APPROVED", head)], true],
-  ["descartado no frena", [mallory(200, "DISMISSED", old)], true],
+ for (const [label, reviews, reason] of [
+  ["sobre el HEAD", [mallory(200, "CHANGES_REQUESTED", head)], "bbbbbbb"],
+  ["sobre un commit anterior: el push no lo retira", [mallory(200, "CHANGES_REQUESTED", old)], "ddddddd"],
+  ["un comentario posterior no lo retira", [mallory(200, "CHANGES_REQUESTED", old), mallory(201, "COMMENTED", head)], "ddddddd"],
+  ["su aprobación posterior lo retira", [mallory(200, "CHANGES_REQUESTED", old), mallory(201, "APPROVED", head)], null],
+  ["descartado no frena", [mallory(200, "DISMISSED", old)], null],
  ] as const) {
-  const r = shipKnown(workflow("auto")), f = facts(); f.reviews.push(...reviews);
+  const r = shipKnown(workflow("auto")), f = facts(); f.reviews.push(...reviews); f.reviewerPermissions.push({ login: "mallory", permission: "write" });
   const readiness = landReadiness(r, f, risk(r));
-  assert.equal(readiness.ready, ready, label);
-  if (!ready) assert.match(readiness.reasons.join("; "), /CHANGES_REQUESTED/, label);
+  assert.equal(readiness.ready, reason === null, label);
+  // El motivo dice de quién es y en qué commit, para saber qué descartar.
+  if (reason) assert.deepEqual(readiness.reasons, [`Request changes de mallory sobre ${reason}: descartalo en GitHub o pedile que apruebe`], label);
  }
+});
+
+// Review #118: en GitHub, el «Request changes» de alguien sin escritura (de paso por un repo público) no bloquea el merge.
+for (const permission of ["read", "triage", "none", null]) test(`#118: el CHANGES_REQUESTED de quien tiene permiso ${permission ?? "desconocido"} no frena Land`, () => {
+ for (const commit of [head, "d".repeat(40)]) {
+  const r = shipKnown(workflow("auto")), f = facts();
+  f.reviews.push({ id: 200, user: { login: "mallory" }, state: "CHANGES_REQUESTED", commit_id: commit, submitted_at: at, body: "No mergear: rompe X" });
+  if (permission) f.reviewerPermissions.push({ login: "mallory", permission });
+  const readiness = landReadiness(r, f, risk(r));
+  assert.equal(readiness.ready, true, readiness.reasons.join("; "));
+ }
+});
+
+test("#118: con dos Request changes, el motivo nombra a cada persona y su commit", () => {
+ const r = shipKnown(workflow("auto")), f = facts();
+ f.reviews.push({ id: 200, user: { login: "Mallory" }, state: "CHANGES_REQUESTED", commit_id: "d".repeat(40), submitted_at: at, body: "" }, { id: 201, user: { login: "bob" }, state: "CHANGES_REQUESTED", commit_id: head, submitted_at: at, body: "" });
+ f.reviewerPermissions.push({ login: "Mallory", permission: "maintain" }, { login: "bob", permission: "admin" });
+ assert.deepEqual(landReadiness(r, f, risk(r)).reasons, ["Request changes de Mallory sobre ddddddd, de bob sobre bbbbbbb: descartalos en GitHub o pediles que aprueben"]);
 });
 
 test("auto exige Ship conocido y riesgo de host verificable, no etiqueta del modelo", () => {

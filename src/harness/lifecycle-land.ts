@@ -9,20 +9,26 @@ import { currentLifecyclePin } from "./lifecycle-budget.ts";
 import { landLedgerHash } from "./land-invariants.ts";
 import { LandFactsSchema, LandRiskSchema, type LandFacts, type LandRisk, type ReadyLand } from "./land-schema.ts";
 import { PullSchema } from "./lifecycle-github-schema.ts";
-import { effectiveGitHubReviews } from "./github-review-opinions.ts";
+import { githubReviewVerdict } from "./github-review-opinions.ts";
 import { landSecurityHolds } from "./land-security.ts";
 export { landPullRequest } from "./land-operation.ts";
 // attention: motivos por los que el merge pide el sí de la persona aunque Land diga auto; no lo bloquean.
 // riskExceeded: lo único que faltó es que land.maxRisk acepte el riesgo de la receta (todo lo anterior se cumplió).
 // Con maxRisk high-despite-warnings los avisos de seguridad siguen en attention, pero no sacan el merge automático.
 export interface LandReadiness { ready: boolean; auto: boolean; riskExceeded: boolean; reasons: string[]; attention: string[]; summary: string; hash: string }
-// Los comentarios sueltos no frenan Land; «Request changes» sí, de quien sea, esté o no entre los revisores (#118). Vale el
-// del HEAD y el último de cada persona en un commit anterior: un push no lo retira, como en GitHub.
-function approvalFacts(f: LandFacts, configured: string[], required: number): boolean {
- const { valid, latest, forHead, standing } = effectiveGitHubReviews(f.reviews, f.headSha); if (!valid) return false;
- if ([...forHead.values(), ...standing.values()].some(r => r.state === "CHANGES_REQUESTED")) return false;
- const approved = [...latest].filter(([login, r]) => f.reviewerPermissions.some(p => p.login.toLowerCase() === login && ["admin", "maintain", "write"].includes(p.permission)) && login !== f.pull.user.login.toLowerCase() && r.state === "APPROVED" && r.commit_id === f.headSha && r.submitted_at !== null).map(([login]) => login);
- return approved.length >= required && configured.every(r => approved.includes(r.toLowerCase()));
+// Los comentarios sueltos no frenan Land; «Request changes» sí, de quien puede escribir en el repo, esté o no entre los
+// revisores (#118). Vale su última opinión en cualquier commit: un push no la retira. Review usa el mismo criterio.
+function assertGitHubReviews(f: LandFacts, configured: string[], required: number): void {
+ const { valid, changesRequested, approvers } = githubReviewVerdict(f.reviews, f.reviewerPermissions, f.headSha);
+ // El motivo dice de quién es y en qué commit: con uno viejo, la persona sabe qué descartar.
+ if (valid && changesRequested.length) throw new Error(changesRequestedReason(changesRequested));
+ const approved = approvers.filter(login => login !== f.pull.user.login.toLowerCase());
+ lifecycleAssert(valid && approved.length >= required && configured.every(r => approved.includes(r.toLowerCase())), "reviews GitHub exigidas ausentes/dismissed o del autor");
+}
+/** Ej.: «Request changes de ada sobre abc1234: descartalo en GitHub o pedile que apruebe». */
+function changesRequestedReason(reviews: LandFacts["reviews"]): string {
+ const who = reviews.map(r => `${r.user?.login ?? "alguien"} sobre ${r.commit_id.slice(0, 7)}`).join(", de ");
+ return `Request changes de ${who}: ${reviews.length > 1 ? "descartalos en GitHub o pediles que aprueben" : "descartalo en GitHub o pedile que apruebe"}`;
 }
 export function landReadiness(original: unknown, observed: unknown, witness: unknown): LandReadiness {
  const result: LandReadiness = { ready: false, auto: false, riskExceeded: false, reasons: [], attention: [], summary: "", hash: "" };
@@ -42,7 +48,7 @@ export function landReadiness(original: unknown, observed: unknown, witness: unk
   for (const required of [...f.protection.requiredChecks, ...config.land.requiredChecks]) lifecycleAssert(f.checks.some(c => c.context === required.context && (required.appId === null || c.appId === required.appId) && c.state === "success"), "falta required check context/appId actual");
   // Al rendirse = seguir (#115): una Review que no corrió queda saltada y anotada; Land sigue con sus otras comprobaciones.
   const provider = config.review.provider, skipped = !!s.reviewSkips?.some(k => k.subjectId === subject.id);
-  lifecycleAssert(approvalFacts(f, provider.kind === "github" ? provider.reviewers : [], f.protection.requiredReviewCount), "reviews GitHub exigidas ausentes/dismissed/CHANGES_REQUESTED o del autor");
+  assertGitHubReviews(f, provider.kind === "github" ? provider.reviewers : [], f.protection.requiredReviewCount);
   lifecycleAssert(skipped || s.operations.some(o => o.kind === "review" && o.status === "confirmed" && o.receipt.outcome === "succeeded" && (o.receipt.verifiedSubjectId ?? o.subjectId) === subject.id), "falta Review inicial confirmada del SHA actual");
   // Al rendirse = seguir (#115): con hallazgos diferidos y anotados, la Review que pidió cambios no frena Land.
   const deferred = s.ledger.some(f => f.dispositions.at(-1)?.status === "deferred" && f.dispositions.at(-1)?.subjectId === subject.id);

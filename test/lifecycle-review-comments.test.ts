@@ -75,7 +75,7 @@ async function allAutoWithGha(t: Parameters<typeof continuityFixture>[0]) {
  return fixture;
 }
 
-// Review #118: los comentarios sueltos no frenan Land; para frenar se usa «Request changes», como en GitHub.
+// Review #118: los comentarios sueltos no frenan Land; para frenar se usa «Request changes», de quien puede escribir.
 test("Todo automático con Review GHA: el comentario suelto de quien no revisa no frena; Land mergea", async t => {
  const { f, gh } = await allAutoWithGha(t);
  await f.command("adopt");
@@ -85,13 +85,20 @@ test("Todo automático con Review GHA: el comentario suelto de quien no revisa n
  assert.equal(gh.pull.merged, true, "el comentario de mallory no frena el merge");
 });
 for (const [where, commit] of [["sobre el HEAD", "head"], ["sobre un commit anterior (un push no lo retira)", "old"]] as const) {
- test(`Todo automático con Review GHA: un Request changes de quien no está configurado, ${where}, frena Land`, async t => {
-  const { f, gh, head } = await allAutoWithGha(t);
-  gh.reviews.push({ id: 602, login: "mallory", state: "CHANGES_REQUESTED", commit_id: commit === "head" ? head : gh.pull.base, body: "No mergear: rompe X" });
+ test(`Todo automático con Review GHA: un Request changes de quien escribe y no está configurado, ${where}, frena Land`, async t => {
+  const { f, gh, head } = await allAutoWithGha(t), sha = commit === "head" ? head : gh.pull.base;
+  gh.reviews.push({ id: 602, login: "mallory", state: "CHANGES_REQUESTED", commit_id: sha, body: "No mergear: rompe X" });
   await f.command("adopt");
   const state = await f.state(), pause = state.version === 2 ? state.continuityPause : undefined;
   assert.equal(gh.pull.merged, false, "no mergea"); assert.equal(gh.mutations.filter(args => args.includes("PUT")).length, 0);
   assert.deepEqual(pause && { reason: pause.reason, stage: pause.stage }, { reason: "land-not-ready", stage: "land" });
-  assert.match(pause?.detail ?? "", /CHANGES_REQUESTED/, "dice por qué");
+  assert.match(pause?.detail ?? "", new RegExp(`Request changes de mallory sobre ${sha.slice(0, 7)}: descartalo en GitHub o pedile que apruebe`), "dice de quién es y en qué commit");
  });
 }
+test("Todo automático con Review GHA: el Request changes de quien no escribe en el repo no frena; Land mergea", async t => {
+ const { f, gh, head } = await allAutoWithGha(t);
+ gh.permissions.mallory = "read";
+ gh.reviews.push({ id: 602, login: "mallory", state: "CHANGES_REQUESTED", commit_id: head, body: "No mergear: rompe X" });
+ await f.command("adopt");
+ assert.equal(gh.pull.merged, true, "como en GitHub, el de alguien sin escritura no bloquea el merge");
+});

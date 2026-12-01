@@ -15,6 +15,8 @@ const note = (id: number, login: string, body: string) => ({ id, body, user: { l
 type Reply = { body: unknown; status?: number; next?: boolean; total?: number; raw?: string };
 function fixture() {
  const routes = new Map<string, (page: number) => Reply>();
+ // El permiso en el repo de cada login que dejó una review; el que no está, write.
+ const permissions = new Map<string, string>();
  const pull = { number: 42, state: "open", draft: false, head: { sha: head, ref: "feat/work", repo: { full_name: repo } }, base: { sha: base, ref: "main", repo: { full_name: repo } }, merged: false, merge_commit_sha: null };
  routes.set(`repos/${repo}`, () => ({ body: { full_name: repo, default_branch: "main", allow_squash_merge: true, allow_merge_commit: true, allow_rebase_merge: true, permissions: { push: true, admin: false } } }));
  routes.set(`repos/${repo}/pulls/42`, () => ({ body: pull }));
@@ -29,7 +31,9 @@ function fixture() {
  const runner = fakeRunner((_command, args) => {
   const endpoint = args.find(arg => arg.startsWith("repos/")); assert.ok(endpoint, args.join(" "));
   const url = new URL(`https://api.github.com/${endpoint}`); const page = Number(url.searchParams.get("page") ?? "1");
-  const reply = routes.get(url.pathname.slice(1))?.(page); assert.ok(reply, endpoint);
+  const collaborator = /\/collaborators\/([^/]+)\/permission$/.exec(url.pathname)?.[1];
+  const login = collaborator && decodeURIComponent(collaborator);
+  const reply = login ? { body: { user: { login }, permission: permissions.get(login) ?? "write" } } : routes.get(url.pathname.slice(1))?.(page); assert.ok(reply, endpoint);
   const status = reply.status ?? 200;
   const next = new URL(url); next.searchParams.set("page", String(page + 1)); next.searchParams.set("per_page", "100");
   const headers = `HTTP/2.0 ${status} Status\r\nContent-Type: application/json\r\n${reply.next ? `Link: <${next.href}>; rel="next"\r\n` : ""}\r\n`;
@@ -37,7 +41,7 @@ function fixture() {
  });
  const client = new GitHubReadClient({ repo, cwd: "/fixture", runner, delay: async () => {} });
  const read = (reviewers = ["ada"], checks: { context: string; appId: number }[] = []) => readGitHubReview(client, expected, reviewers, checks, AbortSignal.timeout(5000));
- return { routes, runner, client, read, pull };
+ return { routes, runner, client, read, pull, permissions };
 }
 
 test("GitHub verifica aprobación/checks/reglas por repo PR y SHA, nunca por comentario LGTM", async () => {
@@ -84,6 +88,29 @@ test("último estado del reviewer vigente: CHANGES_REQUESTED bloquea y SHA viejo
  assert.equal((await f.read()).approval, "unknown");
  f.routes.set(`repos/${repo}/pulls/42/reviews`, () => ({ body: [approved(1), approved(2, "CHANGES_REQUESTED", head, "another-reviewer")] }));
  assert.equal((await f.read()).approval, "changes-requested");
+});
+
+// Review #118: Review y Land usan el mismo criterio. Antes Review miraba sólo el HEAD y anotaba approved mientras Land
+// frenaba por un «Request changes» de un commit anterior.
+test("#118: un Request changes de quien escribe, en un commit anterior, deja a Review en changes-requested, como frena Land", async () => {
+ const f = fixture();
+ f.routes.set(`repos/${repo}/pulls/42/reviews`, () => ({ body: [approved(2, "CHANGES_REQUESTED", "d".repeat(40), "mallory"), approved(3)] }));
+ const result = await f.read();
+ assert.equal(result.approval, "changes-requested", "un push no lo retira");
+ assert.deepEqual(result.reviewerPermissions, [{ login: "mallory", permission: "write" }, { login: "ada", permission: "write" }], "los permisos quedan en la lectura, para Land");
+ f.routes.set(`repos/${repo}/pulls/42/reviews`, () => ({ body: [approved(2, "CHANGES_REQUESTED", "d".repeat(40), "mallory"), approved(3), approved(4, "APPROVED", head, "mallory")] }));
+ assert.equal((await f.read()).approval, "approved", "su aprobación posterior lo retira");
+});
+test("#118: el Request changes de quien no escribe no cuenta para Review; el revisor sin escritura no aprueba", async () => {
+ const f = fixture(); f.permissions.set("mallory", "read");
+ f.routes.set(`repos/${repo}/pulls/42/reviews`, () => ({ body: [approved(1), approved(2, "CHANGES_REQUESTED", head, "mallory")] }));
+ assert.equal((await f.read()).approval, "approved");
+ f.permissions.set("ada", "triage");
+ assert.equal((await f.read()).approval, "unknown", "ada sin escritura tampoco aprueba en Land");
+});
+test("#118: un permiso que no se puede leer deja la Review incompleta, sin opinión", async () => {
+ const f = fixture(); f.permissions.set("ada", "superuser");
+ const result = await f.read(); assert.equal(result.complete, false); assert.equal(result.approval, "unknown");
 });
 
 test("HEAD/base/repositorio cambiados invalidan la observación y no se elige otro PR", async () => {

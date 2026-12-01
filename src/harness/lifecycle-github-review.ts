@@ -1,10 +1,11 @@
 // Review GitHub observada por el host. Checks, hallazgos y aprobación son hechos separados.
 import { Type, type Static } from "typebox";
-import { GitHubReadClient, GitHubReadError, MAX_GITHUB_READ_BYTES } from "./lifecycle-github-read.ts";
-import { ExpectedReviewSchema, PullSchema, ReviewSchema, CommentSchema, InlineSchema, StatusSchema, CheckRunSchema, githubChecked } from "./lifecycle-github-schema.ts";
+import { GitHubReadClient, GitHubReadError, GITHUB_LOGIN, MAX_GITHUB_READ_BYTES } from "./lifecycle-github-read.ts";
+import { ExpectedReviewSchema, PullSchema, ReviewSchema, CommentSchema, InlineSchema, StatusSchema, CheckRunSchema, githubChecked, text } from "./lifecycle-github-schema.ts";
+import { ReviewerPermissionSchema } from "./land-schema.ts";
 import { readGitHubProtection, unknownProtection, type GitHubProtection, type RequiredGitHubCheck } from "./lifecycle-github-protection.ts";
 import { lifecycleRef } from "./lifecycle-config.ts";
-import { effectiveGitHubReviews } from "./github-review-opinions.ts";
+import { githubReviewVerdict } from "./github-review-opinions.ts";
 import { findingText, reviewerFinding } from "./github-findings.ts";
 export { GitHubReadClient, GitHubReadError, MAX_GITHUB_READ_BYTES };
 export interface GitHubFindingObservation {
@@ -12,22 +13,37 @@ export interface GitHubFindingObservation {
  commitSha: string | null; binding: "head" | "outdated" | "unbound"; path: string | null; line: number | null;
  resolved: boolean | null; outdated: boolean;
 }
+type ReviewerPermission = Static<typeof ReviewerPermissionSchema>;
+const Permission = Type.Object({ permission: ReviewerPermissionSchema.properties.permission, user: Type.Object({ login: text(100) }) });
 export interface ObservedGitHubCheck { id: number; context: string; appId: number | null; source: "status" | "check-run"; state: "success" | "failure" | "pending" | "unknown" }
 export interface GitHubReviewObservation {
  complete: boolean; repo: string; number: number; headSha: string; baseSha: string; contentHash: string;
  approval: "approved" | "changes-requested" | "unknown";
  checkState: "success" | "failure" | "pending" | "unknown" | "not-required";
  protection: GitHubProtection; reviews: Static<typeof ReviewSchema>[]; checks: ObservedGitHubCheck[];
+ /** El permiso en el repo de cada persona que dejó una review: Review y Land sólo cuentan a quien puede escribir. */
+ reviewerPermissions: ReviewerPermission[];
  inlineComments: GitHubFindingObservation[]; comments: GitHubFindingObservation[]; findings: GitHubFindingObservation[]; problems: string[];
 }
 function pullIdentity(pull: Static<typeof PullSchema>, expected: Static<typeof ExpectedReviewSchema>): void {
  if (pull.number !== expected.number || pull.head.sha !== expected.headSha || pull.base.sha !== expected.baseSha || pull.head.ref !== expected.branch || pull.base.ref !== expected.base || pull.base.repo.full_name.toLowerCase() !== expected.repo) throw new GitHubReadError("Cambió la identidad/HEAD/base del PR; evidencia obsoleta");
 }
-function approvalState(reviews: Static<typeof ReviewSchema>[], reviewers: string[], head: string): GitHubReviewObservation["approval"] {
- const { valid, latest, forHead } = effectiveGitHubReviews(reviews, head); if (!valid) return "unknown";
- const current = [...forHead.values()];
- if (current.some(review => review.state === "CHANGES_REQUESTED")) return "changes-requested";
- return reviewers.length > 0 && reviewers.every(login => { const review = latest.get(login.toLowerCase()); return review?.state === "APPROVED" && review.commit_id === head && review.submitted_at !== null; }) ? "approved" : "unknown";
+// El mismo criterio que Land (githubReviewVerdict): un «Request changes» que frena Land no deja a Review en approved.
+function approvalState(reviews: Static<typeof ReviewSchema>[], permissions: ReviewerPermission[], reviewers: string[], head: string): GitHubReviewObservation["approval"] {
+ const { valid, changesRequested, approvers } = githubReviewVerdict(reviews, permissions, head); if (!valid) return "unknown";
+ if (changesRequested.length) return "changes-requested";
+ return reviewers.length > 0 && reviewers.every(login => approvers.includes(login.toLowerCase())) ? "approved" : "unknown";
+}
+/** Un GET por persona que dejó una review. Ej.: ada → `collaborators/ada/permission` → write. */
+async function readReviewerPermissions(client: GitHubReadClient, reviews: Static<typeof ReviewSchema>[], signal: AbortSignal): Promise<ReviewerPermission[]> {
+ const permissions: ReviewerPermission[] = [];
+ for (const login of new Set(reviews.flatMap(review => review.user ? [review.user.login] : []))) {
+  if (!GITHUB_LOGIN.test(login)) throw new GitHubReadError("Reviewer inválido");
+  const response = githubChecked(Permission, await client.json(`repos/${client.repo}/collaborators/${encodeURIComponent(login)}/permission`, signal));
+  if (response.user.login.toLowerCase() !== login.toLowerCase()) throw new GitHubReadError("Permiso de otro reviewer");
+  permissions.push({ login, permission: response.permission });
+ }
+ return permissions;
 }
 function stateOfChecks(checks: ObservedGitHubCheck[], protection: GitHubProtection): GitHubReviewObservation["checkState"] {
  if (protection.requiredChecks === null) return "unknown";
@@ -58,7 +74,7 @@ function inlineObservation(comment: Static<typeof InlineSchema>, head: string): 
 }
 /** Lectura completa o unknown. Nunca solicita reviewers, hace push, mergea ni dispara workflows. */
 async function collectGitHubReview(client: GitHubReadClient, input: unknown, configuredReviewers: unknown, extraChecks: unknown, signal: AbortSignal, minimumReviewers: number): Promise<GitHubReviewObservation> {
- const result: GitHubReviewObservation = { complete: false, repo: client.repo, number: 0, headSha: "", baseSha: "", contentHash: "", approval: "unknown", checkState: "unknown", protection: unknownProtection(), reviews: [], checks: [], inlineComments: [], comments: [], findings: [], problems: [] };
+ const result: GitHubReviewObservation = { complete: false, repo: client.repo, number: 0, headSha: "", baseSha: "", contentHash: "", approval: "unknown", checkState: "unknown", protection: unknownProtection(), reviews: [], checks: [], reviewerPermissions: [], inlineComments: [], comments: [], findings: [], problems: [] };
  try {
   const expected = githubChecked(ExpectedReviewSchema, input);
   const reviewers = githubChecked(Type.Array(Type.String({ minLength: 1, maxLength: 100 }), { minItems: minimumReviewers, maxItems: 1000 }), configuredReviewers);
@@ -74,6 +90,7 @@ async function collectGitHubReview(client: GitHubReadClient, input: unknown, con
   const statuses = await client.collection(`${prefix}/commits/${expected.headSha}/statuses`, StatusSchema, signal);
   const runs = await client.collection(`${prefix}/commits/${expected.headSha}/check-runs`, CheckRunSchema, signal, "check_runs");
   result.protection = await readGitHubProtection(client, expected.base, extraChecks, signal);
+  result.reviewerPermissions = await readReviewerPermissions(client, result.reviews, signal);
   result.inlineComments = inline.map(comment => inlineObservation(comment, expected.headSha));
   result.comments = comments.map(comment => ({ externalId: String(comment.id), source: "comment", reviewer: comment.user?.login ?? null, body: findingText(comment.body), commitSha: null, binding: "unbound", path: null, line: null, resolved: null, outdated: false }));
   const reviewBodies = result.reviews.filter(review => review.body.trim()).map(review => ({ externalId: String(review.id), source: "review" as const, reviewer: review.user?.login ?? null, body: review.body, commitSha: review.commit_id, binding: review.commit_id === expected.headSha ? "head" as const : "outdated" as const, path: null, line: null, resolved: null, outdated: review.commit_id !== expected.headSha }));
@@ -84,7 +101,7 @@ async function collectGitHubReview(client: GitHubReadClient, input: unknown, con
   if (after.state !== before.state || after.merged !== before.merged || after.draft !== before.draft) throw new GitHubReadError("Cambió el PR durante la lectura");
   if (Buffer.byteLength(JSON.stringify(result)) > 8 * 1024 * 1024 - 65536) throw new GitHubReadError("Snapshot demasiado grande; no se omiten hallazgos para aprobar");
   signal.throwIfAborted(); result.complete = true;
-  result.approval = approvalState(result.reviews, reviewers, expected.headSha); result.checkState = stateOfChecks(result.checks, result.protection);
+  result.approval = approvalState(result.reviews, result.reviewerPermissions, reviewers, expected.headSha); result.checkState = stateOfChecks(result.checks, result.protection);
   if (result.protection.status === "unknown") result.problems.push("Protecciones efectivas desconocidas: no habilita Land automático");
   return result;
  } catch (error) {

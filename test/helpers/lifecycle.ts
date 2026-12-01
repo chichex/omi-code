@@ -49,6 +49,8 @@ export interface FakeGitHub {
 	afterIssue: (() => void) | undefined;
 	/** SHA que GitHub informa al mergear; por defecto ffff…, que no existe en el checkout. */
 	mergeAs: string | undefined;
+	/** Permiso en el repo de cada login (`collaborators/<login>/permission`); el que no está, `write`. */
+	permissions: Record<string, string>;
 	handle: (args: string[], input: string | undefined) => { code?: number; stdout: string } | undefined;
 }
 const json = (body: unknown, status = 200) => ({ code: status === 200 ? 0 : 1, stdout: `HTTP/2.0 ${status} Status\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(body)}` });
@@ -56,7 +58,7 @@ const json = (body: unknown, status = 200) => ({ code: status === 200 ? 0 : 1, s
 export function fakeGitHub(repo: string, root: string, pull: Omit<FakePull, "head" | "base"> & { head?: () => string }): FakeGitHub {
 	const base = execFileSync("git", ["rev-parse", "main"], { cwd: root, encoding: "utf8" }).trim();
 	const head = pull.head ?? (() => execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim());
-	const gh: FakeGitHub = { pull: { ...pull, head, base }, inline: [], reviews: [], comments: [], checks: [{ id: 1001, name: "cierre", app: 15368, conclusion: "success" }], mutations: [], reads: [], drop: { merge: false, ready: false }, notes: [], issues: [], afterIssue: undefined, mergeAs: undefined, handle: () => undefined };
+	const gh: FakeGitHub = { pull: { ...pull, head, base }, inline: [], reviews: [], comments: [], checks: [{ id: 1001, name: "cierre", app: 15368, conclusion: "success" }], mutations: [], reads: [], drop: { merge: false, ready: false }, notes: [], issues: [], afterIssue: undefined, mergeAs: undefined, permissions: {}, handle: () => undefined };
 	const pr = () => ({ number: gh.pull.number, state: gh.pull.merged ? "closed" : "open", draft: gh.pull.draft, merged: gh.pull.merged, merge_commit_sha: gh.pull.mergeSha, merged_at: gh.pull.merged ? AT : null, mergeable: true, mergeable_state: "clean", user: { login: "author" },
 		head: { sha: gh.pull.head(), ref: gh.pull.branch, repo: { full_name: repo } }, base: { sha: gh.pull.base, ref: "main", repo: { full_name: repo } } });
 	gh.handle = (args, input) => {
@@ -93,7 +95,7 @@ export function fakeGitHub(repo: string, root: string, pull: Omit<FakePull, "hea
 		if (path.endsWith("/check-runs")) return json({ total_count: gh.checks.length, check_runs: gh.checks.map(c => ({ id: c.id, name: c.name, head_sha: gh.pull.head(), status: "completed", conclusion: c.conclusion, app: { id: c.app } })) });
 		if (path === `${prefix}/branches/main/protection`) return json({ url: `https://api.github.com/${prefix}/branches/main/protection`, required_status_checks: { strict: false, checks: [{ context: "cierre", app_id: 15368 }], contexts: ["cierre"] }, required_pull_request_reviews: { required_approving_review_count: 1 } });
 		if (path === `${prefix}/branches/main`) return json({ name: "main", protected: true, commit: { sha: gh.pull.base } });
-		if (path.startsWith(`${prefix}/collaborators/`)) return json({ user: { login: path.split("/")[4] }, permission: "write" });
+		if (path.startsWith(`${prefix}/collaborators/`)) { const login = decodeURIComponent(path.split("/")[4] ?? ""); return json({ user: { login }, permission: gh.permissions[login] ?? "write" }); }
 		if (path.startsWith(`${prefix}/compare/`)) return json({ status: "ahead", ahead_by: 1, behind_by: 0 });
 		return json({ message: "Not Found" }, 404);
 	};

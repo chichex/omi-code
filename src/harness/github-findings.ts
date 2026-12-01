@@ -13,7 +13,8 @@ export function omiAuthored(body: string): boolean { return OMI_MARKER.test(body
 
 /** Un comentario es hallazgo si lo escribió uno de los revisores configurados (sin distinguir mayúsculas) y no es
  * una nota de OMI. Sin revisores (Review local o GHA), ningún comentario de GitHub es hallazgo. Un comentario suelto
- * no frena Land: para frenar se usa «Request changes», que Land mira de cualquier persona (approvalFacts).
+ * no frena Land: para frenar se usa «Request changes», que Land mira de quien puede escribir en el repo, esté o no
+ * entre los revisores (githubReviewVerdict).
  * Ej.: con ["ada"], cuenta el de «Ada»; no el de «mallory» ni la nota de OMI, aunque la publique el autor del PR. */
 export function reviewerFinding(reviewers: readonly string[], login: string | null, body: string): boolean {
  const author = login?.toLowerCase();
