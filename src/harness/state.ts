@@ -119,7 +119,7 @@ function specify(state: Workflow, spec: Spec): void {
  state.steps = spec.steps.map(s => ({ ...s, status: "pending", red: null, green: null, commit: null }));
  state.phase = "approve";
 }
-const EXHAUSTED = "Se agotaron las vueltas; se necesita intervención humana";
+export const EXHAUSTED = "Se agotaron las vueltas; se necesita intervención humana";
 // Por lente y contenido: hasta 3 veredictos (pass/fail) y 10 corridas en total, contando
 // cancelaciones y errores del proveedor (unknown), que no gastan veredictos.
 const MAX_LENS_VERDICTS = 3; const MAX_LENS_RUNS = 10;

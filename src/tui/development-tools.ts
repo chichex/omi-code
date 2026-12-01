@@ -17,6 +17,7 @@ import { developmentInstructions } from "./development-view.ts";
 import { registerAgreement } from "./development-agreement.ts";
 import { syncWorkStack } from "./development-stack.ts";
 import { decideAlone } from "./development-autonomy.ts";
+import { giveUpBeforePr } from "./development-giveup-before-pr.ts";
 import { decidesAlone } from "../harness/process-rules.ts";
 import { assumable } from "../harness/state.ts";
 import { SINGLE_PR_REJECTED, singlePrPlanning, singlePrRequired } from "./development-single-pr.ts";
@@ -126,7 +127,8 @@ export function registerDevelopmentTools(pi: ExtensionAPI, session: DevelopmentS
 				case "retry": {
 					// Con el contenido limpio, el reducer sabe si un amend alcanza. Sucio o ilegible, amend no puede: retry sigue disponible.
 					const snapshot = await inspectCheckout(session.current(ctx).checkout, session.runner, signal).catch(() => undefined); signal?.throwIfAborted();
-					await session.apply({ type: "retry", reason: checked(text(), input.reason), ...(snapshot?.clean ? { fingerprint: snapshot.fingerprint } : {}) }, ctx); break;
+					await session.apply({ type: "retry", reason: checked(text(), input.reason), ...(snapshot?.clean ? { fingerprint: snapshot.fingerprint } : {}) }, ctx);
+				note = await giveUpBeforePr(session, ctx) ?? ""; break;
 				}
 				case "amend": {
 					const snapshot = await inspectCheckout(session.current(ctx).checkout, session.runner, signal);
