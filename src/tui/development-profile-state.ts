@@ -3,9 +3,10 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { parseProfileSelection, type ProfileModelId } from "../harness/model-profiles.ts";
 import { editLocalProfiles } from "./development-profile-editor.ts";
+import { profileSelectionWasPinned } from "./development-profile-routing.ts";
 import { profileWork, type DevelopmentProfiles } from "./development-profile-selection.ts";
 import type { DevelopmentSession } from "./development-session.ts";
-import { PROFILE_EDIT_EVENT, PROFILE_EVENT, storeProfileView } from "./development-profile-view.ts";
+import { PROFILE_EDIT_EVENT, PROFILE_EVENT, PROFILE_REFRESH_EVENT, clearProfileView, storeProfileView } from "./development-profile-view.ts";
 import { canAsk, askQuestions } from "./questions/ask.ts";
 
 const sessionFileOf = (event: unknown): string | undefined => event && typeof event === "object" && "sessionFile" in event && typeof event.sessionFile === "string" ? event.sessionFile : undefined;
@@ -24,7 +25,8 @@ function catalogModels(ctx: ExtensionContext): ProfileModelId[] {
 export class DevelopmentProfileState {
 	private generation = 0;
 	private context: ExtensionContext | undefined;
-	private unsubscribe: (() => void) | undefined;
+	private readonly unsubscribes: (() => void)[] = [];
+	private editing = false;
 	private readonly pi: ExtensionAPI;
 	private readonly session: DevelopmentSession;
 	private readonly profiles: DevelopmentProfiles;
@@ -35,13 +37,20 @@ export class DevelopmentProfileState {
 	/** Registra el pedido del editor una vez por runtime y publica el snapshot de la sesión actual. */
 	observe(ctx: ExtensionContext): void {
 		this.context = ctx;
-		this.unsubscribe ??= this.pi.events.on?.(PROFILE_EDIT_EVENT, (event: unknown) => {
-			const context = this.context, file = context?.sessionManager.getSessionFile();
-			if (context && file && sessionFileOf(event) === file) this.background(this.edit(context));
-		});
+		if (!this.unsubscribes.length) {
+			const edit = this.pi.events.on?.(PROFILE_EDIT_EVENT, (event: unknown) => {
+				const context = this.context, file = context?.sessionManager.getSessionFile();
+				if (context && file && sessionFileOf(event) === file) this.requestEdit(context);
+			});
+			const refresh = this.pi.events.on?.(PROFILE_REFRESH_EVENT, (event: unknown) => {
+				const context = this.context, file = context?.sessionManager.getSessionFile();
+				if (context && file && sessionFileOf(event) === file) this.update(context);
+			});
+			if (edit) this.unsubscribes.push(edit); if (refresh) this.unsubscribes.push(refresh);
+		}
 		this.update(ctx);
 	}
-	shutdown(): void { this.unsubscribe?.(); this.unsubscribe = undefined; this.context = undefined; this.generation++; }
+	shutdown(): void { for (const unsubscribe of this.unsubscribes.splice(0)) unsubscribe(); this.context = undefined; this.generation++; this.editing = false; }
 	/** En segundo plano: un problema local no debe interrumpir la restauración o el cambio de árbol. */
 	update(ctx: ExtensionContext): void { this.background(this.publish(ctx)); }
 	private async publish(ctx: ExtensionContext): Promise<void> {
@@ -51,13 +60,24 @@ export class DevelopmentProfileState {
 		const current = () => generation === this.generation && !this.session.lifecycle.signal.aborted && ctx.sessionManager.getSessionFile() === file && this.session.state?.id === state?.id;
 		try {
 			const catalog = await this.profiles.readCatalog();
-			const work = state ? { id: state.id, selection: await this.profiles.readSelection(await profileWork(state.checkout.commonDir, state.source)) } : undefined;
+			const selection = state ? await this.profiles.readSelection(await profileWork(state.checkout.commonDir, state.source)) : undefined;
+			if (state && selection === undefined && profileSelectionWasPinned(ctx, state.id)) throw new Error("Falta el perfil fijado de este trabajo; no se muestra como un trabajo legado.");
+			const work = state ? { selection } : undefined;
 			if (!current()) return;
 			storeProfileView(file, { catalog, next: this.profiles.pendingName(file), work });
 			void Promise.resolve(this.pi.events.emit(PROFILE_EVENT, { sessionFile: file })).catch(() => {});
 		} catch (error) {
-			if (current()) ctx.ui.notify(`No se pudieron leer los perfiles locales: ${error instanceof Error ? error.message : "falló la lectura"}.`, "warning");
+			if (current()) {
+				clearProfileView(file);
+				void Promise.resolve(this.pi.events.emit(PROFILE_EVENT, { sessionFile: file })).catch(() => {});
+				ctx.ui.notify(`No se pudieron leer los perfiles locales: ${error instanceof Error ? error.message : "falló la lectura"}.`, "warning");
+			}
 		}
+	}
+	private requestEdit(ctx: ExtensionContext): void {
+		if (this.editing) { ctx.ui.notify("Ya hay una edición de perfiles abierta.", "warning"); return; }
+		this.editing = true;
+		this.background(this.edit(ctx).finally(() => { this.editing = false; }));
 	}
 	private async edit(ctx: ExtensionContext): Promise<void> {
 		if (!canAsk(ctx)) return;

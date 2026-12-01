@@ -29,7 +29,7 @@ import { discoverLegacyPreparations, loadIssuePreparations, rememberIssueSession
 import { developmentOffline, holdSessionSwitch, requestDevelopmentBegin, sessionSwitchOwner } from "../development-tickets.ts";
 import { sessionFoundationsPin } from "../development-foundations.ts";
 import { CONFIG_EVENT, CONFIG_REFRESH_EVENT, sessionConfigView } from "../development-config-view.ts";
-import { PROFILE_EDIT_EVENT, PROFILE_EVENT, sessionProfileView } from "../development-profile-view.ts";
+import { PROFILE_EDIT_EVENT, PROFILE_EVENT, PROFILE_REFRESH_EVENT, sessionProfileView } from "../development-profile-view.ts";
 import { preparePrincipalSession, PrincipalSessionBusyError } from "./main-workspace.ts";
 
 type View = WorkspaceView | "profiles";
@@ -356,8 +356,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 		const omiSnapshot = () => { const file = ctx.sessionManager.getSessionFile(); return { project, services, environments, error: envError, at: envAt, now: Date.now(), session: !!file, pin: file ? sessionFoundationsPin(file) : undefined, config: file ? sessionConfigView(file) : undefined }; };
 		const omiPane = new ReadView((width) => omiViewLines(theme(), omiSnapshot(), width), (data) => {
 			if (matchesKey(data, "escape")) { switchView("chat"); return true; }
-			if (data === "p" || data === "P") { switchView("profiles"); return true; }
-			if (data === "r") { void refreshRemote(); const file = ctx.sessionManager.getSessionFile(); if (file) pi.events.emit(CONFIG_REFRESH_EVENT, { sessionFile: file }); return true; }
+			if (data === "r") { void refreshRemote(); const file = ctx.sessionManager.getSessionFile(); if (file) { pi.events.emit(CONFIG_REFRESH_EVENT, { sessionFile: file }); pi.events.emit(PROFILE_REFRESH_EVENT, { sessionFile: file }); } return true; }
 			if (data === "f") { editFoundations(); return true; }
 			return false;
 		}, changed, () => rows() - 6);

@@ -3,7 +3,8 @@ import { test } from "node:test";
 import type { ProfileCatalog } from "../src/harness/model-profiles.ts";
 import { editLocalProfiles } from "../src/tui/development-profile-editor.ts";
 import { developmentProfiles } from "../src/tui/development-profile-selection.ts";
-import { PROFILE_EDIT_EVENT, PROFILE_EVENT, sessionProfileView, storeProfileView } from "../src/tui/development-profile-view.ts";
+import { PROFILE_EDIT_EVENT, PROFILE_EVENT, clearProfileView, sessionProfileView, storeProfileView } from "../src/tui/development-profile-view.ts";
+import { profilesViewLines } from "../src/tui/workspace/profiles-view.ts";
 import { tempDir } from "./helpers/io.ts";
 import { optionKey, scriptedAsk } from "./helpers/process-flow.ts";
 
@@ -31,15 +32,25 @@ function editKeys(save: boolean) {
 
 test("contrato de perfiles conserva catálogo, next y la diferencia entre null y undefined por sessionFile", () => {
 	const file = "/tmp/omi-profile-view/../profile.json";
-	const snapshot = { catalog, next: "Cuidadoso", work: { id: "work-42", selection: null } };
+	const snapshot = { catalog, next: "Cuidadoso", work: { selection: null } };
 	storeProfileView(file, snapshot);
 	assert.deepEqual(sessionProfileView("/tmp/profile.json"), snapshot);
 	assert.equal(PROFILE_EVENT, "omi:profiles");
 	assert.equal(PROFILE_EDIT_EVENT, "omi:profiles:edit");
-	storeProfileView(file, { catalog, next: undefined, work: { id: "legacy", selection: undefined } });
+	storeProfileView(file, { catalog, next: undefined, work: { selection: undefined } });
 	const current = sessionProfileView(file);
 	assert.equal(current?.next, undefined, "sin elección one-shot conserva undefined");
 	assert.equal(current?.work?.selection, undefined, "trabajo legado no se interpreta como ningún perfil");
+	clearProfileView(file);
+	assert.equal(sessionProfileView(file), undefined, "una lectura fallida no conserva un snapshot viejo como estado actual");
+});
+
+test("presenter de Perfiles distingue predeterminado, next, captura fijada, legado y catálogo", () => {
+	const theme = { fg: (_tone: string, value: string) => value, bold: (value: string) => value, style: (value: string) => value, appearance: "dark", getColorMode: () => "truecolor" } as never;
+	const named = profilesViewLines(theme, { catalog, next: undefined, work: { selection: { name: "Cuidadoso", models: {} } } }, 132).join("\n");
+	assert.match(named, /Predeterminado local: Rápido/); assert.match(named, /Próximo trabajo: usa el predeterminado local/); assert.match(named, /Trabajo activo: Cuidadoso · fijado/);
+	const legacy = profilesViewLines(theme, { catalog: { ...catalog, defaultProfile: null }, next: undefined, work: { selection: undefined } }, 132).join("\n");
+	assert.match(legacy, /Predeterminado local: ningún perfil/); assert.match(legacy, /sin selección guardada · legado/); assert.match(legacy, /Un perfil disponible no queda seleccionado por existir/);
 });
 
 test("editor local guarda default ninguno y la elección one-shot sin KB", async t => {
@@ -52,6 +63,20 @@ test("editor local guarda default ninguno y la elección one-shot sin KB", async
 	const restarted = developmentProfiles(home);
 	assert.deepEqual(await restarted.readCatalog(), { ...catalog, defaultProfile: null }, "el predeterminado local sobrevive a reiniciar la instancia");
 	assert.equal(restarted.pendingName(sessionFile), undefined, "la elección next no se vuelve persistente al reiniciar");
+});
+
+test("editor local rechaza una segunda edición mientras la primera sigue abierta", async t => {
+	const profiles = developmentProfiles(await tempDir(t)); await profiles.saveCatalog(catalog);
+	let entered!: () => void, release!: () => void;
+	const enteredFirst = new Promise<void>(resolve => { entered = resolve; });
+	const releaseFirst = new Promise<void>(resolve => { release = resolve; });
+	const ask = editKeys(true);
+	const first = editLocalProfiles({ profiles, sessionFile, models: () => [], ask: async batch => {
+		entered(); await releaseFirst; return ask(batch);
+	} });
+	await enteredFirst;
+	await assert.rejects(editLocalProfiles({ profiles, sessionFile, models: () => [], ask: editKeys(true) }), /Ya hay una edición de perfiles abierta/);
+	release(); assert.equal(await first, "saved");
 });
 
 test("editor local cancelado no escribe y el guardado detecta una edición concurrente", async t => {

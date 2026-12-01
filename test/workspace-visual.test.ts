@@ -29,7 +29,7 @@ import { omiViewLines } from "../src/tui/workspace/omi-view.ts";
 import { foundationsHash } from "../src/harness/foundations.ts";
 import { lifecycleHash } from "../src/harness/lifecycle-config.ts";
 import { assembleConfigSnapshot, CONFIG_EVENT, CONFIG_REFRESH_EVENT, lifecycleSnapshot, storeConfigView } from "../src/tui/development-config-view.ts";
-import { PROFILE_EVENT, storeProfileView } from "../src/tui/development-profile-view.ts";
+import { PROFILE_EDIT_EVENT, PROFILE_EVENT, storeProfileView } from "../src/tui/development-profile-view.ts";
 
 const theme = { fg: (_role: string, value: string) => value, bold: (value: string) => value, style: (value: string) => value, getColorMode: () => "truecolor" } as unknown as Theme;
 
@@ -346,18 +346,20 @@ test("workspace_las seis vistas funcionan por teclado, comandos, clic y Escape s
 
 test("workspace_Perfiles abre sólo desde OMI, explica las selecciones y vuelve sin alterar la pestaña global", async (t) => {
 	const home = await tempDir(t), sessionFile = join(home, "profiles.jsonl"), ui = await visualHarness(home, { sessionFile }); t.after(ui.stop);
-	storeProfileView(sessionFile, { catalog: { version: 1, defaultProfile: "Rápido", profiles: [{ name: "Rápido", models: {} }, { name: "Cuidadoso", models: {} }] }, next: "Cuidadoso", work: { id: "work-42", selection: null } });
+	storeProfileView(sessionFile, { catalog: { version: 1, defaultProfile: "Rápido", profiles: [{ name: "Rápido", models: {} }, { name: "Cuidadoso", models: {} }] }, next: "Cuidadoso", work: { selection: null } });
 	ui.events.emit(PROFILE_EVENT, { sessionFile });
 	assert.equal(ui.terminal("p"), undefined, "el chat conserva letras normales");
 	await ui.command("omi-platform");
 	const screen = () => ui.frame(132, 40).lines.map(stripTerminalSequences).join("\n");
 	assert.match(screen(), /p\/P perfiles/);
-	ui.setOverlay(true); assert.equal(ui.terminal("P"), undefined, "un overlay recibe la tecla"); assert.doesNotMatch(screen(), /PERFILES DE MODELOS/); ui.setOverlay(false);
-	ui.emitSession("ui_prompt_start"); assert.equal(ui.terminal("P"), undefined, "un diálogo recibe la tecla"); ui.emitSession("ui_prompt_end");
+	ui.setOverlay(true); assert.equal(ui.terminal("P"), undefined, "un overlay recibe la tecla"); assert.equal(ui.terminal("p"), undefined, "un overlay recibe ambas teclas"); assert.doesNotMatch(screen(), /PERFILES DE MODELOS/); ui.setOverlay(false);
+	ui.emitSession("ui_prompt_start"); assert.equal(ui.terminal("P"), undefined, "un diálogo recibe la tecla"); assert.equal(ui.terminal("p"), undefined, "un diálogo recibe ambas teclas"); assert.match(screen(), /\[1 Chat\]/); assert.doesNotMatch(screen(), /PERFILES DE MODELOS/); ui.emitSession("ui_prompt_end");
 	await ui.command("omi-platform");
 	assert.deepEqual(ui.terminal("P"), { consume: true });
 	assert.match(screen(), /PERFILES DE MODELOS/); assert.match(screen(), /Disponibles: Rápido · Cuidadoso/); assert.match(screen(), /Predeterminado local: Rápido/);
-	assert.match(screen(), /Próximo trabajo: Cuidadoso · un solo uso/); assert.match(screen(), /Trabajo activo: ningún perfil · fijado/);
+	assert.match(screen(), /Próximo trabajo: Cuidadoso · un solo uso/); assert.match(screen(), /Trabajo activo: ningún perfil · fijado/); assert.match(screen(), /no queda seleccionado por existir/);
+	let edit: unknown; const unsubscribe = ui.events.on(PROFILE_EDIT_EVENT, event => { edit = event; });
+	ui.input("\r"); assert.deepEqual(edit, { sessionFile }, "Enter pide el editor local desde la subvista"); unsubscribe();
 	ui.input("\x1b"); assert.match(screen(), /PROYECTO OMI/); assert.match(screen(), /\[5 OMI\]/);
 	ui.input("\x1b"); assert.match(screen(), /\[1 Chat\]/);
 });

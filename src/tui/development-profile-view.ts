@@ -5,13 +5,13 @@ import type { ProfileCatalog, ProfileSelection } from "../harness/model-profiles
 
 /** El harness publicó un snapshot nuevo para `{ sessionFile }`; la vista debe volver a renderizar. */
 export const PROFILE_EVENT = "omi:profiles";
+/** OMI pide releer el snapshot local de perfiles de `{ sessionFile }`. */
+export const PROFILE_REFRESH_EVENT = "omi:profiles:refresh";
 /** La vista pide abrir el editor local de perfiles para `{ sessionFile }`. */
 export const PROFILE_EDIT_EVENT = "omi:profiles:edit";
 const MAX_SESSIONS = 50;
 
 export interface ProfileWorkSnapshot {
-	/** Identidad del trabajo activo; permite no confundir un trabajo legado con la ausencia de trabajo. */
-	id: string;
 	/** `null`: se fijó explícitamente ningún perfil; `undefined`: el trabajo es legado y no tiene selección fijada. */
 	selection: ProfileSelection | undefined;
 }
@@ -31,3 +31,5 @@ export function storeProfileView(sessionFile: string, view: ProfileSnapshot): vo
 	views.delete(file); views.set(file, view);
 	for (const oldest of views.keys()) { if (views.size <= MAX_SESSIONS) break; views.delete(oldest); }
 }
+/** Invalida un snapshot cuando su lectura falla: la vista nunca presenta datos viejos como actuales. */
+export function clearProfileView(sessionFile: string): void { views.delete(resolve(sessionFile)); }
