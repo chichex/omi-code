@@ -9,8 +9,9 @@ export const SELECTED_PAUSES = ["workflow-paused", "workflow-waiting", "workflow
  "manual", "config-required", "subject-required", "lifecycle-paused", "operation-unsettled", "operation-failed", "budget-exhausted",
  "review-facts-required", "human-required", "rounds-exhausted", "correction-failed", "correction-facts-required", "ship-unconfigured",
  "ship-manual", "activity-unsettled", "stack-unsupported"] as const;
-/** Los decide el host al ejecutar: un no, un error (su texto va como detalle) o la continuidad quitada a mitad de cadena. */
-export const HOST_PAUSES = ["declined", "not-adopted", "no-progress", "continuity-disabled", "error"] as const;
+/** Los decide el host al ejecutar: un no, un error (su texto va como detalle), la continuidad quitada a mitad de cadena
+ * o un Land que no está listo (una precondición que falla antes del merge: no deja efecto incierto). */
+export const HOST_PAUSES = ["declined", "not-adopted", "no-progress", "continuity-disabled", "error", "land-not-ready", "land-risk-exceeded"] as const;
 export const CONTINUITY_PAUSES = [...SELECTED_PAUSES, ...HOST_PAUSES] as const;
 export type SelectedPause = (typeof SELECTED_PAUSES)[number];
 export type ContinuityPause = (typeof CONTINUITY_PAUSES)[number];

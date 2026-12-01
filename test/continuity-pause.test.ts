@@ -18,7 +18,7 @@ function workflow() {
 
 test("los códigos de pausa son un catálogo cerrado: sin códigos muertos y con los del host", () => {
  for (const dead of ["stage-mismatch", "restore"]) assert.ok(!(CONTINUITY_PAUSES as readonly string[]).includes(dead), `${dead} no lo produce nadie`);
- for (const host of ["declined", "not-adopted", "no-progress", "continuity-disabled", "error"]) assert.ok((CONTINUITY_PAUSES as readonly string[]).includes(host), `${host} es un motivo propio del host`);
+ for (const host of ["declined", "not-adopted", "no-progress", "continuity-disabled", "error", "land-not-ready", "land-risk-exceeded"]) assert.ok((CONTINUITY_PAUSES as readonly string[]).includes(host), `${host} es un motivo propio del host`);
  assert.equal(new Set(CONTINUITY_PAUSES).size, CONTINUITY_PAUSES.length);
 });
 
@@ -52,6 +52,12 @@ test("los ejemplos del dueño: manual nombra el comando de su etapa; config, inc
  assert.match(line("continuity-disabled", "land"), /ya no tiene continuidad.*\/omi-work land/);
  assert.match(line("declined", "fix"), /Dijiste que no.*\/omi-work fix/);
  assert.match(line("error"), /no se reintenta/i);
+ // Land no listo es una precondición antes del merge: no hay efecto que reconciliar.
+ for (const reason of ["land-not-ready", "land-risk-exceeded"] as const) {
+  assert.doesNotMatch(line(reason, "land"), /incierto|relee el PR/, `${reason} no promete reconciliar un efecto que no hubo`);
+  assert.match(line(reason, "land"), /no se mergeó nada.*\/omi-work land/);
+ }
+ assert.match(line("land-risk-exceeded", "land"), /mergealo vos en GitHub/);
 });
 
 test("el detalle de texto libre acompaña al código genérico, sin reemplazarlo", () => {

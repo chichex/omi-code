@@ -8,7 +8,7 @@ import { continuityPauseRecord, type PauseCause } from "../harness/continuity-pa
 import { continuityPauseLine } from "../harness/continuity-pause-text.ts";
 import type { Workflow } from "../harness/model.ts";
 import type { LifecycleConfig } from "../harness/lifecycle-schema.ts";
-import { acceptedPin, adoptLifecycle, freshPin, githubClient, landLifecycle, lifecycleRepo, LifecycleDeclined, OWN_REPO, readPull, reviewLifecycle, type ObservedLifecycleReview } from "./development-lifecycle.ts";
+import { acceptedPin, adoptLifecycle, freshPin, githubClient, LandNotReady, landLifecycle, lifecycleRepo, LifecycleDeclined, OWN_REPO, readPull, reviewLifecycle, type ObservedLifecycleReview } from "./development-lifecycle.ts";
 import { shipLifecycle } from "./development-lifecycle-ship.ts";
 import { fixLifecycle, pushLifecycleCorrection } from "./development-lifecycle-fix.ts";
 import { ChainConsent } from "./development-lifecycle-chain.ts";
@@ -156,7 +156,8 @@ export class LifecycleContinuityHost {
    // Nunca reintentar: incluso un error puede representar un efecto remoto incierto.
    if (!signal.aborted && this.session.observationOrigin()?.epoch === origin?.epoch) {
     // El texto libre del rechazo o del error va como detalle de un código genérico, nunca como el motivo.
-    await this.pause(ctx, { reason: error instanceof LifecycleDeclined ? "declined" : "error", stage, ...(error instanceof Error ? { detail: error.message } : {}) });
+    const reason = error instanceof LifecycleDeclined ? "declined" : error instanceof LandNotReady ? error.risk ? "land-risk-exceeded" : "land-not-ready" : "error";
+    await this.pause(ctx, { reason, stage, ...(error instanceof Error ? { detail: error.message } : {}) });
    }
   } finally { this.running = false; }
  }

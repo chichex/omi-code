@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { execFileSync } from "node:child_process";
 import type { Workflow } from "../src/harness/model.ts";
 import { autoContinuity, continuityFixture } from "./helpers/lifecycle-continuity.ts";
+import { continuityPauseLine } from "../src/harness/continuity-pause-text.ts";
 
 function enabled(state: Workflow) {
  assert.ok(state.version === 2 && state.lifecycle.status === "enabled", "el host adoptó el PR recién publicado");
@@ -266,4 +267,31 @@ test("omi-code: cadena auto llega a Land pero merge sigue humano", async t => {
  const prompts = f.prompts.length;
  await f.emit("agent_before_settle", {});
  assert.equal(f.prompts.length, prompts, "no vuelve a ofrecer el merge rechazado");
+});
+
+test("riesgo alto con Land en riesgo bajo: marca listo, no mergea y pausa sin «efecto incierto»", async t => {
+ const { f, gh, head } = await continuityFixture(t, { historical: true, risk: "high", change: block => {
+  block.continuity = { ...autoContinuity, entry: "manual" };
+  block.review.mode = "auto"; block.land.mode = "auto";
+ } });
+ gh.reviews.push({ id: 601, login: "ada", state: "APPROVED", commit_id: head, body: "" });
+ await f.command("adopt");
+ const state = await f.state();
+ assert.equal(reviews(state).length, 1);
+ assert.equal(gh.pull.draft, false, "el paso a listo no depende del riesgo: sale de draft");
+ assert.equal(gh.pull.merged, false); assert.equal(gh.mutations.filter(args => args.includes("PUT")).length, 0);
+ const pause = state.version === 2 ? state.continuityPause : undefined;
+ assert.deepEqual(pause && { reason: pause.reason, stage: pause.stage }, { reason: "land-risk-exceeded", stage: "land" }, "es una precondición sin efecto, no un error");
+ const line = continuityPauseLine(pause!);
+ assert.doesNotMatch(line, /efecto incierto/);
+ assert.match(line, /no se mergeó nada/);
+ assert.match(line, /mergealo vos en GitHub y corré \/omi-work land/);
+ assert.match(pause?.detail ?? "", /riesgo alto.*land\.maxRisk/, "el detalle dice qué perilla lo frena");
+ // La salida que da el texto: el merge hecho afuera se registra aunque el riesgo supere al aceptado.
+ gh.pull.merged = true; gh.pull.mergeSha = "e".repeat(40);
+ await f.command("land");
+ const after = await f.state();
+ assert.ok(after.version === 2 && after.lifecycle.status === "enabled");
+ assert.equal(after.lifecycle.merges?.length, 1, "registra el merge externo y pasa a Ship");
+ assert.equal(gh.mutations.filter(args => args.includes("PUT")).length, 0, "OMI no mergeó");
 });
