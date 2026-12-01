@@ -10,8 +10,9 @@ const DENY = "Dejar desactivado";
 
 async function confirmFeedback(ctx: ExtensionContext, signal: AbortSignal): Promise<boolean> {
 	const detail = [
-		`Destino: github.com/${FEEDBACK_REPO}. Cualquiera puede leer el issue público. Lo publica una identidad de servicio, no tu cuenta de GitHub.`,
-		"OMI estima problemas a partir de señales claras. Sólo envía una categoría al receptor oficial de OMI, que arma el issue con una plantilla. No envía mensajes, código, rutas, datos personales ni credenciales.",
+		`Destino: github.com/${FEEDBACK_REPO}. Cualquiera puede leer el issue público. Lo publica una identidad de servicio, no tu cuenta de GitHub. ` +
+			"OMI sólo envía una categoría al receptor oficial. El receptor y su proveedor de infraestructura pueden ver la IP de conexión y otros metadatos de red. El reporte no incluye mensajes, código, rutas, datos personales ni credenciales.",
+		"OMI estima problemas a partir de señales claras. El receptor arma el issue con una plantilla.",
 		"Máximo un intento por 24 h y uno por categoría cada 7 días en esta instalación. No hay reintentos automáticos.",
 		"Dura esta sesión. /omi-feedback desactivar cancela lo que esté pendiente en OMI; no retira lo que el receptor ya aceptó.",
 	].join("\n\n");
@@ -31,9 +32,11 @@ export function feedbackExtension(dir: string, offline: boolean, deps: FeedbackD
 		let activation: AbortController | undefined;
 		let consent: AbortController | undefined;
 		let sending = false, humanPrompt = false, observing = false;
+		let ledgerUnavailable = false;
 		const revoke = () => {
 			activation?.abort(); activation = undefined;
 			consent?.abort(); consent = undefined;
+			ledgerUnavailable = false;
 			humanPrompt = observing = false;
 			detector.clear();
 		};
@@ -56,7 +59,10 @@ export function feedbackExtension(dir: string, offline: boolean, deps: FeedbackD
 			if (!gateway) return;
 			sending = true;
 			try {
-				if (!(await reserve(dir, category, Date.now(), signal)) || signal.aborted) return;
+				const result = await reserve(dir, category, Date.now(), signal);
+				if (signal.aborted) return;
+				ledgerUnavailable = result === "unavailable";
+				if (result !== "reserved") return;
 				const url = await gateway.publish(category, signal);
 				if (!signal.aborted) ctx.ui.notify(`Feedback público publicado: ${url}`, "info");
 			} catch {
@@ -77,6 +83,10 @@ export function feedbackExtension(dir: string, offline: boolean, deps: FeedbackD
 			if (action === "activar" && !consent) {
 				if (!ctx.isIdle()) { ctx.ui.notify("Activá el feedback cuando el agente esté en reposo.", "info"); return; }
 				await enable(ctx); return;
+			}
+			if (consent && ledgerUnavailable) {
+				ctx.ui.notify("Feedback activado para esta sesión. Último intento descartado: registro local de feedback no disponible. No se reintentará.", "warning");
+				return;
 			}
 			const status = consent ? "activado" : "desactivado";
 			ctx.ui.notify(`Feedback automático ${status} en esta sesión. Usá /omi-feedback activar o /omi-feedback desactivar.`, "info");

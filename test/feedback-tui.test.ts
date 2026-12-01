@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { mkdir, realpath, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { test } from "node:test";
 import type { ExtensionAPI, ExtensionCommandContext, RegisteredCommand } from "@earendil-works/pi-coding-agent";
 import type { FeedbackGateway } from "../src/feedback/gateway.ts";
+import { reserveFeedbackAttempt, type FeedbackReservation } from "../src/feedback/ledger.ts";
 import { feedbackExtension } from "../src/tui/feedback.ts";
 import { launchTui } from "../src/tui/launch.ts";
 import { tempDir, testIo } from "./helpers/io.ts";
@@ -18,7 +21,7 @@ function deferred<T>() {
 	return { promise, resolve, reject };
 }
 
-async function fixture(options: { offline?: boolean; mode?: string; hasUI?: boolean; unconfigured?: boolean; publish?: FeedbackGateway["publish"]; consentDialog?: Promise<void>; reserve?: () => Promise<boolean>; keys?: string[] } = {}) {
+async function fixture(options: { offline?: boolean; mode?: string; hasUI?: boolean; unconfigured?: boolean; publish?: FeedbackGateway["publish"]; consentDialog?: Promise<void>; reserve?: () => Promise<FeedbackReservation>; keys?: string[] } = {}) {
 	const events = new Map<string, Event>();
 	let command: RegisteredCommand["handler"] | undefined;
 	let reserved = 0;
@@ -40,7 +43,7 @@ async function fixture(options: { offline?: boolean; mode?: string; hasUI?: bool
 	} };
 	await feedbackExtension("/omi/agent", options.offline ?? false, {
 		...(options.unconfigured ? {} : { gateway }),
-		reserve: async () => { reserved++; return options.reserve ? options.reserve() : true; },
+		reserve: async () => { reserved++; return options.reserve ? options.reserve() : "reserved"; },
 	}).factory({
 		on(name: string, handler: Event) { events.set(name, handler); return () => {}; },
 		registerCommand(name: string, options: RegisteredCommand) { assert.equal(name, "omi-feedback"); command = options.handler; },
@@ -72,9 +75,10 @@ test("defaults to off, only explicit TUI consent enables a category without taki
 	assert.match(app.screens.join("\n"), /(?:público|cualquiera)/i);
 	assert.match(app.screens.join("\n"), /identidad de servicio/);
 	assert.match(app.screens.join("\n"), /no tu cuenta de GitHub/);
-	const copy = app.screens.join("\n").replace(/\s+/g, " ");
-	assert.match(copy, /Sólo envía una categoría al receptor oficial/);
-	assert.match(copy, /No envía mensajes, código, rutas, datos personales ni credenciales/);
+	const copy = (app.screens[0] ?? "").replace(/\s+/g, " ");
+	assert.match(copy, /OMI sólo envía una categoría al receptor oficial/);
+	assert.match(copy, /El reporte no incluye mensajes, código, rutas, datos personales ni credenciales/);
+	assert.match(copy, /El receptor y su proveedor de infraestructura pueden ver la IP de conexión y otros metadatos de red/);
 	assert.deepEqual(app.sent, []);
 	app.input(text, "extension");
 	app.input(`${text}\n/home/ana/private.ts ghp_example ana@example.com`);
@@ -106,6 +110,45 @@ test("without a configured official receiver activation does not prompt or reser
 	assert.match(app.notes.join("\n"), /no disponible.*receptor oficial/);
 });
 
+test("status distinguishes an unusable ledger from quota without interrupting the chat", async t => {
+	const agentDir = await realpath(await tempDir(t));
+	const dir = join(agentDir, "feedback");
+	await mkdir(dir, { mode: 0o700 });
+	await writeFile(join(dir, "attempts.json"), "private ledger contents", { mode: 0o600 });
+	const usingLedger = async (path: string) => {
+		let completed = deferred<void>();
+		const app = await fixture({ async reserve() {
+			try { return await reserveFeedbackAttempt(path, "commands", Date.now()); }
+			finally { completed.resolve(); }
+		} });
+		await app.run("activar");
+		return { ...app, async attempt() {
+			completed = deferred<void>();
+			assert.equal(app.input(), undefined);
+			await completed.promise;
+			await setImmediate();
+		} };
+	};
+	const broken = await usingLedger(agentDir);
+	const initial = broken.notes.length;
+	await broken.attempt();
+	assert.equal(broken.notes.length, initial);
+	assert.deepEqual(broken.sent, []);
+	await broken.run("");
+	assert.match(broken.notes.at(-1) ?? "", /registro local de feedback no disponible/i);
+	assert.doesNotMatch(broken.notes.at(-1) ?? "", /private ledger contents|attempts\.json/);
+	await broken.run("desactivar");
+	await broken.run("");
+	assert.doesNotMatch(broken.notes.at(-1) ?? "", /registro local/i);
+
+	const healthy = await usingLedger(await realpath(await tempDir(t)));
+	await healthy.attempt();
+	await healthy.attempt();
+	await healthy.run("");
+	assert.doesNotMatch(healthy.notes.at(-1) ?? "", /registro local/i);
+	assert.deepEqual(healthy.sent, ["commands"]);
+});
+
 test("revocation invalidates pending consent and prevents a reserved attempt from reaching the receiver", async () => {
 	const dialog = deferred<void>();
 	const app1 = await fixture({ consentDialog: dialog.promise });
@@ -114,10 +157,10 @@ test("revocation invalidates pending consent and prevents a reserved attempt fro
 	assert.ok(app1.notes.every(note => !/^Feedback público activado/.test(note)));
 	app1.input(); await setImmediate(); assert.equal(app1.reserved(), 0);
 
-	const reservation = deferred<boolean>();
+	const reservation = deferred<FeedbackReservation>();
 	const app2 = await fixture({ reserve: () => reservation.promise });
 	await app2.run("activar"); app2.input();
-	await app2.run("desactivar"); reservation.resolve(true); await setImmediate();
+	await app2.run("desactivar"); reservation.resolve("reserved"); await setImmediate();
 	app2.input(); await setImmediate();
 	assert.equal(app2.reserved(), 1);
 	assert.deepEqual(app2.sent, []);

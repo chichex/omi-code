@@ -12,9 +12,13 @@ El cliente no tiene un origen oficial configurado. El manejador de esta entrega 
 
 ## Antes de habilitarlo
 
-1. Verificar la titularidad del origen, TLS y que sólo el endpoint definido llegue al manejador. Aplicar protección antiabuso y límites de concurrencia en el ingreso. No guardar IP, encabezados, payloads crudos ni identificadores de usuario en el servicio o sus logs. La conexión de red sí expone metadatos al proveedor de infraestructura: revisar también su configuración y retención.
+1. Verificar la titularidad del origen, TLS y que sólo el endpoint definido llegue al manejador. Aplicar protección antiabuso y límites de concurrencia en el ingreso. No guardar IP, encabezados, payloads crudos ni identificadores de usuario en el servicio o sus logs. El receptor y su proveedor de infraestructura pueden ver la IP de conexión y otros metadatos de red; no se incluyen en el issue. Revisar la configuración y la retención del proveedor antes de habilitar el receptor.
 2. Conectar un control de admisión y una reserva compartida, persistente y atómica entre réplicas. Debe imponer un tope global y deduplicación por categoría sin confiar en las cuotas locales ni en encabezados elegidos por el cliente. Error, denegación o puerto ausente impiden la escritura.
 3. Verificar una identidad de servicio de mínimo privilegio que **imponga al escribir** el repositorio `chichex/omi-code` (`R_kgDOVklDQA`) y que el destino sea público. Un preflight separado con el ID o la visibilidad, y comprobar la URL después, no son esa garantía. No conectar el publicador hasta contar con un mecanismo que haga cumplir ambas propiedades. Las pruebas con puertos falsos no acreditan esos permisos.
 4. Incorporar el origen oficial al producto sólo después de verificar lo anterior. No leerlo del workspace, de la sesión ni del entorno. Verificar opt-in, revocación, cuota, errores y ausencia de datos sensibles con receptores simulados; no crear issues reales desde las pruebas.
 
-El registro local también falla cerrado: una cuota agotada, un registro ilegible o un lock abandonado descartan el intento sin interrumpir la sesión. El estado de consentimiento no distingue esos casos; OMI no retira locks automáticamente.
+## Registro local no disponible
+
+Una cuota agotada descarta el intento normalmente. Si no se pudo usar el registro (por ejemplo, por un lock, un archivo ilegible o un reloj atrasado), `/omi-feedback` lo indica al consultar el estado. No reintenta ni interrumpe el chat. El registro requiere un directorio del agente con ruta canónica sin symlinks y un sistema de archivos que permita permisos privados y sincronizar directorios. Este registro no está validado en Windows nativo.
+
+OMI no retira locks automáticamente. Si confirmás que el lock quedó abandonado, cerrá **todas** las instancias de OMI que usan ese directorio del agente antes de retirar únicamente `feedback/attempts.lock` de ese directorio. Conservá `feedback/attempts.json`: registra los intentos ya consumidos.

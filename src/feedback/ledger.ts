@@ -55,28 +55,32 @@ async function writeAttempts(dir: string, path: string, attempts: Attempts, sign
 	} finally { await unlink(temp).catch(() => {}); }
 }
 
+export type FeedbackReservation = "reserved" | "limited" | "unavailable" | "skipped";
+
 /** Reserva antes del envío. Un intento fallido o sin respuesta consume cuota. */
-export async function reserveFeedbackAttempt(agentDir: string, category: unknown, now: number, signal?: AbortSignal): Promise<boolean> {
-	if (!isFeedbackCategory(category) || !timestamp(now) || signal?.aborted) return false;
+export async function reserveFeedbackAttempt(agentDir: string, category: unknown, now: number, signal?: AbortSignal): Promise<FeedbackReservation> {
+	if (!isFeedbackCategory(category) || !timestamp(now) || signal?.aborted) return "skipped";
 	const dir = join(agentDir, "feedback");
 	const lockPath = join(dir, "attempts.lock");
 	try {
 		// La ruta del agente debe existir y no atravesar enlaces, ni siquiera en un ancestro.
-		if (await realpath(agentDir) !== resolve(agentDir)) return false;
+		if (await realpath(agentDir) !== resolve(agentDir)) return "unavailable";
 		try { await mkdir(dir, { mode: 0o700 }); } catch (error) { if (!hasCode(error, "EEXIST")) throw error; }
 		const entry = await lstat(dir);
-		if (!entry.isDirectory() || !owned(entry)) return false;
+		if (!entry.isDirectory() || !owned(entry)) return "unavailable";
 		// Dos procesos no reservan el mismo intervalo. Un lock abandonado no se roba.
 		const lock = await open(lockPath, CREATE, 0o600);
 		try {
 			const path = join(dir, "attempts.json");
 			const attempts = await readAttempts(path);
-			if (Object.values(attempts).some(at => now - at < DAY) || now - (attempts[category] ?? -Infinity) < DEDUP) return false;
+			const times = Object.values(attempts);
+			if (times.some(at => now < at)) return "unavailable";
+			if (times.some(at => now - at < DAY) || now - (attempts[category] ?? -Infinity) < DEDUP) return "limited";
 			const recent = Object.fromEntries(Object.entries(attempts).filter(([, at]) => now - at < DEDUP));
 			await writeAttempts(dir, path, { ...recent, [category]: now }, signal);
-			return !signal?.aborted;
+			return signal?.aborted ? "skipped" : "reserved";
 		} finally {
 			try { await lock.close(); } finally { await unlink(lockPath); }
 		}
-	} catch { return false; }
+	} catch { return signal?.aborted ? "skipped" : "unavailable"; }
 }

@@ -17,15 +17,15 @@ async function fixture(t: TestContext) {
 
 test("reserves only closed categories and times; deduplication and quota survive another caller", async t => {
 	const { dir, ledger } = await fixture(t);
-	assert.equal(await reserveFeedbackAttempt(dir, "commands", now), true);
+	assert.equal(await reserveFeedbackAttempt(dir, "commands", now), "reserved");
 	assert.deepEqual(JSON.parse(await readFile(ledger, "utf8")), { commands: now });
 	assert.equal((await lstat(ledger)).mode & 0o777, 0o600);
-	assert.equal(await reserveFeedbackAttempt(dir, "editing", now + day - 1), false);
-	assert.equal(await reserveFeedbackAttempt(dir, "editing", now + day), true);
-	assert.equal(await reserveFeedbackAttempt(dir, "commands", now + 7 * day - 1), false);
-	assert.equal(await reserveFeedbackAttempt(dir, "commands", now + 7 * day), true);
-	assert.equal(await reserveFeedbackAttempt(dir, "search", now + 6 * day), false, "clock regressed");
-	assert.equal(await reserveFeedbackAttempt(dir, "search", now + 8 * day, AbortSignal.abort()), false);
+	assert.equal(await reserveFeedbackAttempt(dir, "editing", now + day - 1), "limited");
+	assert.equal(await reserveFeedbackAttempt(dir, "editing", now + day), "reserved");
+	assert.equal(await reserveFeedbackAttempt(dir, "commands", now + 7 * day - 1), "limited");
+	assert.equal(await reserveFeedbackAttempt(dir, "commands", now + 7 * day), "reserved");
+	assert.equal(await reserveFeedbackAttempt(dir, "search", now + 6 * day), "unavailable", "clock regressed");
+	assert.equal(await reserveFeedbackAttempt(dir, "search", now + 8 * day, AbortSignal.abort()), "skipped");
 });
 
 test("parallel processes cannot both reserve; a later process reads persisted quota after the lock is gone", async t => {
@@ -35,13 +35,14 @@ test("parallel processes cannot both reserve; a later process reads persisted qu
 	const run = promisify(execFile);
 	const reserve = async (category: string, at: number) => (await run(process.execPath, ["--input-type=module", "-e", code, dir, category, String(at)])).stdout.trim();
 	const attempts = await Promise.all([reserve("editing", now), reserve("search", now)]);
-	assert.deepEqual([...attempts].sort(), ["false", "true"]);
-	const winner = attempts[0] === "true" ? "editing" : "search";
+	assert.equal(attempts.filter(result => result === "reserved").length, 1);
+	assert.ok(attempts.some(result => result === "limited" || result === "unavailable"));
+	const winner = attempts[0] === "reserved" ? "editing" : "search";
 	await assert.rejects(lstat(join(dir, "feedback", "attempts.lock")), { code: "ENOENT" });
 	assert.deepEqual(JSON.parse(await readFile(ledger, "utf8")), { [winner]: now });
-	assert.equal(await reserve("commands", now + day - 1), "false");
-	assert.equal(await reserve(winner, now + 7 * day - 1), "false");
-	assert.equal(await reserve(winner, now + 7 * day), "true");
+	assert.equal(await reserve("commands", now + day - 1), "limited");
+	assert.equal(await reserve(winner, now + 7 * day - 1), "limited");
+	assert.equal(await reserve(winner, now + 7 * day), "reserved");
 });
 
 test("a symlinked agent directory is rejected before any lock or ledger is created", async t => {
@@ -49,25 +50,28 @@ test("a symlinked agent directory is rejected before any lock or ledger is creat
 	const other = await fixture(t);
 	const linked = join(other.dir, "agent-link");
 	await symlink(dir, linked, "dir");
-	assert.equal(await reserveFeedbackAttempt(linked, "commands", now), false);
+	assert.equal(await reserveFeedbackAttempt(linked, "commands", now), "unavailable");
 	await assert.rejects(lstat(ledger), { code: "ENOENT" });
 });
 
 test("corrupt, oversized, symlinked or locked stores fail closed without modifying the target", async t => {
 	const { dir, ledger } = await fixture(t);
-	assert.equal(await reserveFeedbackAttempt(dir, "commands", now), true);
+	assert.equal(await reserveFeedbackAttempt(dir, "commands", now), "reserved");
 	for (const invalid of ["{", "{}".padEnd(4097), '{"commands":0,"who":"me"}', '{"commands":"0"}']) {
 		await writeFile(ledger, invalid);
-		assert.equal(await reserveFeedbackAttempt(dir, "editing", now + day), false);
+		assert.equal(await reserveFeedbackAttempt(dir, "editing", now + day), "unavailable");
 		assert.equal(await readFile(ledger, "utf8"), invalid);
 	}
 	await unlink(ledger);
 	const outside = join(dir, "outside");
 	await writeFile(outside, "{}", { mode: 0o600 });
 	await symlink(outside, ledger);
-	assert.equal(await reserveFeedbackAttempt(dir, "editing", now + day), false);
+	assert.equal(await reserveFeedbackAttempt(dir, "editing", now + day), "unavailable");
 	assert.equal(await readFile(outside, "utf8"), "{}");
 	await unlink(ledger);
-	await writeFile(join(dir, "feedback", "attempts.lock"), "", { flag: "wx", mode: 0o600 });
-	assert.equal(await reserveFeedbackAttempt(dir, "editing", now + day), false);
+	const lock = join(dir, "feedback", "attempts.lock");
+	await writeFile(lock, "", { flag: "wx", mode: 0o600 });
+	assert.equal(await reserveFeedbackAttempt(dir, "editing", now + day), "unavailable");
+	assert.ok((await lstat(lock)).isFile());
+	await assert.rejects(lstat(ledger), { code: "ENOENT" });
 });
