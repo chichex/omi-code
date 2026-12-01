@@ -51,6 +51,11 @@ export const OWN_REPO = "chichex/omi-code";
 export const LIFECYCLE_COMMANDS = ["adopt", "review", "fix", "land", "ship"] as const;
 /** Un no de la persona: se informa, no es un error ni deja efectos. */
 export class LifecycleDeclined extends Error {}
+/** Land no está listo: falló una precondición antes del merge, sin efecto que reconciliar. `reason` es la pausa de la continuidad. */
+export class LandNotReady extends Error {
+	readonly reason: "land-not-ready" | "land-risk-exceeded";
+	constructor(message: string, reason: LandNotReady["reason"]) { super(message); this.reason = reason; }
+}
 
 export function lifecycleRepo(state: WorkflowV2): string { return issueRepository(state.source.url, state.source.number).toLowerCase(); }
 export function githubClient(session: DevelopmentSession, state: WorkflowV2): GitHubReadClient {
@@ -285,7 +290,7 @@ export async function landLifecycle(session: DevelopmentSession, ctx: ExtensionC
 	if (observed.status !== "observed") throw new Error(observed.reason);
 	const risk = { risk: state.recipe?.classification.risk ?? "unknown", source: state.approval?.by === "foundations" ? "policy" as const : "person" as const, scopeHash: recipeApprovalHash(state) };
 	const readiness = landReadiness(state, observed.facts, risk);
-	if (!readiness.ready) throw new Error(`Land no está listo: ${readiness.reasons.join("; ")}`);
+	if (!readiness.ready) throw new LandNotReady(`Land no está listo: ${readiness.reasons.join("; ")}`, readiness.riskExceeded ? "land-risk-exceeded" : "land-not-ready");
 	await session.update(ctx, saved => prepareLand(saved, observed.facts, risk, session.now()));
 	({ state, s } = enabledWork(session, ctx));
 	const intent = newIntent(s, "land"); let merged: unknown;

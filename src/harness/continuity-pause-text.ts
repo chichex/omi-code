@@ -61,6 +61,9 @@ export function continuityPauseGuide(reason: ContinuityPause, stage?: Stage, sta
   case "not-adopted": return { message: "No se adoptó el PR", next: "adoptalo con /omi-work adopt" };
   case "no-progress": return { message: `La cadena no confirmó progreso en ${name} y no repite el efecto`, next: `mirá /omi-progress y seguí con ${command}` };
   case "continuity-disabled": return { message: "La configuración vigente ya no tiene continuidad", next: `seguí a mano con ${command}` };
+  // Land comprueba todo antes del merge: si algo falta, no hubo efecto y no hay nada que reconciliar.
+  case "land-not-ready": return { message: "Land no está listo y no se mergeó nada", next: "resolvé lo que dice el detalle y corré /omi-work land" };
+  case "land-risk-exceeded": return { message: "La receta tiene más riesgo del que Land acepta y no se mergeó nada", next: "mergealo vos en GitHub y corré /omi-work land para registrarlo" };
   case "error": return { message: "La cadena se cortó por un error y puede haber un efecto incierto", next: reconcileCommand(stage) ?? `no se reintenta sola; revisá /omi-progress y GitHub antes de repetir${stage ? ` con ${command}` : ""}` };
   default: { const unhandled: never = reason; throw new Error(`Motivo de pausa desconocido: ${String(unhandled)}`); }
  }

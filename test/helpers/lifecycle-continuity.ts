@@ -18,6 +18,8 @@ import type { MemoryKb } from "./mock-kb.ts";
 export const autoContinuity = { entry: "auto", review: "auto", fix: "auto", land: "auto", ship: "auto" } as const;
 export async function continuityFixture(t: TestContext, options: {
  repo?: string; historical?: boolean; change?: (block: LifecycleConfig) => void; background?: (work: Promise<void>) => void;
+ /** Riesgo de la receta aprobada; por defecto bajo. */
+ risk?: "low" | "high";
  foundations?: { arranque: "auto" | "ask"; receta: "auto" | "ask"; push_pr: "auto" | "ask" };
 } = {}) {
  const repo = options.repo ?? "acme/app", kb = memoryKb({ products: [repo.split("/")[1]!] });
@@ -28,7 +30,7 @@ export async function continuityFixture(t: TestContext, options: {
  const git = (...args: string[]) => execFileSync("git", args, { cwd: f.checkout.root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
  git("add", "."); git("commit", "-q", "-m", "fix: devolver 2");
  const snap = await inspectCheckout(f.checkout, processRunner, AbortSignal.timeout(5000));
- const plan: Plan = { classification: { type: "fix", size: "small", risk: "low", riskAreas: [], causeKnown: true }, objective: "Devolver 2", approach: "Corregir valor", scope: ["valor"], outOfScope: ["infra"], cases: [{ id: "D1", description: "Devuelve 2", command: "node test.cjs" }], lenses: [], executor: { mode: "inline", writers: 0 } };
+ const plan: Plan = { classification: { type: "fix", size: "small", risk: options.risk ?? "low", riskAreas: options.risk === "high" ? ["harness"] : [], causeKnown: true }, objective: "Devolver 2", approach: "Corregir valor", scope: ["valor"], outOfScope: ["infra"], cases: [{ id: "D1", description: "Devuelve 2", command: "node test.cjs" }], lenses: options.risk === "high" ? ["compliance", "security"] : [], executor: { mode: "inline", writers: 0 } };
  const evidence = (kind: Evidence["kind"]): Evidence => ({ id: kind, kind, stepId: ["red", "green"].includes(kind) ? "C1" : null, caseId: "D1", command: "node test.cjs", exitCode: kind === "red" ? 1 : 0, outcome: kind === "red" ? "failed" : "passed", output: "observado", head: snap.head, fingerprint: snap.fingerprint, startedAt: AT, finishedAt: AT });
  const send = (r: WorkflowV2, event: Parameters<typeof transition>[1]) => transition(r, event, AT);
  let state = createWorkflow({ number: 42, title: f.remote.title, body: f.remote.body, url: `https://github.com/${repo}/issues/42`, hash: sourceHash(f.remote.title, f.remote.body) }, f.checkout, "work-42", AT);
@@ -37,7 +39,10 @@ export async function continuityFixture(t: TestContext, options: {
  state = send(state, { type: "approved" }); state = send(state, { type: "step_started", id: "C1" });
  state = send(state, { type: "evidence", evidence: evidence("red") }); state = send(state, { type: "evidence", evidence: evidence("green") });
  state = send(state, { type: "step_completed", id: "C1", commit: snap.head, fingerprint: snap.fingerprint });
- state = send(state, { type: "evidence", evidence: evidence("verification") }); state = send(state, { type: "verified", fingerprint: snap.fingerprint });
+ state = send(state, { type: "evidence", evidence: evidence("verification") });
+ // El riesgo alto exige los lentes de la receta sobre el contenido verificado.
+ for (const lens of plan.lenses) state = send(state, { type: "reviewed", review: { lens, fingerprint: snap.fingerprint, verdict: "pass", findings: [], at: AT } });
+ state = send(state, { type: "verified", fingerprint: snap.fingerprint });
  const number = options.historical ? 42 : 8;
  if (options.historical) {
   state = send(state, { type: "publishing", head: snap.head, bodyHash: "body" });
