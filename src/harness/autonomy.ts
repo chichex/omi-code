@@ -27,6 +27,9 @@ export const BRAKE_LABELS: Record<AutonomyBrake, string> = {
 	"security-blocker": "Blocker de seguridad", "rounds-exhausted": "Intentos agotados", "budget-exhausted": "Presupuesto agotado", "operation-failed": "Operación fallida",
 };
 const RULES: Record<AutonomyRule, string> = { dudas: "Dudas: decidir solo", rendirse: "Al rendirse: seguir", intentos: "Intentos: repetir" };
+/** El motivo que firma lo que OMI acepta al rendirse (riesgos y rojos): el PR lo separa de lo que aceptó una persona. */
+export const OMI_GIVE_UP_REASON = "Al rendirse = seguir (Foundations): OMI lo aceptó al agotar las vueltas; queda anotado en el PR";
+export const acceptedByOmi = (a: { reason: string }): boolean => a.reason === OMI_GIVE_UP_REASON;
 const clip = (value: string, max: number) => value.trim().slice(0, max) || "sin detalle";
 
 /** Agrega la decisión al estado. La misma decisión repetida en la misma etapa no se duplica. */

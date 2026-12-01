@@ -7,7 +7,7 @@ import { PHASE_LABELS } from "./phases.ts";
 import { stackBodyLine, stackIssueLine } from "./stack.ts";
 import { lensStatuses } from "./lenses.ts";
 import { acceptedRisksOf, reviewFindings } from "./security-blockers.ts";
-import { autonomyLine } from "./autonomy.ts";
+import { acceptedByOmi, autonomyLine } from "./autonomy.ts";
 import { ACCEPTED_MARK, ACCEPTED_RISKS_NOTE, ACCEPTED_RISKS_TITLE, acceptedRiskLine, agreementLine, CARRIED, caseLines, cell, code, codeBlock, evidenceResult, LENSES, list, recipeApproval, ROUTES, text, TYPES, verdictLabel } from "./markdown.ts";
 
 /** Límite de GitHub para el cuerpo de un PR. Se mide en bytes UTF-8, que nunca cuentan menos que GitHub. */
@@ -78,7 +78,9 @@ function verification(w: Workflow, budget: number): string[] {
 }
 function warnings(w: Workflow, budget: number): string[] {
 	const statuses = lensStatuses(w);
-	const lenses = statuses.flatMap((s) => [`  - **${LENSES[s.lens]}:** ${verdictLabel(s.verdict, s.noResult)}${s.blocking ? " · bloquea" : s.accepted ? ACCEPTED_MARK : ""}${s.carried ? CARRIED : ""}`, ...s.findings.map((f) => `    - ${text(f)}`)]);
+	// Sólo OMI aceptó (al rendirse, #115): la marca no puede decir «una persona».
+	const risks = acceptedRisksOf(w), mark = risks.length && risks.every(acceptedByOmi) ? " · riesgo aceptado por OMI" : ACCEPTED_MARK;
+	const lenses = statuses.flatMap((s) => [`  - **${LENSES[s.lens]}:** ${verdictLabel(s.verdict, s.noResult)}${s.blocking ? " · bloquea" : s.accepted ? mark : ""}${s.carried ? CARRIED : ""}`, ...s.findings.map((f) => `    - ${text(f)}`)]);
 	const kept = bounded(lenses, budget);
 	return ["## Advertencias",
 		w.recipe?.classification.risk === "high" ? "- **Riesgo alto: revisión humana obligatoria antes de aprobar o mergear.**" : "- El PR draft requiere revisión y aprobación humana; nunca se mergea automáticamente.",
@@ -86,12 +88,20 @@ function warnings(w: Workflow, budget: number): string[] {
 		statuses.length ? "- **Lentes:** asesoran; unknown y fail quedan como aviso y no bloquean Verificar ni este PR. Sólo un hallazgo blocker de seguridad bloquea; sus avisos no." : "- **Lentes:** la receta no pidió lentes.",
 		...kept, ...notice(kept.length, lenses.length, "líneas de avisos de los lentes")];
 }
-// Sin aceptaciones no hay sección: el cuerpo queda igual que antes.
+// Sin aceptaciones no hay sección: el cuerpo queda igual que antes. Lo que aceptó OMI al rendirse (#115) va aparte:
+// nunca bajo el título de una persona.
 function acceptedRisks(w: Workflow, budget: number): string[] {
-	const lines = acceptedRisksOf(w).flatMap((a) => [acceptedRiskLine(a), ...a.findings.map((f) => `  - ${text(f)}`)]);
-	if (!lines.length) return [];
-	const kept = bounded(lines, budget);
-	return ["", `## ${ACCEPTED_RISKS_TITLE}`, ACCEPTED_RISKS_NOTE, "", ...kept, ...notice(kept.length, lines.length, "líneas de riesgos aceptados")];
+	const section = (risks: ReturnType<typeof acceptedRisksOf>, title: string, note: string): string[] => {
+		const lines = risks.flatMap((a) => [acceptedRiskLine(a), ...a.findings.map((f) => `  - ${text(f)}`)]);
+		if (!lines.length) return [];
+		const kept = bounded(lines, budget);
+		return ["", `## ${title}`, note, "", ...kept, ...notice(kept.length, lines.length, "líneas de riesgos aceptados")];
+	};
+	const all = acceptedRisksOf(w), failures = w.version === 2 ? w.acceptedFailures ?? [] : [];
+	return [...section(all.filter((a) => !acceptedByOmi(a)), ACCEPTED_RISKS_TITLE, ACCEPTED_RISKS_NOTE),
+		...section(all.filter(acceptedByOmi), "Riesgos aceptados por OMI", "Hallazgos de seguridad que bloqueaban Verificar y OMI aceptó sola al agotar las vueltas, porque Foundations dice Al rendirse = seguir. Ninguna persona los revisó: revisalos antes de aprobar."),
+		...(failures.length ? ["", "## Rojos aceptados por OMI", "D y gates que seguían en rojo al agotar las vueltas; OMI publicó igual porque Foundations dice Al rendirse = seguir.", "",
+			...failures.flatMap((a) => [`- **Contenido ${code(a.fingerprint.slice(0, 12))}** · ${text(a.at)}`, ...a.commands.map((c) => `  - ${code(c)}`)])] : [])];
 }
 // Lo que OMI decidió sola por Foundations (#115): a la vista, no en <details>. Sin decisiones no hay sección.
 function autonomy(w: Workflow): string[] {

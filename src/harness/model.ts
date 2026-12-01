@@ -149,6 +149,8 @@ export const WorkflowV2Schema = Type.Object({
  continuityPause: Type.Optional(ContinuityPauseSchema),
  // Lo que OMI decidió sola por una regla de Foundations (#115). Opcional para estados previos.
  autonomy: Type.Optional(Type.Array(AutonomyEntrySchema, { maxItems: MAX_AUTONOMY })),
+ // D y gates en rojo que OMI aceptó al rendirse (Al rendirse = seguir, #115), por contenido. Opcional; retry y replan lo borran.
+ acceptedFailures: Type.Optional(Type.Array(Type.Object({ fingerprint: text(128), commands: Type.Array(text(8192), { minItems: 1, maxItems: 100 }), reason: text(2000), at: text(100) }, { additionalProperties: false }), { maxItems: 10 })),
  agreements: Type.Optional(Type.Array(AgreementSchema, { maxItems: MAX_AGREEMENTS })),
  observations: Type.Optional(Type.Array(Type.Object({ phase: PhaseSchema, round: Type.Integer({ minimum: 0, maximum: 10 }), inline: Type.Boolean(), subagent: Type.Boolean(), lens: Type.Boolean() }, { additionalProperties: false }), { maxItems: 121 })),
  history: Type.Array(Type.Object({ at: text(100), phase: PhaseSchema, activity: text() }, { additionalProperties: false }), { maxItems: MAX_HISTORY }),
