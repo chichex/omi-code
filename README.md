@@ -150,6 +150,14 @@ omi apaga la telemetría de Pi, aunque el shell diga `PI_TELEMETRY=1` o los ajus
 
 omi trae `fd` y `rg` (ripgrep) en `~/.omi/runtime/bin`, con sus licencias en `~/.omi/runtime/licenses`: Pi ya no los descarga de GitHub al arrancar. Si tenés los tuyos en el `PATH`, se usan los tuyos. Por ejemplo, con `brew install ripgrep`, el agente usa ese `rg` y el `fd` de omi.
 
+### Feedback automático (opcional)
+
+En la TUI, `/omi-feedback activar` muestra el destino y la cuenta de GitHub antes de pedir confirmación. Está **desactivado por defecto**, sólo vale para la sesión actual y requiere `gh` autenticado en `github.com`. **Cualquiera puede leer los issues de feedback en [`chichex/omi-code`](https://github.com/chichex/omi-code/issues) y ver la cuenta que los publicó.** El destino nunca es el repo abierto. Si no se puede volver a verificar la cuenta o el repo público, no se envía nada.
+
+OMI estima señales claras de problemas repetidos al ejecutar comandos, editar o buscar archivos. Analiza localmente mensajes nuevos y metadatos de fallos; no usa el historial ni hace llamadas adicionales al modelo. El issue contiene sólo un título y un cuerpo de plantilla: no incluye texto del chat, código, rutas, datos personales ni credenciales. Lo ambiguo o mixto no se reporta.
+
+Por instalación se admite un intento cada 24 horas, y por categoría uno cada 7 días, incluso si el envío falla. Sólo se guardan localmente la categoría y la hora del intento. No hay cola ni reintentos. `/omi-feedback` consulta el estado; `/omi-feedback desactivar` impide nuevos envíos y cancela los pendientes, pero no elimina lo que GitHub ya recibió. También se apaga al recargar, cambiar de sesión o navegar el árbol. No funciona en offline ni en modos sin TUI.
+
 ### Workspace de terminal
 
 `omi` arranca con un layout fullscreen propio: cabecera con **1 Chat / 2 Issues / 3 PRs / 4 Cambios / 5 OMI**, conversación y editor,
