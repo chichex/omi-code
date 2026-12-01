@@ -5,6 +5,7 @@ import { Value } from "typebox/value";
 import { GitHubReadClient, readGitHubReview, readGitHubMergeReview, MAX_GITHUB_READ_BYTES } from "../src/harness/lifecycle-github-review.ts";
 import { LandFactsSchema, LandFindingSchema } from "../src/harness/land-schema.ts";
 import { autonomyComment } from "../src/tui/development-autonomy.ts";
+import { findFixForwardIssue, fixForwardMarker } from "../src/harness/fix-forward-issue.ts";
 
 const head = "b".repeat(40), base = "a".repeat(40), repo = "acme/app";
 const expected = { repo, number: 42, headSha: head, baseSha: base, branch: "feat/work", base: "main", contentHash: "c".repeat(64) };
@@ -241,4 +242,32 @@ test("un comentario de 10000 caracteres de un revisor no rompe la lectura: el ha
  f.routes.set(`repos/${repo}/issues/42/comments`, () => ({ body: [note(907, "ada", long.slice(0, -1) + "c")] }));
  assert.notEqual((await f.read()).findings.find(x => x.externalId === "907")?.body, finding.body, "editar la cola recortada es otra observación");
  assert.ok(Value.Check(LandFactsSchema.properties.reviews, first.reviews));
+});
+
+// Review #118: el login propio sale de `gh api user`, no de un input. Con una cuenta de Enterprise Managed Users
+// («ada_acme») OMI dejaba de anotar sus decisiones y el fix-forward no avanzaba.
+/** GitHub falso: `user` es la cuenta de gh; la lista de issues, la de `issues`. Guarda los endpoints pedidos. */
+function account(login: unknown, issues: unknown[] = []) {
+ const endpoints: string[] = [];
+ const runner = fakeRunner((_command, args) => {
+  const endpoint = args.at(-1) ?? ""; endpoints.push(endpoint);
+  const body = endpoint === "user" ? { login } : issues;
+  return { code: 0, stdout: `HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(body)}`, stderr: "" };
+ });
+ return { client: new GitHubReadClient({ repo, cwd: "/fixture", runner, delay: async () => {} }), endpoints };
+}
+test("#118: el login de gh vale si no está vacío, mide hasta 100 y no trae controles; admite «_» y «[bot]»", async () => {
+ for (const login of ["Ada_Acme", "claude[bot]", "a".repeat(100)]) assert.equal(await account(login).client.login(AbortSignal.timeout(5000)), login);
+ for (const login of ["", "a".repeat(101), "ada\nmallory", "ada\u0000", 42, null]) await assert.rejects(account(login).client.login(AbortSignal.timeout(5000)), /Cuenta GitHub autenticada desconocida/, JSON.stringify(login));
+});
+test("#118: el issue del fix-forward se busca con creator= aunque el login tenga «_» o «[bot]», y se compara en minúsculas", async () => {
+ const marker = fixForwardMarker(42, "f".repeat(40), "prod"), since = "2026-01-01T00:00:00.000Z";
+ for (const [login, author] of [["Ada_Acme", "ada_acme"], ["omi-bot[bot]", "OMI-bot[bot]"]]) {
+  const issue = { html_url: "https://github.com/acme/app/issues/7", body: `${marker}\nArreglo`, user: { login: author } };
+  const { client, endpoints } = account(login, [{ ...issue, html_url: "https://github.com/acme/app/issues/6", user: { login: "mallory" } }, issue]);
+  assert.equal(await findFixForwardIssue(client, marker, since, AbortSignal.timeout(5000)), issue.html_url, login);
+  assert.equal(new URL(`https://api.github.com/${endpoints.at(-1)}`).searchParams.get("creator"), login, "pide los issues de esa cuenta");
+ }
+ // Un login que GitHub no admite no va a la URL: falla la lectura, no se abre otro issue a ciegas.
+ await assert.rejects(findFixForwardIssue(account("ada acme").client, marker, since, AbortSignal.timeout(5000)), /contrato de lectura/);
 });

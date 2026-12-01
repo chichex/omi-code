@@ -26,8 +26,9 @@ export const boundedGitHubRunner: Runner = { run(command, args, options = {}) {
  });
 } };
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
-/** Un login de GitHub, de persona o de bot. Ej.: «ada», «claude[bot]». */
-export const GITHUB_LOGIN = /^[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?$/;
+/** Un login de GitHub, de persona o de bot, para ponerlo en una URL. Admite `_`: los logins de Enterprise Managed Users
+ * son `<usuario>_<código>`. Ej.: «ada», «ada_acme», «claude[bot]». */
+export const GITHUB_LOGIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}(?:\[bot\])?$/;
 // La cuenta de `gh` no cambia dentro de un proceso: se lee una vez por runner.
 const logins = new WeakMap<Runner, string>();
 interface Packet { body: unknown; next: string | null }
@@ -50,7 +51,7 @@ export class GitHubReadClient {
    || /^\/actions\/workflows\/(?:[1-9]\d*|[A-Za-z0-9_.-]+\.ya?ml)(?:\/runs)?$/.test(tail)
    || /^\/actions\/runs\/[1-9]\d*(?:\/artifacts)?$/.test(tail)
    || /^\/releases(?:\/[1-9]\d*(?:\/assets)?|\/tags\/[^/?#]+)?$/.test(tail)
-   || /^\/collaborators\/[A-Za-z0-9][A-Za-z0-9-]*(?:%5Bbot%5D)?\/permission$/i.test(tail)
+   || /^\/collaborators\/[A-Za-z0-9][A-Za-z0-9_-]*(?:%5Bbot%5D)?\/permission$/i.test(tail)
    || /^\/compare\/[a-f0-9]{40}(?:[a-f0-9]{24})?\.\.\.[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(tail)
    || /^\/git\/ref\/(?:heads|tags)\/[^/?#]+$/.test(tail) || /^\/git\/tags\/[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(tail));
   const url = new URL(endpoint, "https://api.github.com/");
@@ -106,12 +107,14 @@ export class GitHubReadClient {
   if (packet.next) throw new GitHubReadError("Se esperaba un objeto sin paginación"); return packet.body;
  }
  /** El login del `gh` autenticado: la cuenta con la que OMI publica sus notas. Un marcador de OMI escrito por otra
-  * cuenta no es de OMI. Se lee una vez por runner; un fallo no se guarda. */
+  * cuenta no es de OMI. Se lee una vez por runner; un fallo no se guarda. Viene de GitHub, no de un input: basta con
+  * que no esté vacío, mida hasta 100 y no traiga controles. Se compara siempre en minúsculas, como lo hace GitHub.
+  * Ej.: «Ada_Acme» es la misma cuenta que publicó un comentario como «ada_acme». */
  async login(signal: AbortSignal): Promise<string> {
   const runner = this.options.runner ?? boundedGitHubRunner, cached = logins.get(runner);
   if (cached) return cached;
   const body = await this.json("user", signal);
-  if (!record(body) || typeof body.login !== "string" || !GITHUB_LOGIN.test(body.login)) throw new GitHubReadError("Cuenta GitHub autenticada desconocida");
+  if (!record(body) || typeof body.login !== "string" || !body.login || body.login.length > 100 || /[\u0000-\u001f\u007f-\u009f]/.test(body.login)) throw new GitHubReadError("Cuenta GitHub autenticada desconocida");
   logins.set(runner, body.login); return body.login;
  }
  async collection<S extends TSchema>(endpoint: string, schema: S, signal: AbortSignal, field?: string): Promise<Static<S>[]> {

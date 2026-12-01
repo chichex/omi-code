@@ -82,6 +82,13 @@ test("notePendingAutonomy: el marcador sólo cuenta si lo publicó la cuenta de 
 	assert.deepEqual(anonymous.posts, [], "sin saber con qué cuenta comenta, no comenta: no duplica");
 	assert.equal(kept.state.autonomy?.[0]?.noted, undefined); assert.match(kept.notices.join("\n"), /No se pudo anotar en el PR #8/);
 });
+// Review #118: con una cuenta de Enterprise Managed Users el login trae «_». Antes no se aceptaba y OMI no anotaba nada.
+test("notePendingAutonomy: con la cuenta «Ada_Acme» de gh reconoce su comentario de «ada_acme» y anota la decisión nueva", async () => {
+	const emu = github(() => ({ status: 200, body: [{ id: 1, body: autonomyComment("autonomy:1", "Intentos agotados"), user: { login: "ada_acme" } }] }), () => ({ status: 200, body: { login: "Ada_Acme" } }));
+	const done = await note(prWith("rounds-exhausted", "human-required"), emu.runner);
+	assert.equal(emu.posts.length, 1, "no repite la suya"); assert.match(emu.posts[0]!, /^<!-- omi-development:autonomy id=autonomy:2 -->/);
+	assert.deepEqual(done.state.autonomy?.map((e) => e.noted), [true, true]); assert.deepEqual(done.notices, []);
+});
 test("publicar el PR deja anotadas las decisiones que su cuerpo ya muestra", () => {
 	let state = recordAutonomy(work(), { brake: "inference", rule: "dudas", choice: "usar npm", detail: "¿qué gestor?" }, "2026-12-01T00:00:01Z");
 	assert.equal(state.autonomy?.[0]?.noted, undefined);
