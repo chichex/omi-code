@@ -218,7 +218,7 @@ test("auto fix pausa un hallazgo ambiguo en vez de asumir alcance o riesgo", asy
  assert.match(f.messages.join("\n"), /alcance|ambigu|información|humano|riesgo/i, "explica por qué espera a una persona");
 });
 
-test("omi-code: Review GHA auto pide permiso humano de dispatch y rechazar no despacha", async t => {
+test("omi-code: Review GHA auto despacha sin pedir permiso, como cualquier repo (#115)", async t => {
  const { f, gh } = await continuityFixture(t, { repo: "chichex/omi-code", historical: true, change: block => {
   block.continuity = { ...autoContinuity }; block.review.mode = "auto";
   block.review.provider = { kind: "gha", workflow: "review.yml", ref: "main", contract: "omi-review-v1" };
@@ -230,10 +230,10 @@ test("omi-code: Review GHA auto pide permiso humano de dispatch y rechazar no de
   try { return await confirm(title, detail, options); } finally { f.remote.confirmations = previous; }
  };
  await f.command("adopt");
- assert.ok(f.prompts.some(p => /Review del PR/.test(p)), "la cadena alcanza la autorización humana de dispatch");
- assert.equal(reviews(await f.state()).length, 0);
- assert.deepEqual(gh.mutations, []);
- assert.equal(f.calls.filter(c => c.command === "gh" && (c.args.includes("dispatches") || c.args.includes("run"))).length, 0);
+ assert.ok(!f.prompts.some(p => /Review del PR/.test(p)), "review.mode auto no pide el sí del dispatch, tampoco en omi-code");
+ // El GitHub falso no corre el workflow: lo que importa es que la reserva la autorizó la política, no una persona.
+ const s = enabled(await f.state()), op = s.operations.find(o => o.kind === "review");
+ assert.equal(s.decisions.find(d => d.id === op?.decisionId)?.source, "policy", "el dispatch lo autorizó review.mode auto");
 });
 
 test("Review manual espera comando; el comando explícito luego encadena Land y Ship", async t => {

@@ -26,7 +26,6 @@ function pending(original: unknown, operationId: string) {
  const decision = s.decisions.find(d => d.id === op.decisionId); lifecycleAssert(decision?.effectHash === ready.hash, "decisión no vinculada al snapshot PR/SHA/reglas");
  const config = currentLifecyclePin(s).accepted.block;
  lifecycleAssert(subject.base === config.land.base && state.pullRequest.base === config.land.base, "land.base cambió: renovar identidad/decisión");
- lifecycleAssert(s.root.repo !== "chichex/omi-code" || decision.source === "person", "omi-code exige confirmación humana/persona para merge");
  if (decision.source === "policy") lifecycleAssert(landReadiness(state, ready.facts, ready.risk).auto, "auto-Land no habilitado por condiciones verificables/Ship/riesgo");
  else lifecycleAssert(decision.source === "person", "falta permiso específico de Land");
  const request: LandRequest = { repo: s.root.repo, pr: subject.number, subjectId: subject.id, headSha: subject.headSha, baseSha: subject.baseSha, branch: subject.branch, base: subject.base, method: config.land.method, snapshotHash: ready.hash, configHash: s.pinHash, correlationId: op.correlationId };

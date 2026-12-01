@@ -140,7 +140,7 @@ test("continuidad opt-in configura cinco etapas, separa permisos y guardar no in
  assert.equal(outcome.pin.block.corrections.mode, "ask", "continuidad no cambia autorización de efectos");
  assert.deepEqual(run.seen[1]!.questions[0]!.options.map(o => o.label), ["Mantener continuidad actual", "Configurar continuidad"]);
  const detail = run.seen.at(-1)!.questions[0]!.detail ?? "";
- assert.match(detail, /continuity.entry: auto/); assert.match(detail, /Foundations/); assert.match(detail, /merge.*dispatch.*human/i);
+ assert.match(detail, /continuity.entry: auto/); assert.match(detail, /Foundations/); assert.match(detail, /merge y dispatch siguen su configuración/i);
  assert.deepEqual(await snapshot(f.root), before); assert.equal(f.kb.calls.filter(c => c.tool === "guardar").length, 1);
 });
 

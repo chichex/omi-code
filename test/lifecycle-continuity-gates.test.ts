@@ -31,23 +31,22 @@ function target(input: Record<string, unknown>): LifecycleTarget {
 const release = (id: string, mode: "ask" | "auto") => target({ id, mode, timeoutSeconds: 60, provider: { kind: "gha", workflow: "release.yml", ref: "main", mode: "observe", contract: "github-release" }, evidence: { kind: "github-release", assets: ["app.tar.gz"], checksumsAsset: "checksums.txt" } });
 const dispatched = (mode: "ask" | "auto") => target({ id: "deploy", mode, timeoutSeconds: 60, provider: { kind: "gha", workflow: "deploy.yml", ref: "main", mode: "dispatch", contract: "omi-ship-v1" }, evidence: { kind: "receipt" } });
 const omi = (mode: "observe" | "tag") => target({ id: "api", mode: "auto", timeoutSeconds: 60, provider: { kind: "omi", service: "api", environment: "stage", mode }, evidence: { kind: "omi", health: { path: "/health", status: 200 } } });
-function gate(action: ContinuityAction, block: LifecycleConfig, options: { s?: EnabledLifecycle; ownRepo?: boolean; pushPolicy?: "ask" | "auto"; pull?: { draft: boolean; merged: boolean } } = {}): EffectGate {
- const input: EffectGateInput = { action, config: block, lifecycle: options.s ?? lifecycle(block), ownRepo: options.ownRepo ?? false, pushPolicy: options.pushPolicy, ...(options.pull ? { pull: options.pull } : {}) };
+function gate(action: ContinuityAction, block: LifecycleConfig, options: { s?: EnabledLifecycle; pushPolicy?: "ask" | "auto"; pull?: { draft: boolean; merged: boolean } } = {}): EffectGate {
+ const input: EffectGateInput = { action, config: block, lifecycle: options.s ?? lifecycle(block), pushPolicy: options.pushPolicy, ...(options.pull ? { pull: options.pull } : {}) };
  return firstEffectGate(input);
 }
 
 test("entrada: con continuidad ask, el sí de la adopción es el diálogo humano que muestra lo que se fija", () => {
  const block = config();
- assert.equal(firstEffectGate({ action: "adopt", config: block, lifecycle: { status: "disabled" }, ownRepo: false, pushPolicy: undefined }), "human");
+ assert.equal(firstEffectGate({ action: "adopt", config: block, lifecycle: { status: "disabled" }, pushPolicy: undefined }), "human");
 });
 
-test("Review: pregunta con review.mode ask o con dispatch GHA en omi-code; la relectura de GitHub no es un efecto", () => {
+test("Review: pregunta sólo con review.mode ask, en cualquier repo; la relectura de GitHub no es un efecto", () => {
  assert.equal(gate("review", config()), "human", "review.mode ask");
  assert.equal(gate("review", config(b => { b.review.mode = "auto"; })), "auto");
  assert.equal(gate("review", config(b => { b.review.mode = "auto"; b.review.provider = { kind: "local" }; })), "auto");
  const gha = config(b => { b.review.mode = "auto"; b.review.provider = { kind: "gha", workflow: "review.yml", ref: "main", contract: "omi-review-v1" }; });
- assert.equal(gate("review", gha), "auto", "fuera de omi-code, dispatch auto no pregunta");
- assert.equal(gate("review", gha, { ownRepo: true }), "human", "en omi-code el dispatch es siempre humano");
+ assert.equal(gate("review", gha), "auto", "dispatch auto no pregunta: no hay repo con regla fija (#115)");
  const github = config(b => { b.review.provider = { kind: "github", reviewers: ["ada"] }; });
  assert.equal(gate("review", github, { s: confirmed(lifecycle(github), "review") }), "auto", "releer la Review confirmada del mismo HEAD no pregunta");
  assert.equal(gate("review", github, { s: confirmed(lifecycle(github), "review", "failed") }), "human", "un fallo no es una Review que se relee");
@@ -64,26 +63,23 @@ test("push: lo decide push_pr de Foundations; sin leerla no se predice", () => {
  assert.equal(gate("push", config()), "unknown");
 });
 
-test("Land: ask pregunta en ready y merge; con auto, draft corre solo y el merge depende del repo y la readiness", () => {
+test("Land: ask pregunta en ready y merge; con auto, draft corre solo y el merge depende de la readiness", () => {
  assert.equal(gate("land", config()), "human", "land.mode ask");
  const auto = config(b => { b.land.mode = "auto"; });
  assert.equal(gate("land", auto), "auto", "sin ready confirmado, el PR sigue en draft y ready corre solo");
- assert.equal(gate("land", auto, { ownRepo: true }), "auto", "ready no tiene la regla humana de omi-code");
  const ready = confirmed(lifecycle(auto), "ready");
- assert.equal(gate("land", auto, { s: ready, ownRepo: true }), "human", "sin draft, el primer efecto es el merge humano de omi-code");
- assert.equal(gate("land", auto, { s: ready }), "unknown", "afuera, el merge auto depende de hechos que todavía no se leyeron");
+ assert.equal(gate("land", auto, { s: ready }), "unknown", "el merge auto depende de hechos que todavía no se leyeron");
  const pushed = bindLifecycleSubject(ready, subject("head2", "e".repeat(40)), { id: "adopt2", source: "correction", at });
- assert.equal(gate("land", auto, { s: pushed, ownRepo: true }), "human", "un push al mismo PR no lo vuelve draft");
+ assert.equal(gate("land", auto, { s: pushed }), "unknown", "un push al mismo PR no lo vuelve draft");
 });
 
 test("Land auto con el PR leído: manda lo que dice GitHub, no el ready de OMI", () => {
  const auto = config(b => { b.land.mode = "auto"; }), ready = confirmed(lifecycle(auto), "ready");
  const listed = { draft: false, merged: false }, draft = { draft: true, merged: false }, merged = { draft: false, merged: true };
- assert.equal(gate("land", auto, { ownRepo: true, pull: listed }), "human", "listo a mano en GitHub: el primer efecto es el merge humano de omi-code");
- assert.equal(gate("land", auto, { pull: listed }), "unknown", "afuera, el merge auto depende de la readiness que se lee después");
- assert.equal(gate("land", auto, { s: ready, ownRepo: true, pull: draft }), "auto", "vuelto a draft: ready corre solo aunque OMI lo haya marcado antes");
- assert.equal(gate("land", auto, { ownRepo: true, pull: merged }), "auto", "mergeado afuera: registrarlo no es un efecto que pregunte");
- assert.equal(gate("land", config(), { ownRepo: true, pull: draft }), "human", "land.mode ask pregunta igual");
+ assert.equal(gate("land", auto, { pull: listed }), "unknown", "listo a mano en GitHub: el merge auto depende de la readiness que se lee después");
+ assert.equal(gate("land", auto, { s: ready, pull: draft }), "auto", "vuelto a draft: ready corre solo aunque OMI lo haya marcado antes");
+ assert.equal(gate("land", auto, { pull: merged }), "auto", "mergeado afuera: registrarlo no es un efecto que pregunte");
+ assert.equal(gate("land", config(), { pull: draft }), "human", "land.mode ask pregunta igual");
 });
 
 test("Ship: el primer destino pendiente decide; sin efecto o sin conectar se pregunta aparte", () => {
@@ -91,7 +87,6 @@ test("Ship: el primer destino pendiente decide; sin efecto o sin conectar se pre
  assert.equal(gate("ship", config(b => { b.ship = { status: "configured", targets: [release("release", "ask")] }; })), "human");
  assert.equal(gate("ship", config(b => { b.ship = { status: "configured", targets: [release("release", "auto")] }; })), "auto");
  assert.equal(gate("ship", config(b => { b.ship = { status: "configured", targets: [dispatched("auto")] }; })), "auto");
- assert.equal(gate("ship", config(b => { b.ship = { status: "configured", targets: [dispatched("auto")] }; }), { ownRepo: true }), "human");
  assert.equal(gate("ship", config(b => { b.ship = { status: "configured", targets: [omi("tag")] }; })), "unknown", "OMI tag/direct corta antes de cualquier sí");
  assert.equal(gate("ship", config(b => { b.ship = { status: "configured", targets: [omi("observe")] }; })), "auto");
  const both = config(b => { b.ship = { status: "configured", targets: [release("release", "auto"), release("mirror", "ask")] }; });
@@ -108,5 +103,5 @@ test("el predicado es puro y cubre todas las acciones del selector", () => {
  for (const action of Object.keys(all) as ContinuityAction[]) assert.ok(["human", "auto", "unknown"].includes(gate(action, block, { s, pushPolicy: "ask" })));
  assert.equal(JSON.stringify({ block, s }), before);
  assert.equal(gate("review", block, { s: { ...s, stage: "review" } }), "human");
- assert.equal(firstEffectGate({ action: "land", config: block, lifecycle: { status: "disabled" }, ownRepo: false, pushPolicy: undefined }), "unknown", "sin lifecycle no hay etapa que predecir");
+ assert.equal(firstEffectGate({ action: "land", config: block, lifecycle: { status: "disabled" }, pushPolicy: undefined }), "unknown", "sin lifecycle no hay etapa que predecir");
 });

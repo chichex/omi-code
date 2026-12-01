@@ -46,8 +46,6 @@ export interface LifecyclePorts {
 	ghaReview?: (state: WorkflowV2, operationId: string) => { request: GhaReviewRequest; ports: GhaReviewPorts } | undefined;
 	omi?: (ctx: ExtensionContext) => { runtime: ToolRuntime; fetch?: typeof fetch };
 }
-/** En este repo merge y dispatch son siempre de una persona: ninguna perilla auto los concede. */
-export const OWN_REPO = "chichex/omi-code";
 export const LIFECYCLE_COMMANDS = ["adopt", "review", "fix", "land", "ship"] as const;
 /** Un no de la persona: se informa, no es un error ni deja efectos. */
 export class LifecycleDeclined extends Error {}
@@ -111,8 +109,8 @@ function retryOf(s: EnabledLifecycle, kind: OperationKind, targetId: string | nu
 export function newIntent(s: EnabledLifecycle, kind: OperationKind, targetId: string | null = null): LifecycleIntent {
 	const id = randomUUID(); return { id: `${kind}:${id}`, key: `${kind}:${id}`, kind, subjectId: currentSubject(s).id, targetId, correlationId: id, retryOf: retryOf(s, kind, targetId) };
 }
-/** El merge es de la persona si Land no es auto, en este repo, o si es el retry de un merge fallido: nunca se reusa ni se automatiza la decisión vieja. */
-export const landIsHuman = (auto: boolean, repo: string, retryOf: string | null): boolean => !auto || repo === OWN_REPO || retryOf !== null;
+/** El merge es de la persona si Land no es auto o si es el retry de un merge fallido: nunca se reusa ni se automatiza la decisión vieja. */
+export const landIsHuman = (auto: boolean, retryOf: string | null): boolean => !auto || retryOf !== null;
 /** `chain`: el sí de continuidad ask pendiente de la etapa. Lo resuelve este diálogo si pregunta; si no, se pregunta aparte. */
 export interface DecideOptions { mode: "ask" | "auto" | undefined; human?: boolean; effectHash?: string; activity?: LifecycleActivityControls; chain?: ChainConsent | undefined }
 /** ask (o un efecto que siempre es humano) pregunta; auto sólo avisa. Esperar a la persona no gasta tiempo activo. */
@@ -164,7 +162,7 @@ export async function adoptLifecycle(session: DevelopmentSession, ctx: Extension
 	// PR, rama, base y HEAD del trabajo: la lectura de GitHub de abajo exige los mismos antes de adoptar.
 	const title = `Habilitar Review, Land y Ship en el PR #${pr.number}`;
 	const description = [`PR #${pr.number} · ${state.checkout.branch} → ${pr.base} · HEAD ${pr.head.slice(0, 12)}`, "", "Configuración aceptada:", lifecycleDiff(undefined, pin.accepted.block, pin.key), "",
-		`${consent ? "" : afterManualAdopt(pin.accepted.block.continuity?.review)}Review, correcciones, push, merge y Ship piden su propio permiso según esta configuración (ask pregunta antes). En chichex/omi-code merge y dispatch son siempre humanos.`].join("\n");
+		`${consent ? "" : afterManualAdopt(pin.accepted.block.continuity?.review)}Review, correcciones, push, merge y Ship piden su propio permiso según esta configuración (ask pregunta antes).`].join("\n");
 	if (consent?.pending) {
 		if (!(await consent.confirmEffect(title, description))) throw new LifecycleDeclined(`${title}: no. No se habilitó nada.`);
 		// El sí vale para la configuración mostrada: si cambió mientras esperaba, no se adopta con otra.
@@ -238,7 +236,7 @@ export async function reviewLifecycle(session: DevelopmentSession, ctx: Extensio
 	const dispatch = provider.kind === "gha";
 	await operate(session, ctx, intent,
 		activity => decide(session, ctx, intent, s, `Review del PR #${subject.number}`, `${provider.kind === "github" ? `Lee reviews, comentarios y checks de GitHub (${provider.reviewers.join(", ")})` : provider.kind === "local" ? `Revisor aislado con ${model?.provider}/${model?.id} sobre el diff fijo` : `Dispara ${provider.workflow}@${provider.ref} (workflow_dispatch) y espera su recibo`} para HEAD ${subject.headSha.slice(0, 12)}. Consume 1 intento del presupuesto.`,
-			{ mode: config.review.mode, human: dispatch && s.root.repo === OWN_REPO, activity, chain }),
+			{ mode: config.review.mode, activity, chain }),
 		async reserved => {
 			if (provider.kind === "gha") {
 				const out = await ghaReviewOutcome(session, reserved, intent.id, githubClient(session, reserved), "dispatch");
@@ -296,7 +294,7 @@ export async function landLifecycle(session: DevelopmentSession, ctx: ExtensionC
 	const intent = newIntent(s, "land"); let merged: unknown;
 	const description = [...readiness.attention.flatMap(reason => [`${reason}.`, ""]), `${client.repo} PR #${subject.number} · ${config.land.method} · HEAD ${subject.headSha.slice(0, 12)} → ${subject.base}`, `Checks: ${observed.facts.checks.map(c => `${c.context} ${c.state}`).join(", ") || "ninguno"}`, `Reviews: ${observed.facts.reviews.map(r => `${r.user?.login ?? "?"} ${r.state}`).join(", ") || "ninguna"}`, "", "Mergear integra el cambio; no lo entrega. Ship se verifica después."].join("\n");
 	try {
-		await operate(session, ctx, intent, activity => decide(session, ctx, intent, s, `Mergear el PR #${subject.number}`, description, { mode: config.land.mode, human: landIsHuman(readiness.auto, s.root.repo, intent.retryOf), effectHash: readiness.hash, activity, chain }),
+		await operate(session, ctx, intent, activity => decide(session, ctx, intent, s, `Mergear el PR #${subject.number}`, description, { mode: config.land.mode, human: landIsHuman(readiness.auto, intent.retryOf), effectHash: readiness.hash, activity, chain }),
 			async reserved => {
 				const result = await landPullRequest(reserved, intent.id, { ...(session.githubRunner ? { runner: session.githubRunner } : {}), signal, beforeLand: async () => {},
 					readFacts: async () => { const again = await readGitHubLand(client, reserved, { signal, ...(session.githubRunner ? { runner: session.githubRunner } : {}) }); return again.status === "observed" ? again.facts : undefined; },

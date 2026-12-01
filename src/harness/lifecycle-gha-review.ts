@@ -129,8 +129,6 @@ export async function startGhaReview(original: unknown, input: unknown, ports: G
  lifecycleAssert(pin && provider?.kind === "gha" && provider.workflow.replace(/^\.github\/workflows\//, "") === request.workflow.path.split("/").at(-1) && provider.ref === request.workflow.ref && request.repo === lifecycle.root.repo, "workflow/ref/repo no configurado para esta operación");
  const decision = lifecycle.decisions.find(d => d.id === op.decisionId);
  lifecycleAssert(decision, "falta decisión host");
- // Restricción inalterable de ESTE repo; ni recipe:auto ni review:auto conceden este permiso.
- lifecycleAssert(request.repo !== "chichex/omi-code" || decision.source === "person", "omi-code exige confirmación humana/persona para dispatch");
  lifecycleAssert(typeof ports.beforeDispatch === "function", "falta gate host vivo antes del dispatch");
  await ports.beforeDispatch(request); ports.signal.throwIfAborted();
  lifecycleAssert(Number.isInteger(ports.timeoutSeconds) && ports.timeoutSeconds >= 60 && ports.timeoutSeconds <= 7200, "timeout de review inválido antes de dispatch");

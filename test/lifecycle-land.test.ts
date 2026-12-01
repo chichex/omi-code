@@ -80,7 +80,8 @@ test("auto exige Ship conocido y riesgo de host verificable, no etiqueta del mod
  r = shipKnown(r); assert.equal(landReadiness(r, facts(), risk(r)).auto, true);
  assert.equal(landReadiness(r, facts(), { ...risk(r), source: "model" }).auto, false);
  assert.equal(landReadiness(r, facts(), { ...risk(r), risk: "high" }).ready, false);
- const own = shipKnown(workflow("auto", "chichex/omi-code")); assert.equal(landReadiness(own, facts("chichex/omi-code"), risk(own)).auto, false);
+ // Sin regla fija por repo (#115): omi-code mergea solo con la misma configuración que cualquier otro.
+ const own = shipKnown(workflow("auto", "chichex/omi-code")); assert.equal(landReadiness(own, facts("chichex/omi-code"), risk(own)).auto, true);
 });
 
 function reserved(repository = repo, source: "person" | "policy" = "person") {
@@ -109,7 +110,8 @@ test("sin permiso vivo o con facts cambiados durante confirmación no hay mutaci
   p.readFacts = async () => { const f = facts(); if (reads++ > 0) { if (problem === "head") f.headSha = "d".repeat(40); if (problem === "rules") f.protection.requiredReviewCount = 2; } return f; };
   await assert.rejects(landPullRequest(r, "land1", p)); assert.equal(p.runner.commands.length, 0); assert.equal(p.claims(), 0);
  }
- const own = reserved("chichex/omi-code", "policy"), p = ports(own); await assert.rejects(landPullRequest(own, "land1", p), /persona|humana/); assert.equal(p.runner.commands.length, 0);
+ // omi-code no tiene regla fija (#115): una decisión de política con auto-Land válido mergea como en cualquier repo.
+ const own = reserved("chichex/omi-code", "policy"), p = ports(own); assert.equal((await landPullRequest(own, "land1", p)).status, "merged"); assert.equal(p.runner.commands.length, 1);
 });
 
 test("lecturas reales Land por transporte fake verifican autor/permisos/base/local y no piden reviewers inventados", async () => {

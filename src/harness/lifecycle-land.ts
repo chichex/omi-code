@@ -52,7 +52,7 @@ export function landReadiness(original: unknown, observed: unknown, witness: unk
   lifecycleAssert(!result.riskExceeded, "la receta es de riesgo alto y Land acepta hasta riesgo bajo (land.maxRisk)");
   result.ready = true; const holds = landSecurityHolds(state, risk, subject.contentHash), hold = holds.join(". "); result.attention = holds;
   const held = !!hold && config.land.maxRisk !== "high-despite-warnings";
-  result.auto = !held && config.land.mode === "auto" && config.ship.status !== "unconfigured" && f.repo !== "chichex/omi-code" && risk.source !== "model" && !!risk.authorityHash;
+  result.auto = !held && config.land.mode === "auto" && config.ship.status !== "unconfigured" && risk.source !== "model" && !!risk.authorityHash;
   result.hash = landSnapshotHash(state, f, risk);
   result.summary = JSON.stringify({ ...(hold ? { attention: hold } : {}), objective: state.recipe?.objective, scope: state.recipe?.scope, outOfScope: state.recipe?.outOfScope, repo: f.repo, pr: f.number, headSha: f.headSha, baseSha: f.baseSha, base: subject.base, method: config.land.method,
    checks: f.checks, reviews: f.reviews.map(({ id, user, state, commit_id }) => ({ id, reviewer: user?.login, state, headSha: commit_id })), findings: s.ledger, warnings: state.reviews.filter(r => r.verdict !== "pass"), risk,

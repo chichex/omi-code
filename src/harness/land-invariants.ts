@@ -18,7 +18,6 @@ export function validateLandFacts(s: EnabledLifecycle): void {
  for (const op of s.operations) if (op.landRequest) {
   const r = op.landRequest, sub = s.subjects.find(x => x.id === op.subjectId), ready = snapshots.find(x => x.hash === r.snapshotHash), pin = s.pins.find(p => p.accepted.blockHash === op.configHash), decision = s.decisions.find(d => d.id === op.decisionId);
   requireFact(op.kind === "land" && sub && pin && ready && ready.subjectId === sub.id && r.subjectId === sub.id && r.repo === sub.repo && r.pr === sub.number && r.headSha === sub.headSha && r.baseSha === sub.baseSha && r.branch === sub.branch && r.base === sub.base && r.method === pin.accepted.block.land.method && r.base === pin.accepted.block.land.base && r.configHash === op.configHash && r.correlationId === op.correlationId && decision?.effectHash === r.snapshotHash, "request/decisión de otro PR/SHA/snapshot");
-  requireFact(s.root.repo !== "chichex/omi-code" || decision.source === "person", "merge omi-code exige persona");
  }
  for (const merge of s.merges ?? []) {
   const before = s.subjects.find(x => x.id === merge.subjectId), after = s.subjects.find(x => x.id === merge.mergedSubjectId);

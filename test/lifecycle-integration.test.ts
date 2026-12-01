@@ -452,9 +452,9 @@ test("hueco b · Land incierto con el PR abierto: se cierra como fallido y el re
  const [first, second] = await op("land"); assert.equal(first?.status === "confirmed" && first.receipt.outcome, "failed"); assert.equal(second?.retryOf, first?.id); assert.equal(second?.status === "confirmed" && second.receipt.outcome, "succeeded");
  assert.equal(mergePrompts(), 2, "el merge pidió otra vez el sí"); assert.equal(puts(), 2); assert.equal(enabled(await f.state()).decisions.filter(d => d.kind === "land").length, 2);
 });
-test("hueco b · el merge de un retry siempre es de la persona, aunque Land diga auto; sin retry, la regla de siempre", () => {
- assert.equal(landIsHuman(true, "acme/app", null), false); assert.equal(landIsHuman(true, "acme/app", "land:previo"), true);
- assert.equal(landIsHuman(false, "acme/app", null), true); assert.equal(landIsHuman(true, "chichex/omi-code", null), true);
+test("hueco b · el merge de un retry siempre es de la persona, aunque Land diga auto; sin retry, la regla de siempre en cualquier repo", () => {
+ assert.equal(landIsHuman(true, null), false); assert.equal(landIsHuman(true, "land:previo"), true);
+ assert.equal(landIsHuman(false, null), true);
 });
 test("hueco b · Ready incierto con el PR todavía en draft: se cierra como fallido y vuelve a marcarse listo con su sí", async t => {
  const { f, gh, op } = await readyToLand(t); gh.drop.ready = true; await f.command("land");

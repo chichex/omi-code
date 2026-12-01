@@ -13,7 +13,7 @@ import { verifyOmiShip } from "../harness/lifecycle-omi-ship.ts";
 import { tuiGuard } from "../guardrails/surfaces.ts";
 import { pendingShipTargets } from "../harness/lifecycle-continuity-gates.ts";
 import type { DevelopmentSession } from "./development-session.ts";
-import { currentSubject, decide, enabledWork, freshPin, githubClient, newIntent, OWN_REPO } from "./development-lifecycle.ts";
+import { currentSubject, decide, enabledWork, freshPin, githubClient, newIntent } from "./development-lifecycle.ts";
 import type { ChainConsent } from "./development-lifecycle-chain.ts";
 import { askDeployedVersion } from "./development-question-inputs.ts";
 
@@ -54,8 +54,7 @@ export async function shipLifecycle(session: DevelopmentSession, ctx: ExtensionC
 			const provider = target.provider;
 			if (provider.kind === "omi" && provider.mode !== "observe") throw new Error(`Ship OMI ${provider.mode} (publicar/desplegar) no está conectado: desplegá con omi y verificá con un destino observe.`);
 			const now = enabledWork(session, ctx).s, intent = newIntent(now, "ship", target.id);
-			const human = provider.kind === "gha" && provider.mode === "dispatch" && now.root.repo === OWN_REPO;
-			const decision = await decide(session, ctx, intent, now, `Ship ${target.id}`, `${describe(target)}\nMerge ${subject.mergedSha.slice(0, 12)} · intento ${now.budget.attemptsUsed + 1}/${config.budget.maxAttempts}. Sin recibo y provenance no hay entrega.`, { mode: target.mode, human, chain });
+			const decision = await decide(session, ctx, intent, now, `Ship ${target.id}`, `${describe(target)}\nMerge ${subject.mergedSha.slice(0, 12)} · intento ${now.budget.attemptsUsed + 1}/${config.budget.maxAttempts}. Sin recibo y provenance no hay entrega.`, { mode: target.mode, chain });
 			const reserved = await session.update(ctx, saved => {
 				if (saved.lifecycle.status !== "enabled") throw new Error("lifecycle deshabilitado");
 				return { ...saved, lifecycle: reserveLifecycleOperation(saved.lifecycle, intent, decision, session.owner, session.now()) };

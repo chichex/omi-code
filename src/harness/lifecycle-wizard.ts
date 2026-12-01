@@ -6,7 +6,7 @@ const KEEP = "Mantener continuidad actual", CONFIGURE = "Configurar continuidad"
 const MODES = { "Preguntar antes (ask)": "ask", "Automático (auto)": "auto", "Manual (comando explícito)": "manual" } as const;
 const STAGES = ["entry", "review", "fix", "land", "ship"] as const;
 const NAMES = { entry: "Entrada tras draft", review: "Review", fix: "Fix", land: "Land", ship: "Ship" };
-export const CONTINUITY_NOTICE = "Continuidad no autoriza efectos: push conserva autoridad Foundations independiente; merge y dispatch siguen siendo humanos en omi-code. Guardar no inicia acciones; deshabilitar sólo afecta acciones futuras, no revierte efectos remotos.";
+export const CONTINUITY_NOTICE = "Continuidad no autoriza efectos: push conserva autoridad Foundations independiente; merge y dispatch siguen su configuración. Guardar no inicia acciones; deshabilitar sólo afecta acciones futuras, no revierte efectos remotos.";
 const choice = (answers: QuestionAnswer[], id: string) => answers.find(a => a.id === id)?.options[0];
 /** Pregunta cerrada del wizard: la primera opción es la recomendada y no hay texto libre. */
 export function question(id: string, header: string, prompt: string, options: [string, string][]): Question {
