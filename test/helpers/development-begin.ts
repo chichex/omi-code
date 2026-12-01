@@ -13,7 +13,7 @@ import { tempDir, testIo } from "./io.ts";
 import { emitLikePi } from "./pi-events.ts";
 import type { KbClient } from "../../src/tui/kb-client.ts";
 import { foundationsDir } from "../../src/harness/foundations-trust.ts";
-import type { FoundationsPolicy } from "../../src/harness/foundations.ts";
+import type { FoundationsBlock, FoundationsPolicy } from "../../src/harness/foundations.ts";
 import { acceptFoundations } from "./foundations.ts";
 import { answerCustom, KEYS } from "./questions.ts";
 
@@ -24,7 +24,7 @@ const TRIAGE = JSON.stringify({ type: "fix", summary: "Corregir el valor", ratio
 const ASSESSMENT = { scope: "crosscutting", impact: "local-behavior", reversible: "yes", verification: "clear", risk: "low", riskAreas: [], rationale: "Requiere seguimiento de varios puntos." };
 
 /** `foundations`: una revisión aceptada con esas políticas. Sin ella, vale el default: nada pregunta. */
-export async function beginFixture(t: TestContext, options: { args?: readonly string[]; trusted?: boolean; authenticated?: boolean; persistent?: boolean; busy?: boolean; noMain?: boolean; kb?: KbClient; foundations?: FoundationsPolicy; classifyTimeoutMs?: number; mode?: "tui" | "rpc"; profileModels?: { provider: string; id: string; name: string }[]; unauthenticatedProvider?: string } = {}) {
+export async function beginFixture(t: TestContext, options: { args?: readonly string[]; trusted?: boolean; authenticated?: boolean; persistent?: boolean; busy?: boolean; noMain?: boolean; kb?: KbClient; foundations?: FoundationsPolicy; foundationsExtra?: Partial<Pick<FoundationsBlock, "reglas" | "intentos">>; classifyTimeoutMs?: number; mode?: "tui" | "rpc"; profileModels?: { provider: string; id: string; name: string }[]; unauthenticatedProvider?: string } = {}) {
 	const home = await realpath(await tempDir(t)); const root = join(home, "repo"); await mkdir(root); const sessions = join(home, "sessions");
 	const profiles = developmentProfiles(home);
 	const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -69,7 +69,7 @@ export async function beginFixture(t: TestContext, options: { args?: readonly st
 		}
 		throw new Error(`Llamada remota no prevista: ${args.join(" ")}`);
 	} };
-	if (options.foundations) await acceptFoundations(foundationsDir(home), options.foundations, options.kb ? { kbUrl: options.kb.url } : {});
+	if (options.foundations) await acceptFoundations(foundationsDir(home), options.foundations, { ...(options.kb ? { kbUrl: options.kb.url } : {}), ...(options.foundationsExtra ? { extra: options.foundationsExtra } : {}) });
 	const queue: { instance: Instance; text: string }[] = [];
 	let current: Instance;
 	async function attach(manager: SessionManager): Promise<Instance> {

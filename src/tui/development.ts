@@ -115,7 +115,7 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 			try {
 				outcome = await beginDevelopment(ctx, { origin: ticket.origin, request: ticket.request }, {
 					runner: session.runner, offline: session.offline, signal: session.lifecycle.signal, now: session.now, loader: session.loader,
-					sessionDir: cli.sessionDir, profiles, startHere: () => startHere(ctx), triagePolicy: (context) => session.foundations.triage(context),
+					sessionDir: cli.sessionDir, profiles, startHere: () => startHere(ctx), triagePolicy: (context) => session.foundations.triage(context), rules: (context) => session.foundations.rules(context),
 					...(deps.classifyTimeoutMs === undefined ? {} : { classifyTimeoutMs: deps.classifyTimeoutMs }),
 					// Foundations se decide recién acá: después de las guardas sin efectos y antes del sí del arranque.
 					// Si la persona ya eligió el harness en la TUI (needs-info), esa elección es el sí: no se pregunta dos veces.
