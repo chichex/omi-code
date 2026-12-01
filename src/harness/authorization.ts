@@ -29,7 +29,8 @@ export function commandAuthorization(state: Workflow, command: string, policy: C
 	const checked = checkBlock(policy.block);
 	if ("reason" in checked) return "auto";
 	// Sin reglas no hay patrón que contrastar: lo compuesto tampoco pregunta (pedido del dueño, 2026-11-24).
-	if (!checked.block.confirmar.length) return "auto";
+	// «No preguntar ninguno» (#115) apaga las reglas sin borrarlas: vale lo mismo que la lista vacía.
+	if (!checked.block.confirmar.length || checked.block.confirmar_apagado) return "auto";
 	if (!isSimpleCommand(command)) return "ask";
 	// Gana sobre una regla: la persona eligió no volver a preguntar por ese prefijo en este repo (2026-11-24).
 	if (policy.allow?.some((prefix) => matchesAllowedPrefix(prefix, command))) return "allowed";

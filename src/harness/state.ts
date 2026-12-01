@@ -44,11 +44,12 @@ function requireCondition(condition: unknown, message: string): asserts conditio
 function nonempty(value: string): boolean { return typeof value === "string" && value.trim().length > 0; }
 function validate(state: Workflow): WorkflowV2 { return parseWorkflow(JSON.stringify(state)); }
 
-export function createWorkflow(source: Workflow["source"], checkout: Workflow["checkout"], id: string, at: string): WorkflowV2 {
+/** `maxRounds`: las vueltas antes del PR que fija Intentos (#115); sin él, las 3 de siempre. */
+export function createWorkflow(source: Workflow["source"], checkout: Workflow["checkout"], id: string, at: string, maxRounds = 3): WorkflowV2 {
  requireCondition(nonempty(at), "falta fecha");
  return validate({ version: 2, lifecycle: { status: "disabled" }, pullRequest: null, publicationFormat: 1, id, revision: 0, source: { ...source, hash: sourceHash(source.title, source.body) }, checkout: { ...checkout },
   phase: "explore", status: "active", blockedReason: "", activity: "Explorar el issue", exploration: null, inferences: [], recipe: null,
-  diagnosis: null, spec: null, steps: [], evidence: [], reviews: [], round: 0, maxRounds: 3, approval: null, publication: { status: "none" }, attempts: [], agreements: [], history: [] });
+  diagnosis: null, spec: null, steps: [], evidence: [], reviews: [], round: 0, maxRounds, approval: null, publication: { status: "none" }, attempts: [], agreements: [], history: [] });
 }
 
 export function recipeApprovalHash(state: Workflow): string {

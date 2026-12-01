@@ -14,6 +14,7 @@ import { landSecurityHolds } from "./land-security.ts";
 export { landPullRequest } from "./land-operation.ts";
 // attention: motivos por los que el merge pide el sí de la persona aunque Land diga auto; no lo bloquean.
 // riskExceeded: lo único que faltó es que land.maxRisk acepte el riesgo de la receta (todo lo anterior se cumplió).
+// Con maxRisk high-despite-warnings los avisos de seguridad siguen en attention, pero no sacan el merge automático.
 export interface LandReadiness { ready: boolean; auto: boolean; riskExceeded: boolean; reasons: string[]; attention: string[]; summary: string; hash: string }
 function approvalFacts(f: LandFacts, configured: string[], required: number): boolean {
  const { valid, latest, forHead } = effectiveGitHubReviews(f.reviews, f.headSha); if (!valid) return false;
@@ -47,10 +48,11 @@ export function landReadiness(original: unknown, observed: unknown, witness: unk
   }), "nuevo comentario/hallazgo sin disposición en ledger");
   lifecycleAssert(risk.scopeHash === recipeApprovalHash(state) && risk.risk !== "unknown", "riesgo/alcance desconocido");
   // Último assert: si falla, es lo único que falta. Los anteriores cortan antes y no lo marcan.
-  result.riskExceeded = risk.risk === "high" && config.land.maxRisk !== "high";
+  result.riskExceeded = risk.risk === "high" && config.land.maxRisk === "low";
   lifecycleAssert(!result.riskExceeded, "la receta es de riesgo alto y Land acepta hasta riesgo bajo (land.maxRisk)");
   result.ready = true; const holds = landSecurityHolds(state, risk, subject.contentHash), hold = holds.join(". "); result.attention = holds;
-  result.auto = !hold && config.land.mode === "auto" && config.ship.status !== "unconfigured" && f.repo !== "chichex/omi-code" && risk.source !== "model" && !!risk.authorityHash;
+  const held = !!hold && config.land.maxRisk !== "high-despite-warnings";
+  result.auto = !held && config.land.mode === "auto" && config.ship.status !== "unconfigured" && f.repo !== "chichex/omi-code" && risk.source !== "model" && !!risk.authorityHash;
   result.hash = landSnapshotHash(state, f, risk);
   result.summary = JSON.stringify({ ...(hold ? { attention: hold } : {}), objective: state.recipe?.objective, scope: state.recipe?.scope, outOfScope: state.recipe?.outOfScope, repo: f.repo, pr: f.number, headSha: f.headSha, baseSha: f.baseSha, base: subject.base, method: config.land.method,
    checks: f.checks, reviews: f.reviews.map(({ id, user, state, commit_id }) => ({ id, reviewer: user?.login, state, headSha: commit_id })), findings: s.ledger, warnings: state.reviews.filter(r => r.verdict !== "pass"), risk,

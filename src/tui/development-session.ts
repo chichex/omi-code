@@ -12,6 +12,7 @@ export interface ObservationOrigin { id: string; source: string; epoch: number; 
 import type { ProfileStage } from "../harness/model-profiles.ts";
 import type { ReadReceipt } from "../harness/references.ts";
 import { createWorkflow, recipeApprovalHash, transition, type WorkflowEvent } from "../harness/state.ts";
+import { roundsBeforePr } from "../harness/process-rules.ts";
 import { readWorkflow, updateWorkflow } from "../harness/store.ts";
 import { inspectCheckout } from "../harness/git.ts";
 import { readIssueSource } from "../harness/github.ts";
@@ -188,7 +189,9 @@ export class DevelopmentSession {
 		// El pedido se cita en el PR draft: si no entra, nunca se podrá publicar.
 		try { renderWorkflowArtifact(createWorkflow(source, checkout, "preview", this.now())); }
 		catch { throw new Error("El pedido es demasiado grande para citarlo en el PR draft de GitHub; acotá el issue antes de iniciar"); }
-		this.state = await updateWorkflow(checkout, source.number, undefined, () => createWorkflow(source, checkout, randomUUID(), this.now()));
+		// Intentos (#115) fija las vueltas antes del PR del trabajo nuevo; sin configurar, las 3 de siempre.
+		const rounds = roundsBeforePr(await this.foundations.rules(ctx));
+		this.state = await updateWorkflow(checkout, source.number, undefined, () => createWorkflow(source, checkout, randomUUID(), this.now(), rounds));
 		this.anchor(); this.emit();
 	}
 	async apply(event: WorkflowEvent, ctx: ExtensionContext, pending?: { revision: number; guard: () => void }): Promise<Workflow> {

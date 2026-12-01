@@ -78,7 +78,8 @@ export const LifecycleConfigSchema = Type.Object({
  corrections: Type.Object({ mode: Mode, maxRounds: Count }, closed),
  land: Type.Object({
   mode: Mode, base: Ref, method: Type.Union([Type.Literal("squash"), Type.Literal("merge"), Type.Literal("rebase")]),
-  maxRisk: Type.Union([Type.Literal("low"), Type.Literal("high")]),
+  // high-despite-warnings: también riesgo alto, y los avisos de seguridad de land-security.ts no le sacan el merge automático.
+  maxRisk: Type.Union([Type.Literal("low"), Type.Literal("high"), Type.Literal("high-despite-warnings")]),
   requiredChecks: Type.Array(Type.Object({ context: text(1000), appId: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }) }, closed), { maxItems: 1000 }),
  }, closed),
  ship: Ship,
