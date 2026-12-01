@@ -6,23 +6,17 @@ import type { ReviewTuning } from "../harness/lifecycle-detect.ts";
 import { reviewCandidates } from "../harness/lifecycle-recommendations.ts";
 import type { GhaReviewEffort, GhaReviewModel, LifecycleConfig, LifecycleReviewProvider } from "../harness/lifecycle-schema.ts";
 import { applyReviewProvider, applyReviewTimeout } from "../harness/process-knobs.ts";
-import { minutes, MODEL_LABELS } from "../harness/process-summary.ts";
+import { minutes, MODEL_LABELS, reviewerText, reviewWorkflowName } from "../harness/process-summary.ts";
 import { askAll, askOne, type Ask, type Choice, type OneOf } from "./development-process-ask.ts";
 import type { ProcessBlock, ProcessDraft, ProcessFacts } from "./development-process-draft.ts";
 
 const LOCAL = "local", PEOPLE = "github";
 const LOGIN = /^[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?$/;
-const workflowName = (workflow: string) => workflow.replace(/^\.github\/workflows\//, "");
-const ghaKey = (workflow: string) => `gha:${workflowName(workflow)}`;
+const ghaKey = (workflow: string) => `gha:${reviewWorkflowName(workflow)}`;
 const MODELS: readonly GhaReviewModel[] = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1"];
 const EFFORTS: readonly GhaReviewEffort[] = ["high", "xhigh", "max"];
 const DEFAULT = "Default del workflow";
 
-function reviewerText(provider: LifecycleReviewProvider): string {
-	if (provider.kind === "local") return "Revisor local";
-	if (provider.kind === "github") return `Personas en GitHub (${provider.reviewers.join(", ")})`;
-	return `GitHub Actions · ${workflowName(provider.workflow)} · modelo: ${provider.model ? MODEL_LABELS[provider.model] : "default del workflow"} · esfuerzo: ${provider.effort ?? "default del workflow"}`;
-}
 function reviewerPick(provider: LifecycleReviewProvider, facts: ProcessFacts, base: string): OneOf<string> {
 	const candidates = reviewCandidates(facts.detection);
 	const choices: Choice<string>[] = [
@@ -31,7 +25,7 @@ function reviewerPick(provider: LifecycleReviewProvider, facts: ProcessFacts, ba
 		{ label: "Personas en GitHub", description: "Espera la aprobación de los logins que elijas", value: PEOPLE },
 	];
 	const key = provider.kind === "gha" ? ghaKey(provider.workflow) : provider.kind === "github" ? PEOPLE : LOCAL;
-	return { id: "quien", header: "Quién", question: "¿Quién revisa el PR?", choices, current: { value: key, label: provider.kind === "gha" ? `GitHub Actions · ${workflowName(provider.workflow)}` : provider.kind === "github" ? "Personas en GitHub" : "Revisor local", description: reviewerText(provider) } };
+	return { id: "quien", header: "Quién", question: "¿Quién revisa el PR?", choices, current: { value: key, label: provider.kind === "gha" ? `GitHub Actions · ${reviewWorkflowName(provider.workflow)}` : provider.kind === "github" ? "Personas en GitHub" : "Revisor local", description: reviewerText(provider) } };
 }
 const minutesPick = (id: string, header: string, question: string, options: readonly number[], current: number): OneOf<number> => ({
 	id, header, question, choices: options.map((value) => ({ label: `${value} min`, description: value === options[0] ? "La espera de siempre" : `Espera ${value} minutos`, value: value * 60 })),
@@ -72,7 +66,7 @@ async function editReview(draft: ProcessDraft, facts: ProcessFacts, ask: Ask, ti
 	if (who === LOCAL) next = { kind: "local" };
 	else if (who === PEOPLE) next = { kind: "github", reviewers: [...new Set(await askLogins(ask, title, provider, facts.repo))] };
 	else {
-		const workflow = who.slice("gha:".length), same = provider.kind === "gha" && workflowName(provider.workflow) === workflow;
+		const workflow = who.slice("gha:".length), same = provider.kind === "gha" && reviewWorkflowName(provider.workflow) === workflow;
 		const tuning = reviewCandidates(facts.detection).find((candidate) => candidate.file === workflow)?.tuning;
 		const kept = same && provider.kind === "gha" ? { ...(provider.model ? { model: provider.model } : {}), ...(provider.effort ? { effort: provider.effort } : {}) } : {};
 		const chosen = tuning ? await askTuning(ask, title, workflow, tuning, kept) : kept;

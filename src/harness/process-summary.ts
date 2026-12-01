@@ -3,6 +3,7 @@
 // Los nombres de cada valor son también las opciones de /omi-foundations: la pregunta y el resumen dicen lo mismo.
 import { composePerillas } from "./foundations.ts";
 import { composeLifecyclePerillas, type LifecycleTarget } from "./lifecycle-config.ts";
+import type { LifecycleReviewProvider } from "./lifecycle-schema.ts";
 import { checkedProcess, PROCESS_STAGES, readStageChoice, type ProcessConfig, type ProcessStage, type StageReading } from "./process-config.ts";
 import { attemptsLabel, readAttempts, readCommands, readLandAllowance, readRules } from "./process-knobs.ts";
 
@@ -19,12 +20,17 @@ export const SHIP_STATUS_LABELS = { unconfigured: "Sin configurar", manual: "Man
 /** Una espera en minutos: 1200 s son «20 min». */
 export const minutes = (seconds: number): string => `${Math.round(seconds / 60)} min`;
 export interface ProcessRow { id: string; label: string; value: string }
-function reviewer(config: ProcessConfig): string {
-	const provider = config.lifecycle?.review.provider;
-	if (!provider) return "sin lifecycle";
-	if (provider.kind === "local") return "Revisor local";
-	if (provider.kind === "github") return `Personas en GitHub (${provider.reviewers.join(", ")})`;
-	return `GitHub Actions · ${provider.workflow} · modelo: ${provider.model ? MODEL_LABELS[provider.model] : "default del workflow"} · esfuerzo: ${provider.effort ?? "default del workflow"}`;
+/** El workflow sin `.github/workflows/`, como lo ofrece el bloque Review: «claude-review.yml». */
+export const reviewWorkflowName = (workflow: string): string => workflow.replace(/^\.github\/workflows\//, "");
+/** Quién revisa, en palabras. Una sola función: la puerta del bloque Review, el resumen del cambio y la pestaña OMI dicen
+ * lo mismo. Ejemplo: «GitHub Actions · claude-review.yml@main · modelo: Opus 5.5 · esfuerzo: xhigh». */
+export function reviewerText(provider: LifecycleReviewProvider): string {
+	switch (provider.kind) {
+		case "local": return "Revisor local";
+		case "github": return `Personas en GitHub (${provider.reviewers.join(", ")})`;
+		case "gha": return `GitHub Actions · ${reviewWorkflowName(provider.workflow)}@${provider.ref} · modelo: ${provider.model ? MODEL_LABELS[provider.model] : "default del workflow"} · esfuerzo: ${provider.effort ?? "default del workflow"}`;
+		default: { const unhandled: never = provider; throw new Error(`Revisor desconocido: ${JSON.stringify(unhandled)}`); }
+	}
 }
 /** El destino en palabras: GitHub Actions con su workflow y si dispara u observa, u OMI con servicio y ambiente. */
 export function targetLabel(target: LifecycleTarget): string {
@@ -52,7 +58,7 @@ export function describeProcess(original: ProcessConfig): ProcessRow[] {
 		{ id: "rules.incierta", label: "Autonomía · acción incierta", value: UNCERTAIN_LABELS[rules.incierta] },
 		{ id: "commands", label: "Comandos · confirmación", value: readCommands(config) === "none" ? "No preguntar ninguno" : `Reglas (${config.foundations.confirmar.length})` },
 		{ id: "commands.rules", label: "Comandos · reglas", value: config.foundations.confirmar.join(", ") || "ninguna" },
-		{ id: "review.provider", label: "Review · quién revisa", value: reviewer(config) },
+		{ id: "review.provider", label: "Review · quién revisa", value: lifecycle ? reviewerText(lifecycle.review.provider) : "sin lifecycle" },
 		{ id: "review.timeout", label: "Review · espera", value: lifecycle ? minutes(lifecycle.review.timeoutSeconds) : "sin lifecycle" },
 		{ id: "attempts", label: "Intentos", value: attemptsLabel(readAttempts(config)) },
 		{ id: "land.risk", label: "Land · riesgo", value: land ? LAND_LABELS[land] : "sin lifecycle" },

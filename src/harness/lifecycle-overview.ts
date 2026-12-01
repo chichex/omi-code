@@ -2,18 +2,9 @@
 // presupuesto y continuidad. Puro: no lee la KB, no acepta nada ni decide permisos.
 import type { LifecycleReading } from "./lifecycle-kb.ts";
 import { lifecycleMissing, type LifecycleOnboardingState } from "./lifecycle-onboarding.ts";
-import type { ContinuityMode, LifecycleConfig, LifecycleContinuity, LifecycleReviewProvider, LifecycleTarget } from "./lifecycle-schema.ts";
+import type { ContinuityMode, LifecycleConfig, LifecycleContinuity, LifecycleTarget } from "./lifecycle-schema.ts";
+import { reviewerText } from "./process-summary.ts";
 import type { LifecycleTrustReading } from "./lifecycle-trust.ts";
-
-/** Quién revisa: proveedor, workflow@ref y modelo efectivo (ausente, decide el workflow). */
-export function reviewProviderText(provider: LifecycleReviewProvider): string {
-	switch (provider.kind) {
-		case "local": return "revisor local aislado sobre el diff fijo";
-		case "github": return `reviews de GitHub · ${provider.reviewers.join(", ")}`;
-		case "gha": return `GitHub Actions · ${provider.workflow}@${provider.ref} · modelo: ${provider.model ?? "default del workflow"}${provider.effort ? ` · effort: ${provider.effort}` : ""}`;
-		default: { const unknown: never = provider; return unknown; }
-	}
-}
 
 export interface LifecycleOverview { state: LifecycleOnboardingState; reading: LifecycleReading; local: LifecycleTrustReading }
 type Shown = { block: LifecycleConfig; hash: string; source: "kb" | "local" };
@@ -90,7 +81,7 @@ function shipLines(ship: LifecycleConfig["ship"]): string[] {
 function configLines({ review, corrections, land, ship, budget }: LifecycleConfig): string[] {
 	return [
 		MODES,
-		`Review: ${review.mode} · ${reviewProviderText(review.provider)} · espera hasta ${duration(review.timeoutSeconds)}`,
+		`Review: ${review.mode} · ${reviewerText(review.provider)} · espera hasta ${duration(review.timeoutSeconds)}`,
 		`Correcciones: ${corrections.mode} · hasta ${count(corrections.maxRounds, "ronda", "rondas")}`,
 		`Land: ${land.mode} · base ${land.base} · ${land.method} · riesgo máximo ${land.maxRisk}`,
 		...(land.requiredChecks.length ? ["Checks requeridos:", ...land.requiredChecks.map((check) => `  ${check.context} · app ${check.appId}`)] : ["Checks requeridos: ninguno"]),

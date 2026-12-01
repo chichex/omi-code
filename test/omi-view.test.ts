@@ -16,6 +16,7 @@ import { assembleConfigSnapshot, lifecycleSnapshot, type ConfigView } from "../s
 import type { FoundationsPin, FoundationsReading } from "../src/tui/development-foundations.ts";
 import type { KbDoc } from "../src/tui/kb-client.ts";
 import { omiViewLines, type OmiSnapshot } from "../src/tui/workspace/omi-view.ts";
+import { reviewerText } from "../src/harness/process-summary.ts";
 
 const theme = { fg: (_role: string, value: string) => value, bold: (value: string) => value, style: (value: string) => value, getColorMode: () => "truecolor" } as unknown as Theme;
 const key = { kbUrl: "https://kb.test/mcp", product: "repo", repo: "test/repo" };
@@ -79,7 +80,8 @@ test("omi_view: LIFECYCLE muestra Review GHA con modelo, correcciones, Land con 
 		assert.ok(lines.every((line) => visibleWidth(line) <= width), `nada se pasa de ${width} columnas`);
 		const lifecycle = prose(section(lines, "LIFECYCLE")), continuity = prose(section(lines, "CONTINUIDAD"));
 		assert.match(lifecycle, new RegExp(`Estado: configurado · revisión ${lifecycleHash(fullConfig()).slice(0, 8)} · aceptada en esta máquina`));
-		assert.match(lifecycle, /Review: auto · GitHub Actions · claude-review\.yml@main · modelo: claude-sonnet-5-5 · espera hasta 30 min/);
+		assert.match(lifecycle, /Review: auto · GitHub Actions · claude-review\.yml@main · modelo: Sonnet 5\.5 · esfuerzo: default del workflow · espera hasta 30 min/);
+		assert.ok(lifecycle.includes(`Review: auto · ${reviewerText(fullConfig().review.provider)} ·`), "el mismo texto que la puerta del bloque Review y el resumen");
 		assert.match(lifecycle, /Correcciones: auto · hasta 3 rondas/);
 		assert.match(lifecycle, /Land: ask · base main · squash · riesgo máximo low/);
 		assert.match(lifecycle, /Checks requeridos: cierre · app 15368 claude-review · app 15368/);
@@ -117,12 +119,12 @@ test("omi_view: sin continuidad el trabajo para en el PR draft; Review local y d
 	const legacy = fullConfig((block) => { delete block.continuity; block.review.provider = { kind: "github", reviewers: ["ada", "bob"] }; block.review.mode = "ask"; block.review.timeoutSeconds = 1200; block.land.requiredChecks = []; block.ship = { status: "manual", targets: [] }; });
 	const lines = render(view({ lifecycle: legacy }));
 	const lifecycle = prose(section(lines, "LIFECYCLE")), continuity = prose(section(lines, "CONTINUIDAD"));
-	assert.match(lifecycle, /Review: ask · reviews de GitHub · ada, bob · espera hasta 20 min/);
+	assert.match(lifecycle, /Review: ask · Personas en GitHub \(ada, bob\) · espera hasta 20 min/);
 	assert.match(lifecycle, /Checks requeridos: ninguno/); assert.match(lifecycle, /Ship: manual \(sin destino verificable\)/);
 	assert.match(continuity, /^Deshabilitada: el trabajo para en el PR draft\. Para seguir con un PR draft: \/omi-work adopt\. Para configurarla: \/omi-foundations\.$/);
 	const local = fullConfig((block) => { block.review.provider = { kind: "local" }; block.ship = { status: "not-applicable", targets: [] }; });
 	const other = prose(section(render(view({ lifecycle: local })), "LIFECYCLE"));
-	assert.match(other, /Review: auto · revisor local aislado sobre el diff fijo/); assert.match(other, /Ship: no aplica/);
+	assert.match(other, /Review: auto · Revisor local · espera/); assert.match(other, /Ship: no aplica/);
 });
 
 // Un lifecycle aceptado con Ship sin configurar corre Review y Land: el estado no dice que termina en el PR draft.

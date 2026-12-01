@@ -7,7 +7,9 @@ import { checkBlock, foundationsHash, parseFoundations, renderFoundationsBlock, 
 import { defaultLifecycleConfig, defaultLifecycleTarget, lifecycleHash, parseLifecycleConfig, type LifecycleConfig } from "../src/harness/lifecycle-config.ts";
 import { applyPreset, applyStageChoice, processConfig, readAutonomy, readPreset, readStageChoice, withLifecycleDefaults, type ProcessConfig } from "../src/harness/process-config.ts";
 import { applyAttempts, applyCommands, applyGitHubReviewers, applyLandAllowance, applyRules, applyShipFailure, attemptsLabel, readAttempts, readCommands, readLandAllowance, readRules } from "../src/harness/process-knobs.ts";
-import { composeProcessPerillas, processChanges } from "../src/harness/process-summary.ts";
+import { composeProcessPerillas, describeProcess, processChanges, reviewerText } from "../src/harness/process-summary.ts";
+import { reviewBlock } from "../src/tui/development-process-review.ts";
+import type { ProcessFacts } from "../src/tui/development-process-draft.ts";
 import { LEGACY_RULES, operationRetries, processRules } from "../src/harness/process-rules.ts";
 import { commandAuthorization } from "../src/harness/authorization.ts";
 import { createWorkflow } from "../src/harness/state.ts";
@@ -173,4 +175,15 @@ test("Todo automático sin Intentos configurado: los reintentos son el «despué
 	assert.deepEqual(readAttempts(applyPreset(auto, "ask")), readAttempts(today), "Todo con tu sí vuelve a lo de siempre, como un repo sin reglas");
 	assert.equal(operationRetries(readRules(applyAttempts(auto, 5)), 2), 5, "con Intentos configurado manda ese número");
 	assert.deepEqual(readAttempts(applyAttempts(auto, 5)), { kind: "single", value: 5 });
+});
+
+// Review #118: una sola función para «quién revisa»; la puerta del bloque Review y el resumen dicen lo mismo.
+test("quién revisa: el mismo texto en la puerta del bloque Review y en el resumen", () => {
+	const gha = config(foundations(), lifecycle((block) => { block.review.provider = { kind: "gha", workflow: ".github/workflows/claude-review.yml", ref: "main", contract: "omi-review-v1", model: "claude-opus-5-5", effort: "xhigh" }; }));
+	const text = reviewerText(gha.lifecycle!.review.provider);
+	assert.equal(text, "GitHub Actions · claude-review.yml@main · modelo: Opus 5.5 · esfuerzo: xhigh");
+	assert.equal(describeProcess(gha).find((row) => row.id === "review.provider")?.value, text);
+	assert.equal(reviewBlock.today({ config: gha } as Parameters<typeof reviewBlock.today>[0], {} as ProcessFacts), `${text} · espera 20 min`);
+	assert.equal(reviewerText({ kind: "local" }), "Revisor local");
+	assert.equal(reviewerText({ kind: "github", reviewers: ["ada", "bob"] }), "Personas en GitHub (ada, bob)");
 });
