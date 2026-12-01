@@ -4,6 +4,7 @@ import { lifecycleAssert } from "./lifecycle-invariants.ts";
 export function currentLifecyclePin(s: EnabledLifecycle) {
  const pin = s.pins.find(p => p.accepted.blockHash === s.pinHash); lifecycleAssert(pin, "falta pin vigente"); return pin;
 }
+const FINISHING = new Set<OperationKind>(["ready", "land", "ship"]);
 const TARGET_KINDS = new Set<OperationKind>(["ship", "publish", "deploy", "promote", "rollback", "fix-forward", "fix-forward-push"]);
 const STAGES: Record<EnabledLifecycle["stage"], readonly OperationKind[]> = {
  review: ["review", "ready"], corrections: ["correction", "push"], ready: ["ready", "land"], land: ["land"],
@@ -14,8 +15,10 @@ export function lifecycleBudgetBlock(s: EnabledLifecycle, intent: LifecycleInten
  if (!s.currentSubject || intent.subjectId !== s.currentSubject) return "Falta sujeto actual adoptado";
  if (!STAGES[s.stage].includes(intent.kind)) return "Operación fuera de la etapa lifecycle";
  if (s.segments.some(segment => segment.mode !== "closed" && segment.owner !== owner)) return "Actividad interrumpida: reconciliar duración antes de otro proceso";
- if (s.budget.attemptsUsed >= block.budget.maxAttempts) return "Presupuesto global de intentos agotado";
- if (s.budget.activeMilliseconds >= block.budget.activeSeconds * 1000) return "Presupuesto de tiempo activo agotado";
+ // Cerrar no es reintentar (#115): ready, Land y Ship no gastan el tope; con Al rendirse = seguir la cadena llega hasta ahí.
+ const closing = FINISHING.has(intent.kind);
+ if (!closing && s.budget.attemptsUsed >= block.budget.maxAttempts) return "Presupuesto global de intentos agotado";
+ if (!closing && s.budget.activeMilliseconds >= block.budget.activeSeconds * 1000) return "Presupuesto de tiempo activo agotado";
  if (intent.kind === "correction" && s.budget.roundsUsed >= block.corrections.maxRounds) return "Se agotaron las rondas de corrección post-PR";
  if (intent.kind === "fix-forward" && s.budget.fixForwardPRsUsed >= block.budget.maxFixForwardPRs) return "Presupuesto fix-forward/PR de recuperación agotado";
  const subject = s.subjects.find(x => x.id === intent.subjectId);

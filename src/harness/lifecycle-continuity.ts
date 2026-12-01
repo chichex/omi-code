@@ -4,12 +4,16 @@ import type { LifecycleConfig, LifecycleContinuity, ContinuityMode } from "./lif
 import type { EnabledLifecycle, LifecycleState } from "./lifecycle-state-schema.ts";
 import type { SelectedPause } from "./continuity-pause.ts";
 import { stageOfOperation, unsettledOperation } from "./lifecycle-unsettled.ts";
+import { decidesAlone, keepsGoing, LEGACY_RULES, operationRetries, type ProcessRules } from "./process-rules.ts";
 
 export type ContinuityStage = keyof LifecycleContinuity;
 /** push publica la corrección ya verificada en el mismo PR; fix abre o confirma una ronda. Ambas son de la etapa fix. */
 export type ContinuityAction = "adopt" | "review" | "fix" | "push" | "land" | "ship";
 export type ContinuitySelection =
- | { kind: "action"; action: ContinuityAction; stage: ContinuityStage; mode: Exclude<ContinuityMode, "manual"> }
+ // doubt: la acción la eligió Dudas = decidir solo ante un hallazgo que pedía una persona (#115).
+ | { kind: "action"; action: ContinuityAction; stage: ContinuityStage; mode: Exclude<ContinuityMode, "manual">; doubt?: "human-required" }
+ // Al rendirse = seguir (#115): el host deja los hallazgos pendientes anotados para después y la cadena sigue hacia Land.
+ | { kind: "give-up"; reason: "rounds-exhausted" | "budget-exhausted"; stage: ContinuityStage }
  | { kind: "pause"; reason: SelectedPause; stage?: ContinuityStage }
  | { kind: "yield"; reason: "correction-model" }
  | { kind: "complete" };
@@ -22,6 +26,8 @@ export interface ContinuityInput {
  /** Hechos ya ingeridos por el host, incluso Review vacía. Un recibo solo no acredita la ingesta.
   * Efímero: restaurar una sesión no recrea esta señal. No es aprobación de Land. */
  reviewObserved: { operationId: string; subjectId: string } | null;
+ /** Dudas, Al rendirse e Intentos de Foundations (#115). Sin ellas, lo de siempre: frenar. */
+ rules?: ProcessRules | undefined;
 }
 const pause = (reason: SelectedPause): ContinuitySelection => ({ kind: "pause", reason });
 /** No materializa ni muta la configuración legacy. */
@@ -45,7 +51,32 @@ function currentDisposition(s: EnabledLifecycle, f: Finding): Finding["dispositi
  return disposition?.subjectId === s.currentSubject && disposition.observationHash === observation?.hash
   && disposition.observationSequence === f.observations.length ? disposition : undefined;
 }
-const settled = (s: EnabledLifecycle, f: Finding) => ["corrected", "refuted-with-evidence"].includes(currentDisposition(s, f)?.status ?? "");
+const settled = (s: EnabledLifecycle, f: Finding) => ["corrected", "refuted-with-evidence", "deferred"].includes(currentDisposition(s, f)?.status ?? "");
+/** Un hallazgo crítico entre los que quedan: con «seguir, salvo un blocker de security» frena. Post-PR los hallazgos no traen
+ * clase de seguridad: se toma la severidad crítica como su blocker. */
+const blockerLeft = (s: EnabledLifecycle) => s.ledger.some(f => !settled(s, f) && f.observations.at(-1)?.severity === "critical");
+/** Sin rondas o sin presupuesto: Al rendirse decide si frena o sigue hacia Land con los hallazgos anotados. */
+function giveUp(s: EnabledLifecycle, rules: ProcessRules, reason: "rounds-exhausted" | "budget-exhausted"): ContinuitySelection {
+ return keepsGoing(rules, blockerLeft(s)) ? { kind: "give-up", reason, stage: "land" } : pause(reason);
+}
+/** Intentos (#115): una operación que falló de forma confirmada se repite mientras queden reintentos. */
+function retryChain(s: EnabledLifecycle, op: EnabledLifecycle["operations"][number]): number {
+ let count = 0, current: typeof op | undefined = op;
+ while (current?.retryOf && count <= 100) { count++; current = s.operations.find(o => o.id === current?.retryOf); }
+ return count;
+}
+const RETRY_ACTION = { review: ["review", "review"], correction: ["fix", "fix"], push: ["push", "fix"], ready: ["land", "land"], land: ["land", "land"], ship: ["ship", "ship"] } as const;
+/** La última operación falló de forma confirmada y todavía le quedan Intentos: el host la repite. */
+export function retriesFailedOperation(s: EnabledLifecycle, rules: ProcessRules): boolean {
+ const op = s.operations.at(-1);
+ return !!op && op.status === "confirmed" && op.receipt.outcome === "failed" && op.kind in RETRY_ACTION && retryChain(s, op) < operationRetries(rules);
+}
+function retryFailed(s: EnabledLifecycle, config: LifecycleConfig, rules: ProcessRules): ContinuitySelection {
+ const op = s.operations.at(-1);
+ if (!op || !retriesFailedOperation(s, rules)) return pause("operation-failed");
+ const [action, stage] = RETRY_ACTION[op.kind as keyof typeof RETRY_ACTION];
+ return offer(config, stage, action);
+}
 function findingStatus(s: EnabledLifecycle): "clear" | "fix" | "human" {
  if (s.ledger.some(f => currentDisposition(s, f)?.status === "human-required")) return "human";
  return s.ledger.every(f => settled(s, f)) ? "clear" : "fix";
@@ -65,13 +96,14 @@ function reviewOrFix(input: ContinuityInput, s: EnabledLifecycle, config: Lifecy
  const op = s.operations.findLast(o => o.kind === "review" && o.subjectId === s.currentSubject);
  if (!op) return offer(config, "review", "review");
  if (!observedReview(s, input.reviewObserved)) return unobservedReview(s);
- const findings = findingStatus(s);
- if (findings === "human") return pause("human-required");
- if (findings === "fix") {
-  const fix = offer(config, "fix", "fix");
+ const rules = input.rules ?? LEGACY_RULES, findings = findingStatus(s);
+ // #115: un hallazgo que pide una persona es una duda; con Dudas = decidir solo se corrige (la recomendada) y se anota.
+ if (findings === "human" && !decidesAlone(rules)) return pause("human-required");
+ if (findings !== "clear") {
+  const offered = offer(config, "fix", "fix"), fix = findings === "human" && offered.kind === "action" ? { ...offered, doubt: "human-required" as const } : offered;
   // En la cadena, corrections auto no abre «Ya corregidos» (fixLifecycle): sin rondas no queda acción. A mano sí los confirma.
   const confirmable = !(fix.kind === "action" && config.corrections.mode === "auto") && canConfirmCorrected(s);
-  if (s.budget.roundsUsed >= config.corrections.maxRounds && !confirmable) return pause("rounds-exhausted");
+  if (s.budget.roundsUsed >= config.corrections.maxRounds && !confirmable) return giveUp(s, rules, "rounds-exhausted");
   return fix;
  }
  return offer(config, "land", "land");
@@ -117,15 +149,20 @@ export function selectLifecycleContinuation(input: ContinuityInput): ContinuityS
  // La etapa del efecto sin cerrar: así la pausa nombra el comando que lo reconcilia.
  if (unsettled) return { kind: "pause", reason: "operation-unsettled", stage: stageOfOperation(unsettled.kind) };
  // Un fallo confirmado no es incierto, pero no concede un retry automático sin diagnóstico.
- const latest = s.operations.at(-1);
- if (latest?.status === "confirmed" && latest.receipt.outcome === "failed") return pause("operation-failed");
+ const latest = s.operations.at(-1), rules = input.rules ?? LEGACY_RULES;
+ if (latest?.status === "confirmed" && latest.receipt.outcome === "failed") return retryFailed(s, config, rules);
  if (s.segments.some(segment => segment.mode !== "closed")) return pause("activity-unsettled");
- if (s.budget.activeMilliseconds >= config.budget.activeSeconds * 1000) return pause("budget-exhausted");
+ // Sin presupuesto, Al rendirse decide; Land y Ship no gastan el tope (cerrar no es reintentar).
+ const goOn = keepsGoing(rules, blockerLeft(s)), attemptsOut = s.budget.attemptsUsed >= config.budget.maxAttempts;
+ const timeOut = s.budget.activeMilliseconds >= config.budget.activeSeconds * 1000, exhausted = timeOut || attemptsOut;
+ if (timeOut && !goOn) return pause("budget-exhausted");
  const activeCorrection = correction(input, s, config);
  // Ceder al modelo termina el intento ya reservado; push sigue necesitando otra reserva.
  if (activeCorrection?.kind === "yield") return activeCorrection;
- if (s.budget.attemptsUsed >= config.budget.maxAttempts) return pause("budget-exhausted");
- if (activeCorrection) return activeCorrection;
+ if (attemptsOut && !goOn) return pause("budget-exhausted");
+ // Una corrección en curso necesita su push, que sí gasta el tope: seguir no la puede terminar.
+ if (activeCorrection) return exhausted ? pause("budget-exhausted") : activeCorrection;
+ if (exhausted && s.stage === "review" && findingStatus(s) !== "clear") return giveUp(s, rules, "budget-exhausted");
  switch (s.stage) {
   case "review": return reviewOrFix(input, s, config);
   case "corrections": return pause("correction-facts-required");

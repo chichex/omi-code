@@ -45,12 +45,13 @@ const { id: _id, ...ObservationFields } = FindingInputSchema.properties;
 const ObservationSchema = Type.Object({ ...ObservationFields, hash: Hash, sequence: Type.Integer({ minimum: 1 }) }, closed);
 const DispositionFields = { findingId: boundedText(), subjectId: boundedText(), observationHash: Hash, reason: boundedText(4000), at: boundedText(100) };
 export const DispositionSchema = Type.Union([
- Type.Object({ ...DispositionFields, status: Type.Enum(["pending", "accepted", "human-required"]), evidenceIds: Type.Array(boundedText(), { maxItems: 0 }) }, closed),
+ // deferred: quedó para después del merge porque Al rendirse = seguir (#115); va anotado en el PR.
+ Type.Object({ ...DispositionFields, status: Type.Enum(["pending", "accepted", "human-required", "deferred"]), evidenceIds: Type.Array(boundedText(), { maxItems: 0 }) }, closed),
  Type.Object({ ...DispositionFields, status: Type.Enum(["corrected", "refuted-with-evidence"]), evidenceIds: Type.Array(boundedText(), { minItems: 1, maxItems: 1000, uniqueItems: true }) }, closed),
 ]);
 const StoredDispositionFields = { ...DispositionFields, observationSequence: Type.Integer({ minimum: 1 }) };
 const StoredDispositionSchema = Type.Union([
- Type.Object({ ...StoredDispositionFields, status: Type.Enum(["pending", "accepted", "human-required"]), evidenceIds: Type.Array(boundedText(), { maxItems: 0 }) }, closed),
+ Type.Object({ ...StoredDispositionFields, status: Type.Enum(["pending", "accepted", "human-required", "deferred"]), evidenceIds: Type.Array(boundedText(), { maxItems: 0 }) }, closed),
  Type.Object({ ...StoredDispositionFields, status: Type.Enum(["corrected", "refuted-with-evidence"]), evidenceIds: Type.Array(boundedText(), { minItems: 1, maxItems: 1000, uniqueItems: true }) }, closed),
 ]);
 const FindingSchema = Type.Object({ id: boundedText(), key: boundedText(2000), observations: Type.Array(ObservationSchema, { minItems: 1, maxItems: 1000 }), dispositions: Type.Array(StoredDispositionSchema, { maxItems: 1000 }) }, closed);

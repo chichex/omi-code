@@ -13,6 +13,9 @@ import { shipLifecycle } from "./development-lifecycle-ship.ts";
 import { fixLifecycle, pushLifecycleCorrection } from "./development-lifecycle-fix.ts";
 import { ChainConsent } from "./development-lifecycle-chain.ts";
 import { offerSetupAfterPublication } from "./development-config-setup.ts";
+import { deferRemaining } from "./development-lifecycle-giveup.ts";
+import { decideAlone } from "./development-autonomy.ts";
+import { retriesFailedOperation } from "../harness/lifecycle-continuity.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 
 /** Un «manual» con un pin vigente sin continuity no lo eligió nadie: la quitó el pin fresco a mitad de cadena. */
@@ -122,12 +125,21 @@ export class LifecycleContinuityHost {
      state = this.session.current(ctx);
     }
     assertCurrent();
-    const selection = selectLifecycleContinuation({ workflow: state, config, trigger, reviewObserved: observed });
+    const rules = await this.session.foundations.rules(ctx, state);
+    const selection = selectLifecycleContinuation({ workflow: state, config, trigger, reviewObserved: observed, rules });
     if (selection.kind === "complete" || selection.kind === "yield") return;
     if (selection.kind === "pause") { await this.pause(ctx, selectedPause(selection, state)); return; }
     stage = selection.stage;
     const enabled = state.version === 2 && state.lifecycle.status === "enabled" ? state.lifecycle : undefined;
-    const key = `${selection.action}:${enabled ? enabled.currentSubject : publication?.head}`;
+    // #115: Al rendirse = seguir. Una sola vez por sujeto: si no alcanza para avanzar, no hay progreso.
+    if (selection.kind === "give-up") {
+     const key = `give-up:${enabled?.currentSubject}`;
+     if (actions.has(key)) { await this.pause(ctx, { reason: "no-progress", stage }); return; }
+     actions.add(key); await deferRemaining(this.session, ctx, selection.reason); continue;
+    }
+    if (selection.doubt) await decideAlone(this.session, ctx, { brake: "human-required", rule: "dudas", choice: "corregir los hallazgos que pedían una persona", detail: "La Review marcó hallazgos para una decisión humana" });
+    // Cada intento reserva otra operación: un reintento de Intentos es progreso, no la misma acción repetida.
+    const key = `${selection.action}:${enabled ? enabled.currentSubject : publication?.head}:${enabled?.operations.length ?? 0}`;
     if (actions.has(key)) { await this.pause(ctx, { reason: "no-progress", stage }); return; }
     actions.add(key);
     const pr = enabled ? enabled.subjects.find(subject => subject.id === enabled.currentSubject)?.number : publication?.number;
@@ -135,6 +147,7 @@ export class LifecycleContinuityHost {
     if (decision.kind === "declined") { await this.pause(ctx, { reason: "declined", stage }); return; }
     const consent = decision.chain;
     assertCurrent();
+    try {
     switch (selection.action) {
      case "adopt":
       if (!publication || !(await adoptLifecycle(this.session, ctx, { ...publication, pinHash: lifecycleHash(config) }, consent))) { await this.pause(ctx, { reason: "not-adopted", stage }); return; }
@@ -149,6 +162,12 @@ export class LifecycleContinuityHost {
       break;
      case "ship": await shipLifecycle(this.session, ctx, consent); break;
      default: { const unhandled: never = selection.action; throw new Error(`Acción de continuidad desconocida: ${String(unhandled)}`); }
+    }
+    } catch (error) {
+     // #115: una operación que falló de forma confirmada se repite mientras queden Intentos; lo incierto nunca.
+     const after = this.session.current(ctx);
+     if (!(after.version === 2 && after.lifecycle.status === "enabled" && retriesFailedOperation(after.lifecycle, rules))) throw error;
+     await decideAlone(this.session, ctx, { brake: "operation-failed", rule: "intentos", choice: `repetir ${selection.action}`, detail: error instanceof Error ? error.message : "falló" });
     }
     trigger = "advance";
    }

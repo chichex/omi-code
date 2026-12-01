@@ -22,6 +22,7 @@ import { recordLifecycleReview, type ReviewFacts } from "../harness/lifecycle-re
 import { reviewLocalChange } from "../harness/lifecycle-local-review.ts";
 import { landReadiness, prepareLand, landPullRequest, acceptObservedMerge, landAuthorityHash } from "../harness/lifecycle-land.ts";
 import { markDraftReady } from "../harness/draft-ready.ts";
+import { operationRetries } from "../harness/process-rules.ts";
 import { lifecycleBlocks } from "../harness/lifecycle-progress.ts";
 import { stackUnsupportedText } from "../harness/continuity-pause-text.ts";
 import type { GhaShipDeps } from "../harness/ship-context.ts";
@@ -293,9 +294,11 @@ export async function landLifecycle(session: DevelopmentSession, ctx: ExtensionC
 	await session.update(ctx, saved => prepareLand(saved, observed.facts, risk, session.now()));
 	({ state, s } = enabledWork(session, ctx));
 	const intent = newIntent(s, "land"); let merged: unknown;
+	// Con Intentos configurado (#115), repetir un merge que GitHub rechazó no pide otro sí; sin Intentos, como siempre.
+	const retries = operationRetries(await session.foundations.rules(ctx, state));
 	const description = [...readiness.attention.flatMap(reason => [`${reason}.`, ""]), `${client.repo} PR #${subject.number} · ${config.land.method} · HEAD ${subject.headSha.slice(0, 12)} → ${subject.base}`, `Checks: ${observed.facts.checks.map(c => `${c.context} ${c.state}`).join(", ") || "ninguno"}`, `Reviews: ${observed.facts.reviews.map(r => `${r.user?.login ?? "?"} ${r.state}`).join(", ") || "ninguna"}`, "", "Mergear integra el cambio; no lo entrega. Ship se verifica después."].join("\n");
 	try {
-		await operate(session, ctx, intent, activity => decide(session, ctx, intent, s, `Mergear el PR #${subject.number}`, description, { mode: config.land.mode, human: landIsHuman(readiness.auto, intent.retryOf), effectHash: readiness.hash, activity, chain }),
+		await operate(session, ctx, intent, activity => decide(session, ctx, intent, s, `Mergear el PR #${subject.number}`, description, { mode: config.land.mode, human: landIsHuman(readiness.auto, retries > 0 ? null : intent.retryOf), effectHash: readiness.hash, activity, chain }),
 			async reserved => {
 				const result = await landPullRequest(reserved, intent.id, { ...(session.githubRunner ? { runner: session.githubRunner } : {}), signal, beforeLand: async () => {},
 					readFacts: async () => { const again = await readGitHubLand(client, reserved, { signal, ...(session.githubRunner ? { runner: session.githubRunner } : {}) }); return again.status === "observed" ? again.facts : undefined; },

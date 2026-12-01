@@ -339,3 +339,29 @@ for (const risk of ["low", "high"] as const) test(`checks en rojo con riesgo ${r
  assert.match(pause?.detail ?? "", /checks pendientes\/fallidos/);
  assert.doesNotMatch(continuityPauseLine(pause!), /GitHub/, "no sugiere mergear afuera");
 });
+
+test("Al rendirse = seguir: sin rondas, los hallazgos quedan anotados y Land mergea igual (#115)", async t => {
+ const { f, gh, head } = await continuityFixture(t, { historical: true, rules: { dudas: "preguntar", rendirse: "seguir", incierta: "frenar" }, change: block => {
+  block.continuity = { ...autoContinuity }; block.review.mode = "auto"; block.land.mode = "auto"; block.corrections.maxRounds = 0;
+ } });
+ gh.inline.push({ id: 501, body: "Renombrar la variable para que se lea mejor", commit_id: head, path: "value.cjs", line: 1 });
+ gh.reviews.push({ id: 601, login: "ada", state: "APPROVED", commit_id: head, body: "" });
+ await f.command("adopt");
+ const state = await f.state(), s = enabled(state);
+ assert.equal(s.ledger[0]?.dispositions.at(-1)?.status, "deferred", "el hallazgo queda para después, no se pierde");
+ assert.equal(gh.pull.merged, true, "pasa a Land y mergea con su permiso");
+ assert.equal(state.version === 2 && state.autonomy?.[0]?.brake, "rounds-exhausted");
+ assert.ok(gh.notes.some(n => /Intentos agotados \(Al rendirse: seguir\)/.test(n)), "lo anota en el PR");
+});
+
+test("Al rendirse = frenar: sin rondas pausa como siempre y no mergea", async t => {
+ const { f, gh, head } = await continuityFixture(t, { historical: true, rules: { dudas: "preguntar", rendirse: "frenar", incierta: "frenar" }, change: block => {
+  block.continuity = { ...autoContinuity }; block.review.mode = "auto"; block.land.mode = "auto"; block.corrections.maxRounds = 0;
+ } });
+ gh.inline.push({ id: 501, body: "Renombrar la variable para que se lea mejor", commit_id: head, path: "value.cjs", line: 1 });
+ gh.reviews.push({ id: 601, login: "ada", state: "APPROVED", commit_id: head, body: "" });
+ await f.command("adopt");
+ const state = await f.state();
+ assert.equal(state.version === 2 && state.continuityPause?.reason, "rounds-exhausted");
+ assert.equal(gh.pull.merged, false); assert.deepEqual(gh.notes, []);
+});

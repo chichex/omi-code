@@ -298,3 +298,38 @@ test("unsettledHint nombra el comando que reconcilia cada operación sin cerrar,
  s.operations = [op]; s.segments = [{ id: "operation:review1", owner: "muerta", mode: "active", elapsedMilliseconds: 5, chargedMilliseconds: 5 }];
  assert.match(unsettledHint(s) ?? "", /actividad/i);
 });
+
+// #115: los frenos fijos post-PR leen las reglas de Foundations; sin reglas, lo de siempre (frenar).
+const rules = (change: Partial<import("../src/harness/process-rules.ts").ProcessRules> = {}) => ({ dudas: "preguntar", rendirse: "frenar", incierta: "frenar", intentos: null, ...change } as const);
+function humanRequired(i: ContinuityInput) {
+ finding(i); const s = enabled(i), f = s.ledger[0]!;
+ f.dispositions.push({ findingId: f.id, subjectId: "head1", observationHash: f.observations.at(-1)!.hash, observationSequence: 1, status: "human-required", evidenceIds: [], reason: "Decide una persona", at });
+}
+test("human-required lee Dudas: preguntarte pausa; decidir solo corrige y lo marca como duda", () => {
+ const i = reviewed(); humanRequired(i);
+ pause(i, "human-required"); pause({ ...i, rules: rules() }, "human-required");
+ assert.deepEqual(select({ ...i, rules: rules({ dudas: "decidir" }) }), { kind: "action", action: "fix", stage: "fix", mode: "auto", doubt: "human-required" });
+});
+test("rounds-exhausted y budget-exhausted leen Al rendirse: frenar pausa; seguir pasa a Land; salvo security frena ante un crítico", () => {
+ const i = reviewed(); finding(i); const s = enabled(i);
+ s.budget.roundsUsed = s.pins[0]!.accepted.block.corrections.maxRounds;
+ pause(i, "rounds-exhausted"); pause({ ...i, rules: rules() }, "rounds-exhausted");
+ assert.deepEqual(select({ ...i, rules: rules({ rendirse: "seguir" }) }), { kind: "give-up", reason: "rounds-exhausted", stage: "land" });
+ assert.deepEqual(select({ ...i, rules: rules({ rendirse: "seguir_salvo_security" }) }).kind, "give-up");
+ s.ledger[0]!.observations.at(-1)!.severity = "critical";
+ pause({ ...i, rules: rules({ rendirse: "seguir_salvo_security" }) }, "rounds-exhausted");
+ const b = reviewed(); finding(b); const sb = enabled(b);
+ sb.budget.attemptsUsed = sb.pins[0]!.accepted.block.budget.maxAttempts;
+ pause(b, "budget-exhausted");
+ assert.deepEqual(select({ ...b, rules: rules({ rendirse: "seguir" }) }), { kind: "give-up", reason: "budget-exhausted", stage: "land" });
+});
+test("operation-failed lee Intentos: sin Intentos pausa como siempre; con Intentos repite hasta agotarlos", () => {
+ const i = reviewed(), s = enabled(i), review = s.operations[0]!;
+ if (review.status !== "confirmed") throw new Error("fixture");
+ review.receipt.outcome = "failed";
+ pause(i, "operation-failed"); pause({ ...i, rules: rules({ intentos: 0 }) }, "operation-failed");
+ action({ ...i, rules: rules({ intentos: 1 }) }, "review");
+ s.operations.push({ ...review, id: "review2", correlationId: "correlation2", retryOf: "review1" });
+ pause({ ...i, rules: rules({ intentos: 1 }) }, "operation-failed");
+ action({ ...i, rules: rules({ intentos: 2 }) }, "review");
+});

@@ -25,7 +25,7 @@ export { reconcilePendingPush };
 
 const pending = (s: EnabledLifecycle) => s.ledger.filter(f => {
 	const o = f.observations.at(-1), d = f.dispositions.at(-1);
-	return !(d && o && d.subjectId === s.currentSubject && d.observationHash === o.hash && d.observationSequence === f.observations.length && ["corrected", "refuted-with-evidence"].includes(d.status));
+	return !(d && o && d.subjectId === s.currentSubject && d.observationHash === o.hash && d.observationSequence === f.observations.length && ["corrected", "refuted-with-evidence", "deferred"].includes(d.status));
 });
 async function ancestor(session: DevelopmentSession, state: WorkflowV2, older: string, newer: string): Promise<boolean> {
 	const result = await session.runner.run("git", ["-c", "core.fsmonitor=false", "merge-base", "--is-ancestor", older, newer], { cwd: state.checkout.root, signal: session.lifecycle.signal });

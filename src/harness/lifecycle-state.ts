@@ -121,6 +121,6 @@ export function lifecycleFindingBlocks(original: unknown): string[] {
  return s.ledger.flatMap(f => {
   const disposition = f.dispositions.at(-1);
   return disposition && disposition.subjectId === s.currentSubject && disposition.observationHash === f.observations.at(-1)?.hash && disposition.observationSequence === f.observations.length
-   && ["corrected", "refuted-with-evidence"].includes(disposition.status) ? [] : [`${f.id}: pendiente, requiere humano o disposición obsoleta`];
+   && ["corrected", "refuted-with-evidence", "deferred"].includes(disposition.status) ? [] : [`${f.id}: pendiente, requiere humano o disposición obsoleta`];
  });
 }
