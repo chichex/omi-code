@@ -3,6 +3,7 @@ import test from "node:test";
 import { readGit } from "../src/tui/workspace/data.ts";
 import { requestDevelopmentBegin } from "../src/tui/development-tickets.ts";
 import { agentDir } from "../src/core/paths.ts";
+import { sessionProfileName } from "../src/tui/development-profile-session.ts";
 import { modelProfileStore } from "../src/tui/development-profile-store.ts";
 import type { ModelProfile } from "../src/harness/model-profiles.ts";
 import { beginFixture } from "./helpers/development-begin.ts";
@@ -37,31 +38,53 @@ test("el pedido nuevo usa el predeterminado sin pregunta y conserva el modelo ba
 	assert.deepEqual(await modelProfileStore(agentDir(f.home)).readSelection(await identity(f, 43)), normal);
 });
 
-test("el panel aplica una elección de un solo uso; retomar no consume otra elección ni aplica ediciones", async t => {
+test("el perfil elegido en la sesión vale para todos sus trabajos, viaja a la sesión del issue y retomar no lo aplica", async t => {
 	const f = await beginFixture(t, { profileModels: [fast, careful] });
 	await catalog(f);
 	f.chooseProfile(another.name);
 	await panel(f, 42);
 	assert.deepEqual(f.classifiers, [careful]);
+	assert.notEqual(f.current().ctx.cwd, f.root);
+	assert.equal(sessionProfileName(f.current().ctx), another.name, "la sesión del issue hereda la elección de la que la creó");
 	await f.reload();
 	await f.openMain();
+	// Retomar no reclasifica ni cambia el perfil fijado, aunque el catálogo y la elección hayan cambiado.
 	await catalog(f, [normal]);
 	f.chooseProfile(normal.name);
 	await panel(f, 42);
 	assert.deepEqual(f.classifiers, [careful], "el issue guardado no se reclasifica");
 	assert.deepEqual(await modelProfileStore(agentDir(f.home)).readSelection(await identity(f, 42)), another);
+	// La elección no es de un solo uso: dos trabajos nuevos seguidos usan el mismo perfil, sin volver a elegir.
 	await f.openMain();
-	await catalog(f, [normal, another], another.name);
+	await catalog(f);
+	f.chooseProfile(another.name);
 	await f.ask(request);
-	assert.deepEqual(f.classifiers, [careful, fast], "retomar no consumió el próximo perfil");
 	await f.openMain();
-	f.chooseProfile(normal.name);
+	assert.equal(sessionProfileName(f.current().ctx), another.name, "al volver al repo principal la elección sigue ahí");
+	await f.ask(request);
+	assert.deepEqual(f.classifiers, [careful, careful, careful], "arrancar un trabajo no gasta el perfil de la sesión");
+	assert.deepEqual(await modelProfileStore(agentDir(f.home)).readSelection(await identity(f, 44)), another);
+	// Soltar la elección vuelve al predeterminado vigente.
+	await f.openMain();
 	f.chooseProfile(undefined);
 	await f.ask(request);
-	assert.deepEqual(f.classifiers, [careful, fast, careful], "cancelar vuelve al predeterminado");
+	assert.deepEqual(f.classifiers, [careful, careful, careful, fast], "sin elección, la sesión sigue al predeterminado");
 });
 
-test("una clasificación que vuelve al chat no cambia el modelo ni gasta la elección", async t => {
+test("si el perfil elegido en la sesión ya no existe, el trabajo no arranca con otro ni crea recursos", async t => {
+	const f = await beginFixture(t, { profileModels: [fast, careful] });
+	await catalog(f);
+	f.chooseProfile("Borrado");
+	await f.ask(request);
+	assert.deepEqual(f.classifiers, [], "no clasifica con el predeterminado: podría ser otro proveedor");
+	assert.deepEqual(f.remote.created, []);
+	assert.match(f.current().notices.join("\n"), /El perfil elegido para esta sesión ya no existe\. Elegí otro en Perfiles/);
+	f.chooseProfile(another.name);
+	await f.ask(request);
+	assert.deepEqual(f.classifiers, [careful], "elegir uno que existe destraba el arranque");
+});
+
+test("una clasificación que vuelve al chat no cambia el modelo ni pierde la elección de la sesión", async t => {
 	const f = await beginFixture(t, { profileModels: [fast, careful] });
 	await catalog(f);
 	const original = f.current();
@@ -94,7 +117,7 @@ test("un arranque interrumpido conserva la selección sin reclasificar al recupe
 	assert.deepEqual(await modelProfileStore(agentDir(f.home)).readSelection(await identity(f, 42)), normal);
 });
 
-test("retomar por chat no valida la elección pendiente aunque el modelo base no tenga auth", async t => {
+test("retomar por chat no valida el perfil de la sesión aunque el modelo base no tenga auth", async t => {
 	const f = await beginFixture(t, { profileModels: [fast], unauthenticatedProvider: "mock" });
 	await catalog(f);
 	await panel(f, 42);
@@ -107,7 +130,7 @@ test("retomar por chat no valida la elección pendiente aunque el modelo base no
 	assert.deepEqual(await modelProfileStore(agentDir(f.home)).readSelection(await identity(f, 42)), normal);
 });
 
-test("retomar un issue con perfil fijado y arranque cortado valida el perfil fijado, no el del próximo trabajo", async t => {
+test("retomar un issue con perfil fijado y arranque cortado valida el perfil fijado, no el de la sesión", async t => {
 	const f = await beginFixture(t, { profileModels: [fast], unauthenticatedProvider: "mock" });
 	await catalog(f, [], null);
 	await modelProfileStore(agentDir(f.home)).pinSelection(await identity(f, 42), normal);

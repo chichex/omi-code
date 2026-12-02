@@ -54,6 +54,10 @@ export async function developmentFixture(t: TestContext, options: { kb?: KbClien
 		questions: (_screen: string): readonly string[] | undefined => undefined,
 		/** Las pantallas de /omi-foundations: camino, bloques y resumen. */
 		foundations: (_screen: string): readonly string[] | undefined => undefined,
+		/** La tabla de perfiles: las teclas que la persona aprieta al verla. Tiene que cerrarse con ellas, salvo `profilesStayOpen`. */
+		profiles: (_screen: string): readonly string[] | undefined => undefined,
+		/** La persona deja la tabla abierta: sólo la cierra otra cosa, como el apagado de la sesión. */
+		profilesStayOpen: false,
 		/** Esc en el loader de una espera: el trabajo se aborta y no hay resultado. */
 		cancelLoader: false,
 		/** Lo que la persona tiene escrito en el editor del chat, sin mandar. */
@@ -65,7 +69,7 @@ export async function developmentFixture(t: TestContext, options: { kb?: KbClien
 		if (uiControl.cancelLoader) return undefined;
 		return work(new AbortController().signal);
 	};
-	const selects: { title: string; options: string[] }[] = []; const editors: string[] = []; const asked: string[][] = []; const permissionScreens: string[][] = []; const foundationsScreens: string[][] = [];
+	const selects: { title: string; options: string[] }[] = []; const editors: string[] = []; const asked: string[][] = []; const permissionScreens: string[][] = []; const foundationsScreens: string[][] = []; const profileScreens: string[][] = []; let closeProfiles: (() => void) | undefined;
 	const reviewScreens: string[] = []; let reviews = 0;
 	const calls: { command: string; args: string[]; input?: string }[] = []; const prompts: string[] = []; const confirmationDetails: string[] = []; const messages: string[] = []; const progress: unknown[] = []; const modelCalls: unknown[] = []; const statuses: (string | undefined)[] = [];
 	const { control: modelControl, streamSimple: lensModel } = fakeLensModel(modelCalls);
@@ -133,7 +137,22 @@ export async function developmentFixture(t: TestContext, options: { kb?: KbClien
 			},
 			editor: async (title: string, prefill = "") => { editors.push(prefill); return uiControl.editor(title, prefill); },
 			theme: getThemeByName("dark")!,
-			custom: async (factory: (tui: TUI, theme: unknown, keys: unknown, done: (value: unknown) => void) => Component & { dispose?: () => void }, options?: { blocked?: { kind: string; message?: string } }) => {
+			custom: async (factory: (tui: TUI, theme: unknown, keys: unknown, done: (value: unknown) => void) => Component & { dispose?: () => void }, options?: { overlay?: boolean; blocked?: { kind: string; message?: string } }) => {
+				// La tabla de perfiles es el único overlay del harness que no bloquea al agente: la abre la persona.
+				if (options?.overlay && !options.blocked) {
+					let value: unknown, settled = false;
+					const closed = new Promise<void>((resolve) => { closeProfiles = resolve; });
+					const component = factory(fakeTui({ columns: 120, rows: 40 }), darkTheme(), { matches: () => false }, (result) => { if (!settled) { settled = true; value = result; closeProfiles?.(); } });
+					const screen = () => component.render(112).map(stripTerminalSequences).join("\n");
+					const screens = [screen()]; profileScreens.push(screens);
+					const keys = uiControl.profiles(screens[0]!);
+					for (const key of keys ?? []) { if (settled) break; component.handleInput?.(key); screens.push(screen()); }
+					// Si no se cerró, el test se colgaría sin decir en qué pantalla quedó.
+					if (!settled && !uiControl.profilesStayOpen) throw new Error(`La tabla de perfiles quedó abierta:\n${screens.at(-1)}`);
+					// Como en Pi: el overlay sigue abierto hasta que alguien llama a done.
+					if (!settled) await closed;
+					return value;
+				}
 				if (options?.blocked?.kind === "permission" && options.blocked.message === "Autorizar comando del proyecto") {
 					let decision: unknown;
 					const component = factory(fakeTui({ columns: 80, rows: 24 }), darkTheme(), { matches: () => false }, (value) => { decision = value; });
@@ -207,7 +226,7 @@ export async function developmentFixture(t: TestContext, options: { kb?: KbClien
 	const readReference = async () => { await emit("tool_execution_start", { toolName: "read", toolCallId: "read", args: { path: "value.cjs" } }); await emit("tool_call", { toolName: "read", toolCallId: "read", input: { path: "value.cjs" } }); await emit("tool_execution_end", { toolName: "read", toolCallId: "read", result: { content: [{ type: "text", text: "module.exports = 1;" }] }, isError: false }); };
 	const explore = async () => { await readReference(); await action({ action: "explored", exploration: { references: [{ path: "value.cjs", line: 1, detail: "Valor actual" }], findings: ["Devuelve 1"], approach: "Corregir el valor", missingFoundation: [], dependencies: [], disposition: "continue", reason: "Existe" } }); await action({ action: "inferences", inferences: [] }); };
 	const plan = (size: "small" | "large" = "small", causeKnown = true): Plan => ({ classification: { type: "fix", size, risk: "low", riskAreas: [], causeKnown }, objective: "Devolver 2", approach: "Corregir el valor exportado", scope: ["valor"], outOfScope: ["infra"], cases: [{ id: "D1", description: "Devuelve 2", command: "node test.cjs" }, ...(size === "large" ? [{ id: "D2", description: "Otro devuelve 2", command: "node other-test.cjs" }] : [])], lenses: ["quality"], executor: { mode: "inline", writers: 0 } });
-	return { home, checkout, manager, runner, remote, calls, statuses, selects, editors, asked, permissionScreens, foundationsScreens, loader, loaderTitles, activeTools: () => activeTools, prompts, confirmationDetails, messages, progress, modelCalls, modelControl, uiControl, reviewScreens, reviews: () => reviews, tools, context, emit, emitBus, busEvents, attach, invoke, action, state, readReference, explore, plan, command: (input: string) => commands.get("omi-work")!.handler(input, context),
+	return { home, checkout, manager, runner, remote, calls, statuses, selects, editors, asked, permissionScreens, foundationsScreens, profileScreens, loader, loaderTitles, activeTools: () => activeTools, prompts, confirmationDetails, messages, progress, modelCalls, modelControl, uiControl, reviewScreens, reviews: () => reviews, tools, context, emit, emitBus, busEvents, attach, invoke, action, state, readReference, explore, plan, command: (input: string) => commands.get("omi-work")!.handler(input, context),
 		/** Cualquier comando registrado, por ejemplo /omi-foundations. Falla si no existe. */
 		run: (name: string, input = "") => { const command = commands.get(name); if (!command) throw new Error(`Comando no registrado: /${name}`); return command.handler(input, context); },
 		// Lo que hace el panel de Issues o la tool del agente estando ya en el worktree del issue: un pedido de un solo uso y su sí.

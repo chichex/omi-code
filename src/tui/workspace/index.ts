@@ -29,7 +29,7 @@ import { discoverLegacyPreparations, loadIssuePreparations, rememberIssueSession
 import { developmentOffline, holdSessionSwitch, requestDevelopmentBegin, sessionSwitchOwner } from "../development-tickets.ts";
 import { sessionFoundationsPin } from "../development-foundations.ts";
 import { CONFIG_EVENT, CONFIG_REFRESH_EVENT, sessionConfigView } from "../development-config-view.ts";
-import { PROFILE_EDIT_EVENT, PROFILE_EVENT, PROFILE_REFRESH_EVENT, profileViewError, sessionProfileView } from "../development-profile-view.ts";
+import { PROFILE_EDIT_EVENT, PROFILE_EVENT, PROFILE_FAVORITES_EVENT, PROFILE_REFRESH_EVENT, profileFavorites, profileViewError, sessionProfileView } from "../development-profile-view.ts";
 import { preparePrincipalSession, PrincipalSessionBusyError } from "./main-workspace.ts";
 
 type View = WorkspaceView | "profiles";
@@ -46,7 +46,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 		let view: View = "chat"; let working = false; let blocked = false; let activity = "Listo";
 		const runningTools = new Map<string, string>();
 		const subagents = new SubagentMonitor(); let unsubscribeSubagents: (() => void) | undefined;
-		const workflow = new WorkflowProgressMonitor(); let unsubscribeWorkflow: (() => void) | undefined; let unsubscribeConfig: (() => void) | undefined; let unsubscribeProfiles: (() => void) | undefined;
+		const workflow = new WorkflowProgressMonitor(); let unsubscribeWorkflow: (() => void) | undefined; let unsubscribeConfig: (() => void) | undefined; let unsubscribeProfiles: (() => void) | undefined; let unsubscribeFavorites: (() => void) | undefined;
 		let git: GitSnapshot | undefined; let gitError = false; let resources: Resources | undefined;
 		const github: Record<GithubView, GithubList> = { issues: emptyGithubList(), prs: emptyGithubList() };
 		let actions: Record<ActionGroup, ActionState> = { reviews: {}, releases: {} };
@@ -368,7 +368,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			const file = ctx.sessionManager.getSessionFile();
 			if (data === "r") { if (file) pi.events.emit(PROFILE_REFRESH_EVENT, { sessionFile: file }); return true; }
 			if (matchesKey(data, "return")) {
-				if (file) pi.events.emit(PROFILE_EDIT_EVENT, { sessionFile: file });
+				if (file) pi.events.emit(PROFILE_EDIT_EVENT, { sessionFile: file, favorites: prefs.favorites });
 				else ctx.ui.notify("Perfiles requiere una sesión persistente para editar.", "warning");
 				return true;
 			}
@@ -413,6 +413,8 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			unsubscribeSubagents = pi.events.on("omi:subagents", (event) => { if (active && consumeSubagentEvent(subagents, event)) { subagentIndicator.sync(); changed(); } });
 			unsubscribeConfig?.(); unsubscribeConfig = pi.events.on(CONFIG_EVENT, () => { if (active) changed(); });
 			unsubscribeProfiles?.(); unsubscribeProfiles = pi.events.on(PROFILE_EVENT, () => { if (active) changed(); });
+			// La tabla de perfiles (del harness) devuelve los favoritos del selector: los guarda quien es dueño de las preferencias.
+			unsubscribeFavorites?.(); unsubscribeFavorites = pi.events.on(PROFILE_FAVORITES_EVENT, (event) => { const favorites = profileFavorites(event, ctx.sessionManager.getSessionFile()); if (active && favorites) { prefs.favorites = favorites; void save(); } });
 			issueTriage = restoreIssueTriage(ctx.sessionManager.getBranch(), ctx.cwd);
 			if (!parsed.useTheme && !pi.getSettings().theme) {
 				const base = ctx.ui.getTheme("dark");
@@ -456,7 +458,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			working = !ctx.isIdle();
 			timer = setInterval(() => { void refreshLocal(); }, 3000); timer.unref(); if (parsed.offline || !ctx.isProjectTrusted()) void refreshRemote(); void refreshLocal(); changed();
 		});
-		pi.on("session_shutdown", async () => { active = false; unsubscribeWorkflow?.(); unsubscribeWorkflow = undefined; workflow.clear(); unsubscribeSubagents?.(); unsubscribeSubagents = undefined; unsubscribeConfig?.(); unsubscribeConfig = undefined; unsubscribeProfiles?.(); unsubscribeProfiles = undefined; subagents.clear(); subagentIndicator.dispose(); if (ctx?.mode === "tui") ctx.ui.setWidget("omi-subagents-activity", undefined); controller.abort(); if (timer) clearInterval(timer); unsubscribeInput?.(); finishModal?.(); finishModal = undefined; if (tui && baseRoot && isViewportTUI(tui)) tui.setLayoutRoot(baseRoot); await Promise.all([saveQueue, issueSessionTask?.catch(() => {}), mainSessionTask?.catch(() => {})]); });
+		pi.on("session_shutdown", async () => { active = false; unsubscribeWorkflow?.(); unsubscribeWorkflow = undefined; workflow.clear(); unsubscribeSubagents?.(); unsubscribeSubagents = undefined; unsubscribeConfig?.(); unsubscribeConfig = undefined; unsubscribeProfiles?.(); unsubscribeProfiles = undefined; unsubscribeFavorites?.(); unsubscribeFavorites = undefined; subagents.clear(); subagentIndicator.dispose(); if (ctx?.mode === "tui") ctx.ui.setWidget("omi-subagents-activity", undefined); controller.abort(); if (timer) clearInterval(timer); unsubscribeInput?.(); finishModal?.(); finishModal = undefined; if (tui && baseRoot && isViewportTUI(tui)) tui.setLayoutRoot(baseRoot); await Promise.all([saveQueue, issueSessionTask?.catch(() => {}), mainSessionTask?.catch(() => {})]); });
 		pi.on("before_agent_start", (_event, context) => { ctx = context; working = true; activity = "Preparando turno"; changed(); });
 		pi.on("agent_start", (_event, context) => { ctx = context; working = true; activity = "Trabajando"; changed(); });
 		pi.on("agent_settled", (_event, context) => { ctx = context; working = false; runningTools.clear(); activity = "Listo"; void refreshLocal(); changed(); });

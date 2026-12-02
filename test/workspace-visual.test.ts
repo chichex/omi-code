@@ -346,7 +346,7 @@ test("workspace_las seis vistas funcionan por teclado, comandos, clic y Escape s
 
 test("workspace_Perfiles abre sólo desde OMI, explica las selecciones y vuelve sin alterar la pestaña global", async (t) => {
 	const home = await tempDir(t), sessionFile = join(home, "profiles.jsonl"), ui = await visualHarness(home, { sessionFile }); t.after(ui.stop);
-	storeProfileView(sessionFile, { catalog: { version: 1, defaultProfile: "Rápido", profiles: [{ name: "Rápido", models: {} }, { name: "Cuidadoso", models: {} }] }, next: "Cuidadoso", work: { selection: null } });
+	storeProfileView(sessionFile, { catalog: { version: 1, defaultProfile: "Rápido", profiles: [{ name: "Rápido", orchestrator: { provider: "anthropic", id: "claude-sonnet-5-5", thinking: "medium" }, models: {} }, { name: "Cuidadoso", models: {} }] }, session: { explicit: "Cuidadoso", effective: "Cuidadoso" }, work: { selection: null } });
 	ui.events.emit(PROFILE_EVENT, { sessionFile });
 	assert.equal(ui.terminal("p"), undefined, "el chat conserva letras normales");
 	await ui.command("omi-platform");
@@ -356,12 +356,12 @@ test("workspace_Perfiles abre sólo desde OMI, explica las selecciones y vuelve 
 	ui.emitSession("ui_prompt_start"); assert.equal(ui.terminal("P"), undefined, "un diálogo recibe la tecla"); assert.equal(ui.terminal("p"), undefined, "un diálogo recibe ambas teclas"); assert.match(screen(), /\[1 Chat\]/); assert.doesNotMatch(screen(), /PERFILES DE MODELOS/); ui.emitSession("ui_prompt_end");
 	await ui.command("omi-platform");
 	assert.deepEqual(ui.terminal("P"), { consume: true });
-	assert.match(screen(), /PERFILES DE MODELOS/); assert.match(screen(), /Disponibles: Rápido · Cuidadoso/); assert.match(screen(), /Predeterminado local: Rápido/);
-	assert.match(screen(), /Próximo trabajo: Cuidadoso · un solo uso/); assert.match(screen(), /Trabajo activo: ningún perfil · fijado/); assert.match(screen(), /no queda seleccionado por existir/);
+	assert.match(screen(), /PERFILES DE MODELOS/); assert.match(screen(), /Rápido ★\s+│ Cuidadoso ▸/); assert.match(screen(), /Orquestador\s+│ sonnet-5-5 · medium\s+│ ·/); assert.match(screen(), /Predeterminado de esta máquina: Rápido/);
+	assert.match(screen(), /Esta sesión: Cuidadoso · elegido acá/); assert.match(screen(), /Trabajo activo: ningún perfil · fijado/); assert.match(screen(), /Un trabajo nuevo fija/);
 	let refresh: unknown; const unsubscribeRefresh = ui.events.on(PROFILE_REFRESH_EVENT, event => { refresh = event; });
 	ui.input("r"); assert.deepEqual(refresh, { sessionFile }, "r recarga los perfiles desde la subvista"); unsubscribeRefresh();
 	let edit: unknown; const unsubscribe = ui.events.on(PROFILE_EDIT_EVENT, event => { edit = event; });
-	ui.input("\r"); assert.deepEqual(edit, { sessionFile }, "Enter pide el editor local desde la subvista"); unsubscribe();
+	ui.input("\r"); assert.deepEqual(edit, { sessionFile, favorites: [] }, "Enter pide la tabla desde la subvista, con los favoritos del selector"); unsubscribe();
 	ui.input("\x1b"); assert.match(screen(), /PROYECTO OMI/); assert.match(screen(), /\[5 OMI\]/);
 	ui.input("\x1b"); assert.match(screen(), /\[1 Chat\]/);
 });
@@ -711,7 +711,7 @@ test("workspace_paleta: una sola entrada «Foundations» despacha /omi-foundatio
 test("workspace_SUBAGENTS: bus real, render inmediato, sigue al quedar padre idle y finaliza por end", async (t) => {
 	const ui = await visualHarness(await tempDir(t)); t.after(ui.stop);
 	const screen = () => ui.frame(132, 70).lines.map(stripTerminalSequences).join("\n");
-	assert.equal(ui.subscriptions(), 4, "listeners de subagentes, progreso, configuración y perfiles"); assert.match(screen(), /SUBAGENTES/); assert.match(screen(), /Sin subagentes activos/);
+	assert.equal(ui.subscriptions(), 5, "listeners de subagentes, progreso, configuración, perfiles y favoritos del selector"); assert.match(screen(), /SUBAGENTES/); assert.match(screen(), /Sin subagentes activos/);
 	ui.emitSession("tool_execution_start", { toolCallId: "native", toolName: "subagent", args: { agent: "worker", task: "No duplicar" } });
 	await ui.command("omi-subagents"); assert.match(ui.prompts.at(-1)!, /Sin subagentes activos/);
 	ui.events.emit("omi:subagents", { phase: "start", id: "bus-job", args: { tasks: [{ agent: "worker", task: "Implementar monitor" }, { agent: "scout", task: "Inspeccionar código" }] }, details: { results: [{ status: "pending" }, { status: "pending" }] } });

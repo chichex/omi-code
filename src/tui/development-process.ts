@@ -8,7 +8,6 @@ import type { LifecycleDetection } from "../harness/lifecycle-detect.ts";
 import { lifecycleFromPerillas } from "../harness/lifecycle-kb.ts";
 import { lifecycleRecommendations } from "../harness/lifecycle-recommendations.ts";
 import { lifecycleKeyValid, lifecycleTrustDir, readLifecycleTrust } from "../harness/lifecycle-trust.ts";
-import { parseProfileSelection, type ProfileModelId } from "../harness/model-profiles.ts";
 import { processConfig, withLifecycleDefaults } from "../harness/process-config.ts";
 import { FlowCancelled } from "./development-process-ask.ts";
 import { configChanged, type ProcessDraft, type ProcessFacts } from "./development-process-draft.ts";
@@ -39,26 +38,14 @@ async function originHead(session: DevelopmentSession, cwd: string, signal: Abor
 	const head = await session.runner.run("git", ["-c", "core.fsmonitor=false", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], { cwd, signal });
 	return head.code === 0 ? head.stdout.trim().replace(/^origin\//, "") : "";
 }
-/** Los modelos que un perfil puede usar: los del catálogo de esta máquina que el formato local admite. */
-function catalogModels(ctx: ExtensionContext): ProfileModelId[] {
-	const seen = new Map<string, ProfileModelId>();
-	for (const { provider, id, api } of ctx.modelRegistry.getAvailable()) {
-		if (api === "pi-virtual") continue;
-		try { parseProfileSelection({ name: "x", models: { classify: { provider, id } } }); seen.set(`${provider}/${id}`, { provider, id }); } catch { /* No se ofrece. */ }
-	}
-	return [...seen.values()];
-}
-
-const localDraft = async (ctx: ExtensionContext, session: DevelopmentSession, deps: ProcessDeps, config: ProcessDraft["config"]): Promise<ProcessDraft> => {
-	const file = ctx.sessionManager.getSessionFile();
-	return { config, allowed: (await session.foundations.allowed(ctx))?.prefixes ?? [], profiles: await deps.profiles.readCatalog(), next: file ? deps.profiles.pendingName(file) ?? null : null };
-};
+const localDraft = async (ctx: ExtensionContext, session: DevelopmentSession, deps: ProcessDeps, config: ProcessDraft["config"]): Promise<ProcessDraft> =>
+	({ config, allowed: (await session.foundations.allowed(ctx))?.prefixes ?? [], profiles: await deps.profiles.readCatalog() });
 /** Sin KB (offline, sin login o sin producto) se editan sólo los modelos de esta máquina: lo demás vive en la KB. */
 async function openLocal(ctx: ExtensionContext, session: DevelopmentSession, deps: ProcessDeps, reason: string, repo: string | undefined, requireKb: boolean): Promise<Opened> {
 	if (requireKb) throw new Error(`No se puede configurar en la KB: ${reason}. No se guardó ni aceptó nada.`);
 	const notice = `Sin KB (${reason}): sólo se editan los modelos de esta máquina. El resto se configura con la KB disponible.`;
 	const before = await localDraft(ctx, session, deps, processConfig(repo ?? "local/local"));
-	const facts: ProcessFacts = { repo: repo ?? "esta máquina", kbBlocked: notice, lifecycleBlocked: notice, detection: undefined, models: () => catalogModels(ctx), session: !!ctx.sessionManager.getSessionFile(), github: { methods: async () => null, checks: async () => null } };
+	const facts: ProcessFacts = { repo: repo ?? "esta máquina", kbBlocked: notice, lifecycleBlocked: notice, detection: undefined, github: { methods: async () => null, checks: async () => null } };
 	return { key: null, before, facts, pending: [], notice, expected: { foundations: null, lifecycle: "skip" }, lifecycleRevision: undefined };
 }
 /** Sólo lectura: la KB, la aceptación local, lo detectado y lo local. Decide qué se puede editar y qué falta aceptar. */
@@ -89,20 +76,18 @@ async function openProcess(ctx: ExtensionContext, session: DevelopmentSession, d
 	if (!lifecycle && expectedLifecycle === null) config = withLifecycleDefaults(config, base);
 	const before = await localDraft(ctx, session, deps, config);
 	const runner = session.githubRunner ?? session.runner;
-	const facts: ProcessFacts = { repo: key.repo, kbBlocked: undefined, lifecycleBlocked: blocked, detection: await deps.detected(ctx.cwd), models: () => catalogModels(ctx), session: !!ctx.sessionManager.getSessionFile(),
+	const facts: ProcessFacts = { repo: key.repo, kbBlocked: undefined, lifecycleBlocked: blocked, detection: await deps.detected(ctx.cwd),
 		github: processGitHub({ repo: key.repo, cwd: ctx.cwd, base: config.lifecycle?.land.base ?? null, runner, signal: () => AbortSignal.any([session.lifecycle.signal, AbortSignal.timeout(IO_TIMEOUT_MS)]) }) };
 	return { key, before, facts, pending, notice: blocked, expected: { foundations: expectedFoundations, lifecycle: expectedLifecycle }, lifecycleRevision: lifecycleLocal.kind === "valid" ? lifecycleLocal.record.revision : undefined };
 }
 
-/** Lo local: los permitidos que se quitaron, el catálogo de perfiles (si nadie lo cambió mientras tanto) y el próximo trabajo. */
+/** Lo local: los permitidos que se quitaron y el catálogo de perfiles (si nadie lo cambió mientras tanto). */
 async function saveLocal(ctx: ExtensionContext, session: DevelopmentSession, deps: ProcessDeps, before: ProcessDraft, after: ProcessDraft): Promise<void> {
 	for (const prefix of before.allowed.filter((value) => !after.allowed.includes(value))) await session.foundations.disallow(ctx, prefix);
 	if (JSON.stringify(before.profiles) !== JSON.stringify(after.profiles)) {
 		if (JSON.stringify(await deps.profiles.readCatalog()) !== JSON.stringify(before.profiles)) throw new Error("Otro menú cambió los perfiles mientras editabas: no se guardaron los perfiles. Volvé a abrir /omi-foundations.");
 		await deps.profiles.saveCatalog(after.profiles);
 	}
-	const file = ctx.sessionManager.getSessionFile();
-	if (file && before.next !== after.next) deps.profiles.selectNext(file, after.next ?? undefined);
 }
 
 /** true si Guardar escribió algo. Sin cambios, cancelado o «No guardar»: false y nada escrito. */

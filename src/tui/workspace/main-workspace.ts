@@ -4,6 +4,7 @@ import { hostname } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { sessionBaseModel } from "../development-profile-routing.ts";
+import { copySessionProfile } from "../development-profile-session.ts";
 import { isInside } from "../../core/files.ts";
 import { readGit, safeText, type GitSnapshot } from "./data.ts";
 import { publishSessionSnapshot, readSessionSnapshot } from "./session-files.ts";
@@ -69,6 +70,7 @@ export async function preparePrincipalSession(git: GitSnapshot, ctx: ExtensionCo
 		const base = sessionBaseModel(ctx);
 		if (base) session.appendModelChange(base.provider, base.id);
 		if (ctx.thinkingLevel) session.appendThinkingLevelChange(ctx.thinkingLevel);
+		copySessionProfile(ctx, session);
 		session.appendSessionInfo(`Repo principal · ${safeText(basename(main.root))}`);
 		// Header + configuración, sin copiar el contexto del issue ni inventar un mensaje humano.
 		const file = SessionManager.create(main.root, options.sessionDir, { id: session.getSessionId() }).getSessionFile()!;

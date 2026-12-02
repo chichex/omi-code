@@ -5,6 +5,7 @@ import { Value } from "typebox/value";
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { sessionBaseModel } from "../development-profile-routing.ts";
+import { copySessionProfile } from "../development-profile-session.ts";
 import { safeText, type GithubItem } from "./data.ts";
 import { ISSUE_TYPES, type IssueWorktree } from "./issue-worktree.ts";
 import { publishSessionSnapshot } from "./session-files.ts";
@@ -124,6 +125,7 @@ export async function createIssueSession(state: IssueTriageState, issue: GithubI
 	const base = sessionBaseModel(ctx);
 	if (base) session.appendModelChange(base.provider, base.id);
 	if (ctx.thinkingLevel) session.appendThinkingLevelChange(ctx.thinkingLevel);
+	copySessionProfile(ctx, session);
 	session.appendSessionInfo(`#${issue.number} · ${safeText(issue.title)}`);
 	session.appendCustomEntry(ISSUE_TRIAGE_ENTRY, state);
 	if (classification) session.appendUsage("omi.issue-triage", classification.provider, classification.model, classification.usage);

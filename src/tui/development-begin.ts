@@ -27,6 +27,7 @@ import type { WaitLoader } from "./development-loader.ts";
 import { askQuestions, canAsk } from "./questions/ask.ts";
 import { profileModelKey, resolveProfileTarget, type ProfileSelection, type ProfileThinking } from "../harness/model-profiles.ts";
 import { profileWork, type DevelopmentProfiles } from "./development-profile-selection.ts";
+import { sessionProfileName } from "./development-profile-session.ts";
 
 export type BeginLoader = WaitLoader;
 export interface BeginOptions {
@@ -104,12 +105,12 @@ async function assertBeginModel(ctx: ExtensionContext, issue: number | undefined
 		const git = await readGit(ctx.cwd, options.signal);
 		if (git && (await readIssuePreparation(git, issue) ||
 			(await discoverLegacyPreparations(git, new Map(), options.sessionDir, options.signal, issue)).has(issue))) return;
-		// Un arranque cortado tras fijar el perfil: retomar usa ese perfil, no el del próximo trabajo.
+		// Un arranque cortado tras fijar el perfil: retomar usa ese perfil, no el de la sesión.
 		const url = git && await issueUrlFromOrigin(git, issue, options.signal);
 		const pinned = git && url ? await options.profiles.readSelection(await profileWork(git.commonDir, { number: issue, url })) : undefined;
 		if (pinned !== undefined) { classifier(ctx, pinned); return; }
 	}
-	classifier(ctx, (await options.profiles.forNewWork(ctx.sessionManager.getSessionFile()!)).selection);
+	classifier(ctx, (await options.profiles.forNewWork(sessionProfileName(ctx))).selection);
 }
 const placeholder = (git: GitSnapshot): Workflow["checkout"] => ({ root: git.root, commonDir: git.commonDir, branch: "main", baseCommit: "preview" });
 // El pedido se cita en el PR draft: si no entra, nunca se podrá publicar.
@@ -208,7 +209,7 @@ export async function beginDevelopment(ctx: ExtensionCommandContext, ticket: Beg
 		await mainBaseCommit(git, options.signal); current();
 		const pin = await options.triagePolicy(ctx); current();
 		if (pin.notice) ctx.ui.notify(shown(pin.notice), "info");
-		const profile = await options.profiles.forNewWork(origin); current();
+		const profile = await options.profiles.forNewWork(sessionProfileName(ctx)); current();
 		const classification = await classifying(ctx, options, "Clasificando el pedido", profile.selection, (signal, model, thinking) => classifyDevelopmentRequest(ctx, { title, body }, signal, model, thinking));
 		current();
 		if (!classification) { ctx.ui.notify("Clasificación cancelada: no se creó issue, rama, worktree ni sesión. El chat sigue igual.", "info"); return; }
@@ -234,7 +235,7 @@ export async function beginDevelopment(ctx: ExtensionCommandContext, ticket: Beg
 		const issue = await createIssue(git, repo, title, `${body}${note}`, options);
 		number = issue.number;
 		created = `El issue #${number} ya se creó en ${repo}: para seguir, pedí el #${number}; no lo vuelvas a crear.`;
-		try { await options.profiles.pinSelection(await profileWork(git.commonDir, issue), profile.selection); profile.consume(); }
+		try { await options.profiles.pinSelection(await profileWork(git.commonDir, issue), profile.selection); }
 		catch (error) { throw new Error(`${created} No se pudo guardar el perfil: ${error instanceof Error ? error.message : "error local"}`, { cause: error }); }
 	} else {
 		source = await readIssueSource(placeholder(git), number, options.runner, options.signal);
@@ -270,11 +271,11 @@ async function prepareAndSwitch(ctx: ExtensionCommandContext, git: GitSnapshot, 
 			item.labels = await readLabels(git, issueNumber, options);
 			const work = await profileWork(git.commonDir, issueSource);
 			const pinned = await options.profiles.readSelection(work);
-			const next = pinned === undefined ? await options.profiles.forNewWork(origin) : undefined;
+			const next = pinned === undefined ? await options.profiles.forNewWork(sessionProfileName(ctx)) : undefined;
 			const result = await classifying(ctx, options, `Clasificando el issue #${issueNumber}`, next?.selection ?? pinned ?? null, (signal, model, thinking) => classifyIssue(ctx, item, issueSource.body, signal, model, thinking));
 			if (!result) return undefined;
 			options.signal.throwIfAborted();
-			if (next) { await options.profiles.pinSelection(work, next.selection); next.consume(); }
+			if (next) await options.profiles.pinSelection(work, next.selection);
 			return { ...result, body: issueSource.body };
 		},
 	});

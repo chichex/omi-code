@@ -30,6 +30,7 @@ import { fixLifecycle } from "./development-lifecycle-fix.ts";
 import { shipLifecycle } from "./development-lifecycle-ship.ts";
 import { LifecycleOnboarding } from "./development-lifecycle-onboarding.ts";
 import { registerConfigSetup, type ConfigSetupDeps } from "./development-config-setup.ts";
+import { sessionProfileName } from "./development-profile-session.ts";
 import { ConfigState } from "./development-config-state.ts";
 import { sessionConfigView } from "./development-config-view.ts";
 import { configGuide } from "../harness/config-guide.ts";
@@ -152,8 +153,9 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 				try {
 					const command = input.trim() || "status";
 					if (command === "status") {
-						const file = ctx.sessionManager.getSessionFile(), pending = file && profiles.pendingName(file);
-						ctx.ui.notify([session.status(), !session.lockedReason && session.profileLine?.(ctx), pending && `Próximo trabajo: ${pending} · /omi-foundations`, ...foundationsLines(session.foundations.current(ctx))].filter(Boolean).join("\n"), "info");
+						// Con un trabajo activo manda su perfil fijado, que ya dice profileLine.
+						const chosen = session.state ? undefined : sessionProfileName(ctx);
+						ctx.ui.notify([session.status(), !session.lockedReason && session.profileLine?.(ctx), chosen !== undefined && `Perfil de esta sesión: ${chosen} · Perfiles (OMI › p)`, ...foundationsLines(session.foundations.current(ctx))].filter(Boolean).join("\n"), "info");
 						return;
 					}
 					if (!ctx.isIdle() || ctx.hasPendingMessages()) throw new Error("Esperá a que termine el turno antes de cambiar el trabajo");

@@ -8,6 +8,7 @@ import { Value } from "typebox/value";
 import { SessionManager, type ExtensionAPI, type ExtensionCommandContext, type ExtensionToolContext, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { processRunner, type Runner } from "../../src/core/exec.ts";
 import { developmentHarnessExtension } from "../../src/tui/development.ts";
+import { SESSION_PROFILE_ENTRY } from "../../src/tui/development-profile-session.ts";
 import { developmentProfiles } from "../../src/tui/development-profile-selection.ts";
 import { tempDir, testIo } from "./io.ts";
 import { emitLikePi } from "./pi-events.ts";
@@ -154,6 +155,7 @@ export async function beginFixture(t: TestContext, options: { args?: readonly st
 	const command = async (input: string) => { await current.commands.get("omi-work")!.handler(input, current.ctx); await flush(); };
 	const openMain = async () => { for (const handler of current.events.get("session_shutdown") ?? []) await handler({}, current.ctx); current.stale = true; current = await attach(SessionManager.open(main.getSessionFile()!)); };
 	const reload = async () => { for (const handler of current.events.get("session_shutdown") ?? []) await handler({}, current.ctx); current.stale = true; current = await attach(SessionManager.open(current.manager.getSessionFile()!)); };
-	const chooseProfile = (name: string | undefined) => profiles.selectNext(current.manager.getSessionFile()!, name);
+	/** Lo que hace `u` + Ctrl+S en la tabla: la elección queda en la rama de la sesión. undefined vuelve al predeterminado. */
+	const chooseProfile = (name: string | undefined) => { current.manager.appendCustomEntry(SESSION_PROFILE_ENTRY, { profile: name ?? null }); };
 	return { home, root, sessions, remote, chooseProfile, prompts, asked, switches, modelCalls, classifiers, classifyEfforts, calls, order, continuations, waitCancelled: async () => { await cancelledWork; }, main, git, ask, invoke, emit, flush, command, reload, openMain, current: () => current, kickoffs: () => current.sent.filter((message) => !message.options?.expandPromptTemplates).map((message) => message.text) };
 }

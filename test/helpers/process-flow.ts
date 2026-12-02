@@ -39,8 +39,8 @@ export function scriptedAsk(keys: (screen: string, title: string, batch: Questio
 export const REPO = "acme/app";
 export function draftOf(foundations?: FoundationsBlock | null, lifecycle?: LifecycleConfig | null, base: string | null = "main"): ProcessDraft {
 	const config = processConfig(REPO, foundations, lifecycle);
-	return { config: base && !lifecycle ? withLifecycleDefaults(config, base) : config, allowed: [], profiles: { version: 1, defaultProfile: null, profiles: [] }, next: null };
+	return { config: base && !lifecycle ? withLifecycleDefaults(config, base) : config, allowed: [], profiles: { version: 1, defaultProfile: null, profiles: [] } };
 }
 export function factsOf(change: Partial<ProcessFacts> = {}): ProcessFacts {
-	return { repo: REPO, kbBlocked: undefined, lifecycleBlocked: undefined, detection: undefined, models: () => [], session: true, github: { methods: async () => null, checks: async () => null }, ...change };
+	return { repo: REPO, kbBlocked: undefined, lifecycleBlocked: undefined, detection: undefined, github: { methods: async () => null, checks: async () => null }, ...change };
 }
