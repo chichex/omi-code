@@ -54,8 +54,10 @@ const Catalog = Type.Object({
 export type ProfileCatalog = Static<typeof Catalog>;
 
 const visible = (value: string): boolean => !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value);
+/** La regla del nombre de un perfil, la misma para el formato y para la tabla: visible, sin espacios en los bordes y de hasta 80 caracteres. */
+export const isProfileName = (name: string): boolean => Value.Check(Name, name) && !!name.trim() && name.trim() === name && visible(name);
 const validProfileText = ({ name, orchestrator, models }: ModelProfile): boolean =>
-	!!name.trim() && name.trim() === name && visible(name) && [orchestrator, ...Object.values(models)].every(m => !m || visible(m.id));
+	isProfileName(name) && [orchestrator, ...Object.values(models)].every(m => !m || visible(m.id));
 /** Un identificador de catálogo que el formato local de perfiles admite. */
 export const isProfileModelId = (provider: string, id: string): boolean => Value.Check(ModelId, { provider, id }) && visible(id);
 export const profileCell = (profile: ModelProfile, row: ProfileRow): ProfileCell | undefined => row === "orchestrator" ? profile.orchestrator : profile.models[row];
@@ -96,7 +98,4 @@ export function resolveProfileTarget<M extends RoutableModel>(catalog: ModelCata
 	}
 	if (!catalog.hasConfiguredAuth(model)) throw new Error(`${label}: falta autenticación configurada para ese proveedor.`);
 	return { model, thinking: target.thinking ?? profile?.orchestrator?.thinking, source: cell ? "stage" : "orchestrator" };
-}
-export function resolveProfileModel<M extends RoutableModel>(catalog: ModelCatalog<M>, base: M | undefined, profile: ProfileSelection | undefined, stage: ProfileStage | undefined): M | undefined {
-	return resolveProfileTarget(catalog, profile, stage)?.model ?? base;
 }

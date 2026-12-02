@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { PHASES } from "../src/harness/phases.ts";
-import { isProfileModelId, parseProfileCatalog, parseProfileSelection, profileCell, profileStage, PROFILE_ROWS, resolveProfileModel, resolveProfileTarget, workStage, type ModelProfile } from "../src/harness/model-profiles.ts";
+import { isProfileModelId, parseProfileCatalog, parseProfileSelection, profileCell, profileStage, PROFILE_ROWS, resolveProfileTarget, workStage, type ModelProfile } from "../src/harness/model-profiles.ts";
 import { modelProfileStore } from "../src/tui/development-profile-store.ts";
 
 const fast = { provider: "fake-fast", id: "same/model" };
@@ -52,13 +52,13 @@ test("resuelve identidad exacta y distingue ausencia, catálogo y autenticación
 		find: (provider: string, id: string) => [base, selected].find(m => m.provider === provider && m.id === id),
 		hasConfiguredAuth: () => authed,
 	};
-	assert.equal(resolveProfileModel(registry, base, original, "verify"), selected);
-	assert.equal(resolveProfileModel(registry, base, original, "reviewLocal"), base);
-	assert.equal(resolveProfileModel(registry, base, undefined, "verify"), base);
+	assert.equal(resolveProfileTarget(registry, original, "verify")?.model, selected);
+	assert.equal(resolveProfileTarget(registry, original, "reviewLocal"), undefined, "sin celda ni orquestador el perfil no decide: quien llama usa su base");
+	assert.equal(resolveProfileTarget(registry, undefined, "verify"), undefined, "sin perfil tampoco");
 	authed = false;
-	assert.throws(() => resolveProfileModel(registry, base, original, "verify"), /Verificar.*fake-deep\/same\/model.*autenticación/);
-	assert.throws(() => resolveProfileModel({ ...registry, find: () => base }, base, original, "verify"), /Verificar.*fake-deep\/same\/model.*no está disponible/);
-	assert.throws(() => resolveProfileModel({ ...registry, find: () => ({ ...selected, api: "pi-virtual" }) }, base, original, "verify"), /no está disponible/);
+	assert.throws(() => resolveProfileTarget(registry, original, "verify"), /Verificar.*fake-deep\/same\/model.*autenticación/);
+	assert.throws(() => resolveProfileTarget({ ...registry, find: () => base }, original, "verify"), /Verificar.*fake-deep\/same\/model.*no está disponible/);
+	assert.throws(() => resolveProfileTarget({ ...registry, find: () => ({ ...selected, api: "pi-virtual" }) }, original, "verify"), /no está disponible/);
 });
 
 test("la celda de la etapa manda; vacía hereda modelo y effort del orquestador", () => {
@@ -71,10 +71,9 @@ test("la celda de la etapa manda; vacía hereda modelo y effort del orquestador"
 	assert.deepEqual(resolveProfileTarget(registry, profile, "verify"), { model: deepModel, thinking: "medium", source: "stage" }, "una celda sin effort toma el del orquestador");
 	assert.deepEqual(resolveProfileTarget(registry, profile, "plan"), { model: orchModel, thinking: "medium", source: "orchestrator" });
 	assert.deepEqual(resolveProfileTarget(registry, profile, undefined), { model: orchModel, thinking: "medium", source: "orchestrator" }, "pr, review, land y ship no tienen etapa: usan el orquestador");
-	const base = { provider: "base", id: "b", contextWindow: 1 };
-	assert.equal(resolveProfileModel(registry, base, profile, "reviewLocal"), orchModel, "con orquestador, el base del chat ya no se usa");
+	assert.equal(resolveProfileTarget(registry, profile, "reviewLocal")?.model, orchModel, "con orquestador, el base del chat ya no se usa");
 	assert.equal(resolveProfileTarget(registry, original, "plan"), undefined, "sin orquestador ni celda, el perfil no decide");
-	assert.equal(resolveProfileModel(registry, base, original, undefined), base);
+	assert.equal(resolveProfileTarget(registry, original, undefined), undefined);
 	assert.throws(() => resolveProfileTarget({ ...registry, find: () => undefined }, profile, "plan"), /Orquestador · fake-orch\/o.*no está disponible/);
 	assert.throws(() => resolveProfileTarget({ ...registry, hasConfiguredAuth: () => false }, profile, undefined), /Orquestador · fake-orch\/o.*autenticación/);
 	assert.deepEqual(PROFILE_ROWS, ["orchestrator", "classify", "explore", "plan", "implement", "verify", "reviewLocal"]);

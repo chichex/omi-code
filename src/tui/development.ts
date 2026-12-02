@@ -30,6 +30,7 @@ import { fixLifecycle } from "./development-lifecycle-fix.ts";
 import { shipLifecycle } from "./development-lifecycle-ship.ts";
 import { LifecycleOnboarding } from "./development-lifecycle-onboarding.ts";
 import { registerConfigSetup, type ConfigSetupDeps } from "./development-config-setup.ts";
+import { visibleText } from "../harness/foundations.ts";
 import { sessionChat } from "./development-profile-chat.ts";
 import { sessionProfileName } from "./development-profile-session.ts";
 import { ConfigState } from "./development-config-state.ts";
@@ -159,7 +160,7 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 					if (command === "status") {
 						// Con un trabajo activo manda su perfil fijado, que ya dice profileLine.
 						const chosen = session.state ? undefined : sessionProfileName(ctx);
-						ctx.ui.notify([session.status(), !session.lockedReason && session.profileLine?.(ctx), chosen !== undefined && `Perfil de esta sesión: ${chosen} · Perfiles (OMI › p)`, ...foundationsLines(session.foundations.current(ctx))].filter(Boolean).join("\n"), "info");
+						ctx.ui.notify([session.status(), !session.lockedReason && session.profileLine?.(ctx), chosen !== undefined && `Perfil de esta sesión: ${visibleText(chosen)} · Perfiles (OMI › p)`, ...foundationsLines(session.foundations.current(ctx))].filter(Boolean).join("\n"), "info");
 						return;
 					}
 					if (!ctx.isIdle() || ctx.hasPendingMessages()) throw new Error("Esperá a que termine el turno antes de cambiar el trabajo");
@@ -206,7 +207,7 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 			},
 		});
 		// Pi ya restauró las tools de la rama: con el harness activo, las restringidas.
-		pi.on("session_start", async (event, ctx) => { held.recall(ctx.sessionManager.getBranch(), event.reason === "reload" ? "reload" : "start"); session.foundations.load(ctx); onboarding.detect(ctx.cwd); await session.restore(ctx); await router.sync(ctx); loadout(); setup.sessionStarted(event.reason, ctx, cli.messages.length > 0 || cli.fileArgs.length > 0); config.observe(ctx); profileState.observe(ctx); await chat.apply(ctx, "start"); });
+		pi.on("session_start", async (event, ctx) => { held.recall(ctx.sessionManager.getBranch(), event.reason === "reload" ? "reload" : "start"); session.foundations.load(ctx); onboarding.detect(ctx.cwd); await session.restore(ctx); await router.sync(ctx); loadout(); setup.sessionStarted(event.reason, ctx, cli.messages.length > 0 || cli.fileArgs.length > 0); config.observe(ctx); profileState.observe(ctx); await chat.apply(ctx, event.reason === "startup" || event.reason === "reload" ? "start" : "session"); });
 		pi.on("session_tree", async (_event, ctx) => { held.recall(ctx.sessionManager.getBranch(), "tree"); await session.restore(ctx); await router.sync(ctx, true); loadout(); profileState.observe(ctx); await chat.apply(ctx, "tree"); });
 		pi.on("session_shutdown", () => { readsInFlight.clear(); profileState.shutdown(); config.shutdown(); session.shutdown(); });
 		pi.on("before_agent_start", async (event, ctx) => {

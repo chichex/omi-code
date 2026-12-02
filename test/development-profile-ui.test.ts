@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { agentDir } from "../src/core/paths.ts";
-import { sessionProfileName } from "../src/tui/development-profile-session.ts";
+import { SESSION_PROFILE_ENTRY, sessionProfileName } from "../src/tui/development-profile-session.ts";
 import { modelProfileStore } from "../src/tui/development-profile-store.ts";
 import { PROFILE_EDIT_EVENT, PROFILE_FAVORITES_EVENT, sessionProfileView } from "../src/tui/development-profile-view.ts";
 import { developmentFixture } from "./helpers/development.ts";
@@ -57,6 +57,9 @@ test("Perfiles: la tabla crea perfiles, asigna modelo y effort por celda y elige
 	await f.edit(["u", K.save]);
 	assert.equal(sessionProfileName(f.context), undefined); assert.deepEqual(sessionProfileView(f.file)?.session, { explicit: undefined, effective: "Rápido" });
 	await f.command("status"); assert.doesNotMatch(f.messages.at(-1) ?? "", /Perfil de esta sesión/);
+	// Una sesión armada a mano no puede meter secuencias de control en el status.
+	f.manager.appendCustomEntry(SESSION_PROFILE_ENTRY, { profile: "x\x1b[2Jy" });
+	await f.command("status"); assert.match(f.messages.at(-1) ?? "", /Perfil de esta sesión: x/); assert.doesNotMatch(f.messages.at(-1) ?? "", /\x1b/);
 });
 
 test("Perfiles: los favoritos del selector vuelven al workspace, y la tabla no se abre en un turno ni sobrevive al apagado", async t => {

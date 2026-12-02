@@ -3,6 +3,7 @@
 // ni hacia uno que no entra el contexto actual: lo deja pendiente y reintenta cuando se puede.
 import { clampThinkingLevel } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { visibleText } from "../harness/foundations.ts";
 import { profileModelKey } from "../harness/model-profiles.ts";
 import { isProfileRouter } from "./development-profile-routing.ts";
 import type { DevelopmentProfiles } from "./development-profile-selection.ts";
@@ -10,8 +11,9 @@ import { resolveSessionProfile, sessionProfileName } from "./development-profile
 import type { DevelopmentSession } from "./development-session.ts";
 import { canAsk } from "./questions/ask.ts";
 
-/** Por qué se revisa: `saved` es la persona guardando la tabla, el único pedido explícito de cambiar el chat. */
-export type ChatReason = "start" | "tree" | "saved" | "foundations" | "stop" | "settled" | "compact";
+/** Por qué se revisa. `saved`: la persona guardó la tabla, el único pedido explícito de cambiar el chat.
+ * `session`: se abrió otra sesión dentro del mismo proceso (/new, /resume, fork). */
+export type ChatReason = "start" | "session" | "tree" | "saved" | "foundations" | "stop" | "settled" | "compact";
 export interface SessionChat { apply(ctx: ExtensionContext, reason: ChatReason): Promise<void> }
 
 export interface ChatDeps {
@@ -21,7 +23,8 @@ export interface ChatDeps {
 	onChange?: (ctx: ExtensionContext, model: { provider: string; id: string }, thinking: NonNullable<ExtensionContext["thinkingLevel"]>) => void;
 }
 export function sessionChat(pi: ExtensionAPI, session: Pick<DevelopmentSession, "state" | "lockedReason">, profiles: Pick<DevelopmentProfiles, "readCatalog">, deps: ChatDeps = {}): SessionChat {
-	// El flag gana en este arranque: sólo guardar la tabla, que es pedirlo, lo deja de lado.
+	// El flag gana en la sesión con que arrancó el proceso. Lo dejan de lado guardar la tabla, que es pedir el cambio,
+	// y abrir otra sesión, que ya no es ese arranque.
 	let launch = deps.launchModel;
 	let pending: "settled" | "compact" | undefined;
 	// Cada problema se avisa una vez: revisar el chat en cada cambio de árbol no puede llenar la pantalla.
@@ -31,23 +34,30 @@ export function sessionChat(pi: ExtensionAPI, session: Pick<DevelopmentSession, 
 		pending = undefined;
 		// Sin TUI (print, json, rpc) manda lo que pidió quien lanzó el proceso.
 		if (!canAsk(ctx)) return;
-		if (reason === "saved") { launch = undefined; told.clear(); }
+		if (reason === "saved" || reason === "session") launch = undefined;
+		if (reason === "saved") told.clear();
 		// Con un trabajo activo manda el enrutador. Sin trabajo, el modelo virtual sólo queda puesto si el chat no pudo
 		// volver a su modelo: ahí el orquestador es justamente la salida.
-		if (session.state || session.lockedReason) return;
-		const { profile, missing } = resolveSessionProfile(await profiles.readCatalog(), sessionProfileName(ctx));
-		if (missing !== undefined) once(ctx, `missing:${missing}`, `El perfil elegido para esta sesión («${missing}») ya no existe: el chat sigue al predeterminado. Elegí otro en Perfiles (OMI › p).`, "warning");
+		const working = () => !!session.state || !!session.lockedReason;
+		if (working()) return;
+		const catalog = await profiles.readCatalog();
+		// Un trabajo pudo arrancar mientras se leía el catálogo: desde ahí el modelo es del enrutador.
+		if (working()) return;
+		const { profile, missing } = resolveSessionProfile(catalog, sessionProfileName(ctx));
+		// El nombre elegido viene de la rama de la sesión, que no pasa por la validación del catálogo.
+		if (missing !== undefined) once(ctx, `missing:${missing}`, `El perfil elegido para esta sesión («${visibleText(missing)}») ya no existe: el chat sigue al predeterminado. Elegí otro en Perfiles (OMI › p).`, "warning");
 		const cell = profile?.orchestrator;
 		// Sin perfil o sin orquestador, el chat usa el modelo de Pi.
 		if (!profile || !cell) return;
 		const key = profileModelKey(cell), where = `El orquestador del perfil «${profile.name}» (${key})`;
-		if (launch !== undefined) { once(ctx, "launch", `Este arranque usa --model ${launch}. ${where} se aplica cuando guardes Perfiles.`, "info"); return; }
-		const model = ctx.modelRegistry.find(cell.provider, cell.id);
-		if (!model || model.api === "pi-virtual") { once(ctx, `gone:${key}`, `${where} no está disponible en esta máquina: el chat no cambia. Elegí otro en Perfiles (OMI › p).`, "warning"); return; }
-		if (!ctx.modelRegistry.hasConfiguredAuth(model)) { once(ctx, `auth:${key}`, `${where} no tiene autenticación: el chat no cambia. Usá /login.`, "warning"); return; }
-		const level = cell.thinking === undefined ? undefined : clampThinkingLevel(model, cell.thinking);
-		const same = !isProfileRouter(ctx.model) && ctx.model?.provider === model.provider && ctx.model.id === model.id;
+		const found = ctx.modelRegistry.find(cell.provider, cell.id), model = found && found.api !== "pi-virtual" ? found : undefined;
+		const level = model && cell.thinking !== undefined ? clampThinkingLevel(model, cell.thinking) : undefined;
+		const same = !!model && !isProfileRouter(ctx.model) && ctx.model?.provider === model.provider && ctx.model.id === model.id;
+		// Ya es lo vigente: no hay nada que cambiar ni que avisar, tampoco si el proceso se lanzó con ese mismo --model.
 		if (same && (level === undefined || level === ctx.thinkingLevel)) return;
+		if (launch !== undefined) { once(ctx, "launch", `Este arranque usa --model ${visibleText(launch)}. ${where} se aplica cuando guardes Perfiles.`, "info"); return; }
+		if (!model) { once(ctx, `gone:${key}`, `${where} no está disponible en esta máquina: el chat no cambia. Elegí otro en Perfiles (OMI › p).`, "warning"); return; }
+		if (!ctx.modelRegistry.hasConfiguredAuth(model)) { once(ctx, `auth:${key}`, `${where} no tiene autenticación: el chat no cambia. Usá /login.`, "warning"); return; }
 		if (!ctx.isIdle() || ctx.hasPendingMessages()) { pending = "settled"; return; }
 		if (!same) {
 			const tokens = ctx.getContextUsage()?.tokens;

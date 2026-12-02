@@ -108,11 +108,36 @@ test("chat de la sesión: --model gana en ese arranque y lo avisa una vez; guard
 	await f.apply("tree"); assert.equal(f.set.length, 1, "después de guardar, el perfil manda");
 });
 
+test("chat de la sesión: un --model igual al orquestador no avisa nada, y el flag no alcanza a otra sesión del mismo proceso", async () => {
+	// Retomar con herdr relanza OMI con --model <el que tenía>: si ya es el orquestador, no hay conflicto que contar.
+	const equal = fixture({ launchModel: "anthropic/claude-sonnet-5-5", model: sonnet }); equal.s.thinking = "high";
+	await equal.apply(); await equal.apply("tree");
+	untouched(equal, "ya es lo vigente"); assert.deepEqual(equal.notices, []);
+	// /new, /resume o fork: esa sesión ya no es el arranque que pidió --model.
+	const other = fixture({ launchModel: "haiku" });
+	await other.apply("session");
+	assert.deepEqual(other.set, ["anthropic/claude-sonnet-5-5"]); assert.deepEqual(other.notices, ["info: Perfil Rápido: el chat usa anthropic/claude-sonnet-5-5 · high."]);
+});
+
+test("chat de la sesión: un trabajo que arranca mientras se lee el catálogo se queda con el modelo", async () => {
+	const f = fixture(); let release!: () => void;
+	const read = new Promise<void>((resolve) => { release = resolve; });
+	const chat = sessionChat({ on() {}, setModel: async () => { f.set.push("cambió"); return true; }, setThinkingLevel() {} } as never,
+		{ get state() { return f.s.work ? {} : undefined; }, get lockedReason() { return undefined; } } as never, { readCatalog: async () => { await read; return catalog; } });
+	const applying = chat.apply(f.ctx, "settled");
+	f.s.work = true; release(); await applying;
+	assert.deepEqual(f.set, [], "el enrutador ya manda: el chat no le cambia el modelo por detrás");
+});
+
 test("chat de la sesión: un perfil elegido que ya no existe cae al predeterminado y lo avisa una sola vez", async () => {
 	const f = fixture(); f.s.chosen = "Borrado";
 	await f.apply(); await f.apply("tree");
 	assert.deepEqual(f.set, ["anthropic/claude-sonnet-5-5"]);
 	assert.deepEqual(f.notices.filter((notice) => notice.startsWith("warning")), ["warning: El perfil elegido para esta sesión («Borrado») ya no existe: el chat sigue al predeterminado. Elegí otro en Perfiles (OMI › p)."]);
+	// El nombre sale de la rama de la sesión, que nadie validó: no puede llevar secuencias de control a la terminal.
+	const hostile = fixture(); hostile.s.chosen = "x\x1b[2Jy\u202e";
+	await hostile.apply();
+	assert.ok(hostile.notices.every((notice) => !/[\p{Cc}\p{Cf}]/u.test(notice)), JSON.stringify(hostile.notices));
 });
 
 test("chat de la sesión: un orquestador ausente, virtual o sin autenticación no cambia el chat y lo avisa una vez", async () => {

@@ -1,14 +1,13 @@
 // Operaciones puras sobre el borrador de la tabla de perfiles. Ninguna muta el catálogo que recibe ni hace I/O:
 // la tabla las encadena y sólo al guardar se valida con parseProfileCatalog y se escribe.
-import type { ModelProfile, ProfileCatalog, ProfileCell, ProfileRow } from "./model-profiles.ts";
+import { isProfileName, type ModelProfile, type ProfileCatalog, type ProfileCell, type ProfileRow } from "./model-profiles.ts";
 
 export const MAX_PROFILES = 64;
-const INVISIBLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
 /** Por qué ese nombre no sirve; undefined: sirve. `except` es el perfil que se está renombrando. */
 export function profileNameProblem(catalog: ProfileCatalog, text: string, except?: string): string | undefined {
 	const name = text.trim();
-	if (!name || name.length > 80 || INVISIBLE.test(name)) return "Un nombre visible de hasta 80 caracteres";
+	if (!isProfileName(name)) return "Un nombre visible de hasta 80 caracteres";
 	return name !== except && catalog.profiles.some((profile) => profile.name === name) ? "Ya hay un perfil con ese nombre" : undefined;
 }
 
