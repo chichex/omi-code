@@ -88,10 +88,10 @@ La tabla se abre con **Enter** en la subvista Perfiles ([pestaña OMI](#pestaña
 | **n**, **e**, **x** | Crear, renombrar o eliminar un perfil. Eliminar pide **x** dos veces. |
 | **d** | Marcar o desmarcar el predeterminado de esta máquina (★). El primer perfil que creás queda predeterminado. |
 | **u** | Usar ese perfil en esta sesión (▸). Otra **u** sobre el mismo lo suelta y la sesión vuelve a seguir al predeterminado. |
-| Ctrl S | Guardar todo: el catálogo y el perfil de la sesión. |
+| Ctrl S | Guardar todo: el catálogo y el perfil de la sesión. Sin cambios no escribe nada, pero vuelve a aplicar el Orquestador al chat. |
 | Esc | Cerrar. Con cambios sin guardar pide un segundo Esc y los descarta. |
 
-Nada se escribe hasta **Ctrl S**. La celda muestra el id corto (`sonnet-5-5 · medium`); debajo de la tabla va la identidad completa `proveedor/modelo` del catálogo local de Pi. La tabla ofrece todos los modelos disponibles en la máquina, no sólo los de `--models`.
+Nada se escribe hasta **Ctrl S**. La celda muestra el id corto (`sonnet-5-5 · medium`); debajo de la tabla va la identidad completa `proveedor/modelo` del catálogo local de Pi. El selector ofrece los modelos disponibles en la máquina; si restringiste modelos en la sesión (`--models` o `enabledModels`), ofrece sólo esos. Un perfil puede nombrar igual un modelo de fuera de ese scope: se usa mientras esté disponible. No se puede asignar un modelo cuyo identificador tenga espacios o caracteres de control.
 
 **Orquestador.** Es el modelo de la sesión. Una celda vacía hereda su modelo y su effort; una celda con modelo pero sin effort hereda sólo el effort. Fuera de un trabajo, el Orquestador del perfil de la sesión es el modelo del chat: OMI lo aplica al abrir o retomar la sesión, al guardar la tabla, al guardar `/omi-foundations` y al salir de un trabajo con `/omi-work stop`. Un perfil sin Orquestador deja el modelo que ya tenía el chat, y sus etapas vacías usan ese modelo como base.
 
@@ -100,7 +100,7 @@ El chat no cambia de modelo en estos casos, y lo avisa una vez:
 - Durante un turno: cambia cuando el agente termina.
 - Si el contexto de la sesión no entra en el modelo: cambia después de `/compact`.
 - Si el modelo no está en esta máquina o no tiene autenticación.
-- Si lanzaste OMI con `--model`: el flag gana en ese arranque, hasta que guardes la tabla.
+- Si lanzaste OMI con `--model` y pide otro modelo que el Orquestador: el flag gana en ese arranque. **Ctrl S** en la tabla lo deja de lado, aunque no haya cambios que guardar; abrir otra sesión (`/new`, `/resume`) también.
 - Sin TUI (`--print`, `--mode json`, RPC): el modelo lo elige quien lanza el proceso.
 
 Shift+Tab y `/thinking` siguen ajustando el effort del chat para el momento; el perfil lo vuelve a fijar la próxima vez que se aplica.

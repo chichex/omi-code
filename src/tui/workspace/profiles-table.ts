@@ -19,12 +19,16 @@ export interface ProfilesTableResult {
 	session: string | null;
 	/** Los favoritos del selector valen aunque la tabla se descarte. */
 	favorites: string[];
+	/** Se cerró con Ctrl+S, haya o no cambios: la persona pidió que valga lo que ve. */
+	confirmed: boolean;
 }
 export interface ProfilesTableOptions {
 	catalog: ProfileCatalog;
 	session: string | null;
-	/** Modelos físicos que un perfil puede nombrar. */
+	/** Modelos físicos que un perfil puede nombrar: con ellos se avisa si una celda ya no está disponible. */
 	models: Model<Api>[];
+	/** Los que ofrece el selector, si la sesión restringió modelos (`--models`, `enabledModels`); por defecto, todos. */
+	choices?: Model<Api>[];
 	favorites: readonly string[];
 	theme: () => Theme;
 	rows: () => number;
@@ -60,29 +64,30 @@ export class OmiProfilesTable implements Component, Focusable {
 		this.options = options; this.draft = options.catalog; this.session = options.session; this.favorites = [...options.favorites];
 		// Se abre sobre el perfil que usa la sesión: es el que más probablemente se viene a editar.
 		this.col = Math.max(0, options.catalog.profiles.findIndex((profile) => profile.name === (options.session ?? options.catalog.defaultProfile)));
-		if (options.session !== null && !options.catalog.profiles.some((profile) => profile.name === options.session)) this.say(`El perfil elegido para esta sesión («${text(options.session)}») ya no existe: u elige otro.`);
+		if (options.session !== null && !options.catalog.profiles.some((profile) => profile.name === options.session)) this.say(`El perfil elegido para esta sesión («${text(options.session)}») ya no existe: elegí otro con u.`);
 	}
 	private get dirty(): boolean { return !same(this.draft, this.options.catalog) || this.session !== this.options.session; }
 	private get profile(): ModelProfile | undefined { return this.draft.profiles[this.col]; }
 	private say(message: string, tone: Tone = "warning"): void { this.message = { text: message, tone }; }
-	private finish(status: ProfilesTableResult["status"]): void {
+	private finish(status: ProfilesTableResult["status"], confirmed = false): void {
 		this.closed = true;
 		const saved = status === "saved";
-		this.options.done({ status, catalog: saved ? this.draft : this.options.catalog, session: saved ? this.session : this.options.session, favorites: this.favorites });
+		this.options.done({ status, catalog: saved ? this.draft : this.options.catalog, session: saved ? this.session : this.options.session, favorites: this.favorites, confirmed });
 	}
 	private save(): void {
-		if (!this.dirty) { this.finish("unchanged"); return; }
+		if (!this.dirty) { this.finish("unchanged", true); return; }
 		try { this.draft = parseProfileCatalog(this.draft); }
 		catch (error) { this.say(error instanceof Error ? error.message : "El catálogo no es válido", "error"); return; }
-		this.finish("saved");
+		this.finish("saved", true);
 	}
 	private openPicker(): void {
 		const profile = this.profile, row = PROFILE_ROWS[this.row]!;
 		if (!profile) { this.say("Creá un perfil con n antes de asignar modelos."); return; }
-		if (!this.options.models.length) { this.say("No hay modelos disponibles en esta máquina. Usá /login."); return; }
+		const choices = this.options.choices?.length ? this.options.choices : this.options.models;
+		if (!choices.length) { this.say("No hay modelos disponibles en esta máquina. Usá /login."); return; }
 		const cell = profileCell(profile, row);
 		this.picker = new OmiModelPicker({
-			models: this.options.models, current: cell && this.options.models.find((model) => model.provider === cell.provider && model.id === cell.id),
+			models: choices, current: cell && this.options.models.find((model) => model.provider === cell.provider && model.id === cell.id),
 			// Una celda nueva arranca con el effort del orquestador: es el que heredaba.
 			thinking: cell?.thinking ?? profile.orchestrator?.thinking ?? "medium", favorites: this.favorites, contextTokens: null,
 			theme: this.options.theme, maxRows: this.options.rows, render: this.options.redraw,

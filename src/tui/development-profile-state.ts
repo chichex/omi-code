@@ -35,7 +35,7 @@ export class DevelopmentProfileState {
 	private readonly session: DevelopmentSession;
 	private readonly profiles: DevelopmentProfiles;
 	private readonly background: (work: Promise<void>) => void;
-	/** Después de guardar la tabla: quien aplica el perfil de la sesión al chat se cuelga de acá. */
+	/** La tabla se cerró con Ctrl+S, con o sin cambios: quien aplica el perfil de la sesión al chat se cuelga de acá. */
 	onSaved: ((ctx: ExtensionContext) => void | Promise<void>) | undefined;
 	constructor(pi: ExtensionAPI, session: DevelopmentSession, profiles: DevelopmentProfiles, background: (work: Promise<void>) => void) {
 		this.pi = pi; this.session = session; this.profiles = profiles; this.background = background;
@@ -101,9 +101,11 @@ export class DevelopmentProfileState {
 	private table(ctx: ExtensionContext, draft: { catalog: ProfilesTableResult["catalog"]; session: string | null }, favorites: readonly string[]): Promise<ProfilesTableResult | undefined> {
 		let tui: TUI | undefined;
 		const models = catalogModels(ctx);
+		// Quien restringió modelos en la sesión (`--models`, `enabledModels`) elige entre esos, como en el selector de Pi.
+		const choices = models.filter((model) => ctx.scopedModels.some((entry) => entry.model.provider === model.provider && entry.model.id === model.id));
 		return ctx.ui.custom<ProfilesTableResult | undefined>((ui, theme, _keys, done) => {
 			tui = ui; this.closeEditor = () => done(undefined);
-			return new OmiProfilesTable({ ...draft, models, favorites, theme: () => ctx.ui.theme ?? theme, rows: () => ui.terminal.rows, redraw: () => ui.requestRender(), done });
+			return new OmiProfilesTable({ ...draft, models, choices, favorites, theme: () => ctx.ui.theme ?? theme, rows: () => ui.terminal.rows, redraw: () => ui.requestRender(), done });
 		}, { overlay: true, overlayOptions: () => ({ width: Math.max(1, Math.min(124, Math.floor((tui?.terminal.columns ?? 80) * .94))), maxHeight: "90%", anchor: "center" }) })
 			.finally(() => { this.closeEditor = undefined; });
 	}
@@ -119,8 +121,10 @@ export class DevelopmentProfileState {
 			if (!live()) return;
 			// Los favoritos son del workspace: se le devuelven aunque la tabla se haya descartado.
 			if (result.favorites) void Promise.resolve(this.pi.events.emit(PROFILE_FAVORITES_EVENT, { sessionFile: file ?? null, favorites: result.favorites })).catch(() => {});
-			if (result.status === "saved") { this.update(ctx); await this.onSaved?.(ctx); ctx.ui.notify("Perfiles guardados. Los trabajos ya iniciados conservan su perfil fijado.", "info"); }
+			if (result.status === "saved") { this.update(ctx); ctx.ui.notify("Perfiles guardados. Los trabajos ya iniciados conservan su perfil fijado.", "info"); }
 			else if (result.status === "cancelled") ctx.ui.notify("Perfiles: se descartaron los cambios, no se guardó nada.", "info");
+			// Ctrl+S también sin cambios: es pedir que el chat use lo que muestra la tabla, por ejemplo tras un --model.
+			if (result.confirmed) await this.onSaved?.(ctx);
 		} catch (error) { if (live()) ctx.ui.notify(error instanceof Error ? error.message : "No se pudieron guardar los perfiles locales.", "warning"); }
 	}
 }

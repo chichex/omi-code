@@ -102,7 +102,7 @@ test("chat de la sesión: --model gana en ese arranque y lo avisa una vez; guard
 	const f = fixture({ launchModel: "haiku" });
 	await f.apply(); await f.apply("tree"); await f.apply("stop"); await f.apply("foundations");
 	untouched(f, "el flag gana");
-	assert.deepEqual(f.notices, ["info: Este arranque usa --model haiku. El orquestador del perfil «Rápido» (anthropic/claude-sonnet-5-5) se aplica cuando guardes Perfiles."]);
+	assert.deepEqual(f.notices, ["info: Este arranque usa --model haiku. El orquestador del perfil «Rápido» (anthropic/claude-sonnet-5-5) se aplica con Ctrl+S en Perfiles (OMI › p)."]);
 	await f.apply("saved");
 	assert.deepEqual(f.set, ["anthropic/claude-sonnet-5-5"]);
 	await f.apply("tree"); assert.equal(f.set.length, 1, "después de guardar, el perfil manda");

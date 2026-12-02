@@ -22,7 +22,7 @@ function branch(...chosen: (string | null)[]) {
 	return { sessionManager: { getBranch: () => entries } } as never;
 }
 /** Lo que devuelve la tabla al cerrarse, sin montarla: el editor sólo decide qué se escribe. */
-const closes = (result: Partial<ProfilesTableResult> & Pick<ProfilesTableResult, "status">) => async (draft: { catalog: ProfileCatalog; session: string | null }): Promise<ProfilesTableResult> => ({ favorites: [], ...draft, ...result });
+const closes = (result: Partial<ProfilesTableResult> & Pick<ProfilesTableResult, "status">) => async (draft: { catalog: ProfileCatalog; session: string | null }): Promise<ProfilesTableResult> => ({ favorites: [], confirmed: result.status === "saved", ...draft, ...result });
 
 test("contrato de perfiles conserva catálogo, perfil de la sesión, errores y aislamiento por sessionFile", () => {
 	const first = "/tmp/omi-profile-view/../profile.json", second = "/tmp/other-profile.json";
@@ -145,15 +145,19 @@ test("editor local guarda el catálogo y la elección de la sesión sólo cuando
 	let opened: unknown;
 	const result = await editLocalProfiles({ ...input, open: (draft) => { opened = draft; return closes({ status: "saved", catalog: after, session: "Cuidadoso", favorites: ["p/m"] })(draft); } });
 	assert.deepEqual(opened, { catalog, session: null }, "la tabla abre sobre lo leído");
-	assert.deepEqual(result, { status: "saved", favorites: ["p/m"] });
+	assert.deepEqual(result, { status: "saved", favorites: ["p/m"], confirmed: true });
 	assert.deepEqual(await developmentProfiles(home).readCatalog(), after, "el catálogo sobrevive a reiniciar la instancia");
 	assert.deepEqual(selected, ["Cuidadoso"]);
 	// Guardar sólo la elección de la sesión no reescribe el catálogo; volver al predeterminado se guarda como null.
 	let writes = 0; const counting = { readCatalog: profiles.readCatalog, saveCatalog: async (value: ProfileCatalog) => { writes++; await profiles.saveCatalog(value); } };
-	assert.deepEqual(await editLocalProfiles({ ...input, profiles: counting, open: closes({ status: "saved", session: null }) }), { status: "saved", favorites: [] });
+	assert.deepEqual(await editLocalProfiles({ ...input, profiles: counting, open: closes({ status: "saved", session: null }) }), { status: "saved", favorites: [], confirmed: true });
 	assert.equal(writes, 0); assert.deepEqual(selected, ["Cuidadoso", null]);
 	for (const status of ["cancelled", "unchanged"] as const) {
-		assert.deepEqual(await editLocalProfiles({ ...input, profiles: counting, open: closes({ status, catalog, session: "Rápido", favorites: ["p/otro"] }) }), { status, favorites: ["p/otro"] }, "los favoritos vuelven aunque no se guarde");
+		assert.deepEqual(await editLocalProfiles({ ...input, profiles: counting, open: closes({ status, catalog, session: "Rápido", favorites: ["p/otro"] }) }), { status, favorites: ["p/otro"], confirmed: false }, "los favoritos vuelven aunque no se guarde");
+	}
+	{
+		// Ctrl+S sin cambios: no escribe, pero avisa que la persona lo pidió.
+		assert.deepEqual(await editLocalProfiles({ ...input, profiles: counting, open: closes({ status: "unchanged", confirmed: true }) }), { status: "unchanged", favorites: [], confirmed: true });
 	}
 	assert.deepEqual(await editLocalProfiles({ ...input, profiles: counting, open: async () => undefined }), { status: "cancelled" }, "una tabla cerrada por otra UI no guarda");
 	assert.equal(writes, 0); assert.deepEqual(selected, ["Cuidadoso", null]); assert.deepEqual(await profiles.readCatalog(), after);

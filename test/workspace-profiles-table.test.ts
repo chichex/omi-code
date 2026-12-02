@@ -17,10 +17,10 @@ const catalog: ProfileCatalog = { version: 1, defaultProfile: "Rápido", profile
 ] };
 const empty: ProfileCatalog = { version: 1, defaultProfile: null, profiles: [] };
 
-function table(initial: ProfileCatalog = catalog, session: string | null = null, models: Model<Api>[] = [sonnet, haiku, bridge], size = { rows: 40 }) {
+function table(initial: ProfileCatalog = catalog, session: string | null = null, models: Model<Api>[] = [sonnet, haiku, bridge], size = { rows: 40 }, choices?: Model<Api>[]) {
 	const results: ProfilesTableResult[] = []; let redraws = 0;
 	const theme = getThemeByName("dark")!;
-	const modal = new OmiProfilesTable({ catalog: initial, session, models, favorites: ["anthropic/claude-haiku-5-5"], theme: () => theme, rows: () => size.rows, redraw: () => { redraws++; }, done: (result) => { results.push(result); } });
+	const modal = new OmiProfilesTable({ catalog: initial, session, models, ...(choices ? { choices } : {}), favorites: ["anthropic/claude-haiku-5-5"], theme: () => theme, rows: () => size.rows, redraw: () => { redraws++; }, done: (result) => { results.push(result); } });
 	const screen = (width = 110) => modal.render(width).map(stripTerminalSequences).join("\n");
 	const press = (...keys: string[]) => { for (const key of keys) for (const part of key.length > 1 && !key.startsWith("\x1b") ? [...key] : [key]) modal.handleInput(part); };
 	return { modal, results, screen, press, size, redraws: () => redraws };
@@ -106,19 +106,19 @@ test("tabla de perfiles: x pide confirmar con otra x; d y u marcan y desmarcan",
 	press("d"); assert.doesNotMatch(screen(), /Cuidadoso ★/);
 	press("u"); assert.match(screen(), /Cuidadoso ▸/);
 	press(KEY.save);
-	assert.deepEqual(results[0], { status: "saved", catalog: { version: 1, defaultProfile: null, profiles: [{ name: "Cuidadoso", models: {} }] }, session: "Cuidadoso", favorites: ["anthropic/claude-haiku-5-5"] });
+	assert.deepEqual(results[0], { status: "saved", catalog: { version: 1, defaultProfile: null, profiles: [{ name: "Cuidadoso", models: {} }] }, session: "Cuidadoso", favorites: ["anthropic/claude-haiku-5-5"], confirmed: true });
 });
 
 test("tabla de perfiles: Esc sin cambios cierra; con cambios pide otra pulsación y descarta todo", () => {
 	const clean = table(); clean.press(KEY.esc);
-	assert.deepEqual(clean.results.map((result) => result.status), ["unchanged"]);
+	assert.deepEqual(clean.results.map((result) => [result.status, result.confirmed]), [["unchanged", false]]);
 	const saveClean = table(); saveClean.press(KEY.save);
-	assert.deepEqual(saveClean.results.map((result) => result.status), ["unchanged"], "Ctrl+S sin cambios no escribe");
+	assert.deepEqual(saveClean.results.map((result) => [result.status, result.confirmed]), [["unchanged", true]], "Ctrl+S sin cambios no escribe, pero es pedir que valga lo que se ve");
 	const dirty = table(); dirty.press("u", KEY.esc);
 	assert.equal(dirty.results.length, 0); assert.match(dirty.screen(), /Hay cambios sin guardar: Esc de nuevo los descarta, Ctrl\+S los guarda\./);
 	dirty.press(KEY.down, KEY.esc); assert.equal(dirty.results.length, 0, "otra tecla en el medio desarma el descarte");
 	dirty.press(KEY.esc);
-	assert.deepEqual(dirty.results, [{ status: "cancelled", catalog, session: null, favorites: ["anthropic/claude-haiku-5-5"] }], "descartar devuelve lo que había, no el borrador");
+	assert.deepEqual(dirty.results, [{ status: "cancelled", catalog, session: null, favorites: ["anthropic/claude-haiku-5-5"], confirmed: false }], "descartar devuelve lo que había, no el borrador");
 });
 
 test("tabla de perfiles: sin perfiles guía a crear el primero, que queda predeterminado", () => {
@@ -137,10 +137,22 @@ test("tabla de perfiles: avisa un modelo que ya no está y uno que Review local 
 	press(KEY.down); assert.match(screen(), /Clasificar · hereda del orquestador \(retirado\/viejo\)/); assert.match(screen(), /no está disponible en esta máquina/, "una celda vacía hereda también el problema");
 	press(...Array(5).fill(KEY.down)); assert.match(screen(), /Review local no puede usar claude-bridge: elegí otro modelo en esta celda\./);
 	const lost = table(catalog, "Borrado");
-	assert.match(lost.screen(), /El perfil elegido para esta sesión \(«Borrado»\) ya no existe: u elige otro\./); assert.doesNotMatch(lost.screen(), /▸\s+│|▸ +│/, "ninguna columna figura como la de la sesión");
+	assert.match(lost.screen(), /El perfil elegido para esta sesión \(«Borrado»\) ya no existe: elegí otro con u\./); assert.doesNotMatch(lost.screen(), /▸\s+│|▸ +│/, "ninguna columna figura como la de la sesión");
 	lost.press(KEY.right, "u", KEY.save); assert.equal(lost.results[0]!.session, "Cuidadoso");
 	const none = table(catalog, null, []); none.press(KEY.enter);
 	assert.match(none.screen(), /No hay modelos disponibles en esta máquina\. Usá \/login\./);
+});
+
+test("tabla de perfiles: con modelos restringidos en la sesión, el selector ofrece sólo esos sin dar por perdidos los demás", () => {
+	const { screen, press, results } = table(catalog, null, [sonnet, haiku, bridge], { rows: 40 }, [haiku]);
+	assert.doesNotMatch(screen(), /no está disponible/, "el orquestador (sonnet) está fuera del scope pero sigue en la máquina");
+	press(KEY.right, KEY.enter);
+	const list = screen(); assert.match(list, /haiku/i); assert.doesNotMatch(list, /sonnet|opus/i, "sólo lo que la sesión habilitó");
+	press(KEY.enter, KEY.enter, KEY.save);
+	assert.deepEqual(results[0]!.catalog.profiles[1]!.orchestrator, { provider: "anthropic", id: "claude-haiku-5-5", thinking: "medium" });
+	// Un scope vacío no es una restricción: se ofrecen todos.
+	const open = table(catalog, null, [sonnet, haiku, bridge], { rows: 40 }, []); open.press(KEY.right, KEY.enter, ...[..."sonnet"]);
+	assert.match(open.screen(), /sonnet/i);
 });
 
 test("tabla de perfiles: con muchos perfiles se desplaza de costado y siempre entra en el modal", () => {

@@ -13,9 +13,9 @@ const K = { down: "\x1b[B", enter: "\r", esc: "\x1b", save: "\x13" };
 const type = (text: string) => [...text];
 const physical = (provider: string, api = "openai-completions") => ({ provider, id: "same/model", name: `Modelo ${provider}`, api, baseUrl: "https://example.invalid", reasoning: true, input: ["text"], contextWindow: 200000, maxTokens: 8192, cost: { input: 1, output: 5, cacheRead: 0, cacheWrite: 0 } });
 /** Una sesión con la tabla a mano: lo que hace Enter en OMI › p, y lo que queda al terminar. */
-async function withTable(t: Parameters<typeof developmentFixture>[0]) {
+async function withTable(t: Parameters<typeof developmentFixture>[0], args: string[] = []) {
 	const pending: Promise<void>[] = [];
-	const f = await developmentFixture(t, { deps: { background: work => { pending.push(work); } } });
+	const f = await developmentFixture(t, { args, deps: { background: work => { pending.push(work); } } });
 	const settled = async () => { for (let seen = -1; seen !== pending.length;) { seen = pending.length; await Promise.all(pending); } };
 	Reflect.set(f.context.modelRegistry, "getAvailable", () => [physical("uno"), physical("dos"), physical("omi-development", "pi-virtual")]);
 	const file = f.manager.getSessionFile()!;
@@ -106,6 +106,22 @@ test("Perfiles: guardar un orquestador lo pone como modelo y effort del chat; /o
 	await f.command("status"); assert.match(f.messages.at(-1) ?? "", /Modelo base: dos\/same\/model/);
 	await f.command("stop");
 	assert.equal(f.context.model?.provider, "dos", "el chat queda en el orquestador de su perfil");
+});
+
+test("Perfiles: con --model en conflicto, Ctrl+S en la tabla aplica el orquestador aunque no haya nada que guardar", async t => {
+	const f = await withTable(t, ["--model", "mock/mock"]);
+	const find = f.context.modelRegistry.find;
+	Reflect.set(f.context.modelRegistry, "find", (provider: string, id: string) => provider === "uno" ? physical(provider) : find(provider, id));
+	await f.store.saveCatalog({ version: 1, defaultProfile: "Rápido", profiles: [{ name: "Rápido", orchestrator: { provider: "uno", id: "same/model", thinking: "low" }, models: {} }] });
+	await f.attach(); await f.settled();
+	assert.equal(f.context.model?.provider, "mock", "el flag gana en ese arranque");
+	assert.ok(f.messages.some((message) => /Este arranque usa --model mock\/mock\. .* se aplica con Ctrl\+S en Perfiles/.test(message)), f.messages.join("\n"));
+	// Esc no es pedirlo: el chat sigue con el modelo del flag.
+	await f.edit([K.esc]); assert.equal(f.context.model?.provider, "mock");
+	const writes = f.messages.length;
+	await f.edit([K.save]);
+	assert.deepEqual([f.context.model?.provider, f.context.thinkingLevel], ["uno", "low"], "lo que promete el aviso");
+	assert.ok(!f.messages.slice(writes).some((message) => /Perfiles guardados/.test(message)), "no dice que guardó: no había cambios");
 });
 
 // #115: los perfiles se elegían en el bloque 7 de /omi-foundations; ahora ahí sólo queda cuál es el predeterminado.

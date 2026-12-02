@@ -11,7 +11,7 @@ import { resolveSessionProfile, sessionProfileName } from "./development-profile
 import type { DevelopmentSession } from "./development-session.ts";
 import { canAsk } from "./questions/ask.ts";
 
-/** Por qué se revisa. `saved`: la persona guardó la tabla, el único pedido explícito de cambiar el chat.
+/** Por qué se revisa. `saved`: la persona cerró la tabla con Ctrl+S (con o sin cambios), el único pedido explícito de cambiar el chat.
  * `session`: se abrió otra sesión dentro del mismo proceso (/new, /resume, fork). */
 export type ChatReason = "start" | "session" | "tree" | "saved" | "foundations" | "stop" | "settled" | "compact";
 export interface SessionChat { apply(ctx: ExtensionContext, reason: ChatReason): Promise<void> }
@@ -55,7 +55,7 @@ export function sessionChat(pi: ExtensionAPI, session: Pick<DevelopmentSession, 
 		const same = !!model && !isProfileRouter(ctx.model) && ctx.model?.provider === model.provider && ctx.model.id === model.id;
 		// Ya es lo vigente: no hay nada que cambiar ni que avisar, tampoco si el proceso se lanzó con ese mismo --model.
 		if (same && (level === undefined || level === ctx.thinkingLevel)) return;
-		if (launch !== undefined) { once(ctx, "launch", `Este arranque usa --model ${visibleText(launch)}. ${where} se aplica cuando guardes Perfiles.`, "info"); return; }
+		if (launch !== undefined) { once(ctx, "launch", `Este arranque usa --model ${visibleText(launch)}. ${where} se aplica con Ctrl+S en Perfiles (OMI › p).`, "info"); return; }
 		if (!model) { once(ctx, `gone:${key}`, `${where} no está disponible en esta máquina: el chat no cambia. Elegí otro en Perfiles (OMI › p).`, "warning"); return; }
 		if (!ctx.modelRegistry.hasConfiguredAuth(model)) { once(ctx, `auth:${key}`, `${where} no tiene autenticación: el chat no cambia. Usá /login.`, "warning"); return; }
 		if (!ctx.isIdle() || ctx.hasPendingMessages()) { pending = "settled"; return; }
