@@ -50,7 +50,7 @@ No hay un comando para empezar: `/omi-triage` y `/omi-work start` ya no existen.
 | `/omi-work pr` | Revalidar, hacer push normal y abrir el PR draft, uno por grupo si hay [stack](#stack-de-prs) (con `push_pr: ask`, antes pide el permiso); después actualiza la sección del issue con la evidencia. |
 | `/omi-work stack` | Actualizar un [stack de PRs](#stack-de-prs) publicado: mergea el de abajo en el de arriba y re-apunta a `main` el que quedó sobre uno mergeado. Sigue la misma política que el push: con `push_pr: ask` pide el sí. |
 | `/omi-work status` | Consultar el estado sin llamar al modelo, con la revisión de Foundations vigente, sus políticas y sus patrones de confirmación en lista vertical. |
-| `/omi-foundations` | [Configurar el proceso](#configurar-el-proceso-omi-foundations) de punta a punta, en una pasada: autonomía, comandos (también los que ya no preguntan), Review, intentos, Land, Ship y [perfiles de modelos](#perfiles-de-modelos). Es el único comando de configuración: **f** en la [pestaña OMI](#pestaña-omi) y «Foundations» en la paleta (Ctrl K). Abrir no acepta ni escribe; sólo Guardar. |
+| `/omi-foundations` | [Configurar el proceso](#configurar-el-proceso-omi-foundations) de punta a punta, en una pasada: autonomía, comandos (también los que ya no preguntan), Review, intentos, Land, Ship y el [perfil de modelos por defecto](#perfiles-de-modelos). Es el único comando de configuración: **f** en la [pestaña OMI](#pestaña-omi) y «Foundations» en la paleta (Ctrl K). Abrir no acepta ni escribe; sólo Guardar. |
 | `/omi-work stop` | Salir explícitamente del flujo y restaurar las tools normales del chat, sin borrar ni revertir archivos. También sale de un harness bloqueado (estado inválido o atrasado) sin tocar el estado guardado. |
 | Ctrl 6 / `/omi-workflow` | Pantalla 6 · Progreso: recorrido completo de sólo lectura, también con la lateral oculta. |
 | `/omi-progress` | Detalle del progreso en el workspace TUI, también con la lateral oculta. |
@@ -59,22 +59,72 @@ Restaurar una sesión o recargar OMI **no ejecuta** pruebas, modelo, commits ni 
 
 ## Perfiles de modelos
 
-Se editan en el bloque **7 · Modelos** de [`/omi-foundations`](#configurar-el-proceso-omi-foundations), también sin KB: son de esta máquina y valen para todos tus repos. Podés crear varios perfiles, editar sus etapas (una pregunta por etapa: un modelo del catálogo o **Usar el modelo base**) y elegir un predeterminado o **Ningún perfil**. Con más de nueve modelos, la pregunta se pagina con «Más opciones». El selector usa la identidad `proveedor/modelo` del catálogo local de Pi. Quitar una asignación devuelve esa etapa al modelo base de la sesión, el que se usaría sin perfil. El modelo predeterminado del chat no cambia.
+Un perfil dice qué **modelo** y qué **effort** usa cada etapa. Se editan en una tabla: una fila por etapa, con el **Orquestador** primero, y una columna por perfil. Son de esta máquina y valen para todos tus repos, también sin KB.
 
-| Etapa del perfil | Dónde se usa |
+La tabla se abre con **Enter** en la subvista Perfiles ([pestaña OMI](#pestaña-omi) › **p**), con `/omi-model`, `/model`, **Ctrl L**, **Ctrl P**, «Perfiles de modelos» en la paleta (Ctrl K) o un clic en el modelo del pie. Ya no hay un selector de modelo aparte: el modelo de la sesión sale del perfil. Lo que escribas después de `/model` o `/omi-model` se ignora: `/model sonnet` abre la misma tabla, sin filtrar; el filtro está en el selector de cada celda (Enter).
+
+```text
+ Perfiles de modelos                 2 perfiles de esta máquina · ● sin guardar
+
+                │ Rápido ★            │ Cuidadoso ▸
+ ───────────────┼─────────────────────┼─────────────────────
+ Orquestador    │ sonnet-5-5 · medium │ fable-5-2 · high
+ Clasificar     │ haiku-5-5 · low     │ ·
+ Explorar       │ ·                   │ ·
+ Planificar     │ ·                   │[opus-5-5 · xhigh    ]
+ Implementar    │ sonnet-5-5 · high   │ ·
+ Verificar      │ ·                   │ opus-5-5 · high
+ Review local   │ ·                   │ ·
+
+ Celda: Cuidadoso › Planificar · claude-bridge/claude-opus-5-5 · xhigh
+ · hereda del orquestador   ★ predeterminado   ▸ esta sesión
+```
+
+| Tecla | Acción |
 |---|---|
+| ← ↑ ↓ → | Mover el cursor. Con más perfiles de los que entran, la tabla se desplaza de costado. |
+| Enter | Elegir el modelo y el effort de la celda, con el selector de modelos (búsqueda, favoritos y ficha de cada modelo). |
+| Supr o Backspace | Vaciar la celda: vuelve a heredar del Orquestador. |
+| **n**, **e**, **x** | Crear, renombrar o eliminar un perfil. Eliminar pide **x** dos veces. |
+| **d** | Marcar o desmarcar el predeterminado de esta máquina (★). El primer perfil que creás queda predeterminado. |
+| **u** | Usar ese perfil en esta sesión (▸). Otra **u** sobre el mismo lo suelta y la sesión vuelve a seguir al predeterminado. |
+| Ctrl S | Guardar todo: el catálogo y el perfil de la sesión. Sin cambios no escribe nada, pero vuelve a aplicar el Orquestador al chat. |
+| Esc | Cerrar. Con cambios sin guardar pide un segundo Esc y los descarta. |
+
+Nada se escribe hasta **Ctrl S**. La celda muestra el id corto (`sonnet-5-5 · medium`); debajo de la tabla va la identidad completa `proveedor/modelo` del catálogo local de Pi. El selector ofrece los modelos disponibles en la máquina; si restringiste modelos en la sesión (`--models` o `enabledModels`), ofrece sólo esos. Un perfil puede nombrar igual un modelo de fuera de ese scope: se usa mientras esté disponible. No se puede asignar un modelo cuyo identificador tenga espacios o caracteres de control.
+
+**Orquestador.** Es el modelo de la sesión. Una celda vacía hereda su modelo y su effort; una celda con modelo pero sin effort hereda sólo el effort. Fuera de un trabajo, el Orquestador del perfil de la sesión es el modelo del chat: OMI lo aplica al abrir o retomar la sesión, al guardar la tabla, al guardar `/omi-foundations` y al salir de un trabajo con `/omi-work stop`. Un perfil sin Orquestador deja el modelo que ya tenía el chat, y sus etapas vacías usan ese modelo como base.
+
+El chat no cambia de modelo en estos casos, y lo avisa una vez:
+
+- Durante un turno: cambia cuando el agente termina.
+- Si el contexto de la sesión no entra en el modelo: cambia después de `/compact`.
+- Si el modelo no está en esta máquina o no tiene autenticación.
+- Si lanzaste OMI con `--model` y pide otro modelo que el Orquestador: el flag gana en ese arranque, **sólo para el chat**. **Ctrl S** en la tabla lo deja de lado, aunque no haya cambios que guardar; abrir otra sesión (`/new`, `/resume`) también. Un trabajo nuevo no mira el flag: fija el perfil de la sesión y corre con su Orquestador. Ejemplo: `omi --model haiku` con un perfil cuyo Orquestador es `sonnet` → el chat usa haiku, el trabajo usa sonnet.
+- Si guardás la tabla con un trabajo activo: el trabajo conserva su perfil fijado y el chat toma el Orquestador al salir con `/omi-work stop`.
+- Sin TUI (`--print`, `--mode json`, RPC): el modelo lo elige quien lanza el proceso.
+
+Shift+Tab y `/thinking` siguen ajustando el effort del chat para el momento; el perfil lo vuelve a fijar la próxima vez que se aplica.
+
+**Perfil de la sesión.** Cada sesión sigue al predeterminado (★) hasta que elegís otro con **u**. La elección queda guardada en la sesión: sobrevive a `/reload` y a retomarla, y pasa a las sesiones que nacen de ella (el worktree de un issue, el repo principal). No es de un solo uso: todos los trabajos que arranques desde esa sesión fijan ese perfil. Si el perfil elegido se elimina o se renombra desde otra sesión, el chat cae al predeterminado con un aviso y un trabajo nuevo no arranca hasta que elijas otro: OMI no manda el trabajo a un proveedor que no pediste.
+
+| Fila del perfil | Dónde se usa |
+|---|---|
+| Orquestador | El chat de la sesión y toda etapa sin modelo propio. |
 | Clasificar | Pedido nuevo o clasificación inicial de un issue ya existente. |
 | Explorar | Explorar y resolver inferencias. |
 | Planificar | Receta, diagnóstico, spec y aprobación. |
 | Implementar | Implementación y correcciones post-PR. |
 | Verificar (incluye lentes locales) | El agente en Verificar y sus lentes aislados, incluido Seguridad. |
-| Review local post-PR | Review con proveedor `local` y asesor aislado de alcance de correcciones automáticas. No cambia la review de GitHub ni la de GitHub Actions. |
+| Review local post-PR | Review con proveedor `local` y asesor aislado de alcance de correcciones automáticas. No cambia la review de GitHub ni la de GitHub Actions. La tabla avisa si el modelo elegido no sirve para esta fila. |
 
-El predeterminado se usa sin agregar preguntas. Para usar otro, elegí **Usar uno sólo en el próximo trabajo** en **Editar perfiles** antes de arrancar por chat o desde Issues. La elección aparece en el bloque y en `/omi-work status`; **El predeterminado** la cancela. Como todo el bloque, se escribe al Guardar. Es de un solo uso en esa sesión: retomar un trabajo o volver al chat porque el pedido resultó simple no la consume.
+**Effort.** Es el nivel de razonamiento de Pi: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` o `max`. Si el modelo no admite el nivel elegido, se usa el más cercano que admite. En Clasificar y en Review local, que son llamadas aisladas con un tope de salida fijo, un effort explícito sube ese tope para que pensar no se coma la respuesta.
 
-El catálogo vive en `<OMI_HOME>/agent/development-model-profiles/`, no en el repo ni en la KB. El trabajo conserva sus asignaciones originales al retomar, aunque edites o elimines el perfil. Los trabajos legados sin selección conservan su modelo habitual. La clasificación, el detalle del progreso y `/omi-work status` muestran qué modelo se usa; el diálogo de Review local identifica el modelo antes de autorizar el intento.
+El bloque **7 · Modelos** de [`/omi-foundations`](#configurar-el-proceso-omi-foundations) quedó en una sola pregunta: cuál es el perfil por defecto. Crear y editar perfiles es de la tabla.
 
-Si un modelo asignado no está disponible, perdió autenticación o no sirve para la llamada aislada, OMI identifica la etapa y el modelo y no envía el material a otro proveedor. Restaurá el modelo o su autenticación para continuar. Cuando el perfil enruta el loop de desarrollo, las etapas sin asignación requieren un modelo base físico disponible y autenticado: Pi no encadena modelos virtuales. Las aprobaciones de Foundations y del lifecycle siguen siendo independientes del perfil.
+El catálogo vive en `<OMI_HOME>/agent/development-model-profiles/`, no en el repo ni en la KB. Un trabajo **fija** su perfil al arrancar y conserva esas asignaciones al retomar, aunque edites o elimines el perfil. Los trabajos legados sin selección conservan su modelo habitual, y los perfiles guardados antes de que existiera el Orquestador se leen igual. La clasificación, el detalle del progreso y `/omi-work status` muestran qué modelo y qué effort se usan («Perfil Cuidadoso · Planificar: claude-bridge/claude-opus-5-5 · xhigh»); el diálogo de Review local identifica el modelo antes de autorizar el intento.
+
+Si un modelo asignado no está disponible, perdió autenticación o no sirve para la llamada aislada, OMI identifica la etapa y el modelo y no envía el material a otro proveedor. Restaurá el modelo o su autenticación para continuar. Cuando el perfil enruta el loop de desarrollo, las etapas sin celda ni Orquestador requieren un modelo base físico disponible y autenticado: Pi no encadena modelos virtuales. Si ese base ya no existe, salí con `/omi-work stop`, asigná un Orquestador en la tabla y retomá el trabajo: el base sigue al modelo nuevo del chat. Las aprobaciones de Foundations y del lifecycle siguen siendo independientes del perfil.
 
 ## Criterios de clasificación previa
 
@@ -751,7 +801,7 @@ Ninguno toca quién revisa, los intentos, el método, los checks, el destino de 
 4. **Intentos.** «¿Cuántas veces intenta OMI arreglar algo antes de rendirse?» → 2 · 3 · 5 · 10. Un número para los rojos antes del PR, las rondas de la Review y los reintentos; el presupuesto sale de ahí. Si hoy difieren, la vigente es «3 antes / 2 después (actual)». Si los reintentos de operaciones no son el «después», también se dice: «3 antes / 2 después · sin reintentos de operaciones (actual)».
 5. **Land.** Qué puede mergear (Sólo riesgo bajo · Riesgo alto · Riesgo alto aunque haya avisos de seguridad), cómo mergea (sólo los métodos que permite la rama, leídos de GitHub con GETs) y qué checks extra tienen que estar en verde (los vistos en el último PR mergeado, en multiselección). La base sale de `origin/HEAD`: se muestra, no se pregunta.
 6. **Ship.** «¿Cómo se entrega después del merge?» → Configurar destino · Manual (la declarás vos) · Este repo no necesita Ship. El destino se propone con lo detectado (GitHub Actions · `<workflow>`, OMI · `<servicio>` · stage o prod) o se escribe; después, si OMI dispara la entrega o la observa (sólo GitHub Actions), cómo comprueba que funcionó (recibo del proveedor o un health check, por ejemplo `/health`), qué hace si falla (Frenar · Rollback, con el workflow que lo hace · Fix-forward) y cuánto espera (30, 15 o 60 min).
-7. **Modelos**, de esta máquina: el [perfil por defecto y la edición de perfiles](#perfiles-de-modelos).
+7. **Modelos**, de esta máquina: una sola pregunta, el [perfil por defecto](#perfiles-de-modelos). Los perfiles se crean y editan en la tabla de Perfiles.
 
 **Resumen.** Muestra sólo lo que cambió, viejo → nuevo, y lo que Guardar hace aunque ninguna perilla cambie (aceptar una revisión de la KB, crear un bloque que falta). Ejemplo:
 
@@ -765,7 +815,7 @@ Modelos · por defecto: ningún perfil → Rápido
 
 Desde un camino rápido, la segunda opción es «Configurar en detalle». **Volver a un bloque** abre sus preguntas y vuelve al resumen.
 
-**Un solo Guardar escribe todo**: el bloque `omi-foundations` y el `omi-development-lifecycle` en un único documento de perillas (lo ajeno conserva sus bytes), las dos aceptaciones locales y lo local (los permitidos que quitaste, el catálogo de perfiles y el perfil del próximo trabajo). Si las perillas no cambian, no escribe la KB. Garantías:
+**Un solo Guardar escribe todo**: el bloque `omi-foundations` y el `omi-development-lifecycle` en un único documento de perillas (lo ajeno conserva sus bytes), las dos aceptaciones locales y lo local (los permitidos que quitaste y el perfil por defecto). Si las perillas no cambian, no escribe la KB. Garantías:
 
 - Abrir no acepta ni escribe nada. Configurar no ejecuta workflows, merges ni deploys.
 - Antes de guardar relee la identidad de origin, KB, producto y repo. Si cualquiera de los dos bloques cambió en la KB mientras editabas, no guarda nada: «La configuración cambió en la KB mientras la editabas; no se guardó nada.»
@@ -843,7 +893,7 @@ La pestaña **5 · OMI** (Ctrl 5 o `/omi-platform`) muestra toda la configuraci�
 
 Teclas: **r** actualiza el proyecto OMI y relee la configuración de la KB; **f** abre [`/omi-foundations`](#configurar-el-proceso-omi-foundations); **p** o **P** abre la subvista **Perfiles de modelos**; **Esc** vuelve al chat. Las flechas, PgUp/PgDn, Home y la rueda desplazan la vista.
 
-**Perfiles de modelos** es una subvista de OMI, no una séptima pestaña: conserva Ctrl 1–6. Muestra el catálogo local, el predeterminado de esta máquina, la elección de un solo uso para el próximo trabajo y la captura fijada del trabajo activo (o si es legado). Que un perfil exista en el catálogo no lo selecciona: sin elección de un solo uso, el próximo trabajo usa el predeterminado local; los trabajos ya iniciados no cambian. **Enter** abre el editor local y sólo **Guardar** escribe; **Esc** vuelve a OMI sin cambiar la selección.
+**Perfiles de modelos** es una subvista de OMI, no una séptima pestaña: conserva Ctrl 1–6. Muestra la misma grilla que la [tabla de perfiles](#perfiles-de-modelos) en sólo lectura, el perfil de esta sesión (el elegido acá o el predeterminado), el predeterminado de esta máquina y la captura fijada del trabajo activo (o si es legado). Los trabajos ya iniciados no cambian. **Enter** abre la tabla para editar y sólo **Ctrl S** escribe; **r** relee; **Esc** vuelve a OMI.
 
 Un recorte a 80 columnas en `acme/app`, sin Foundations ni lifecycle (`…` marca lo omitido):
 

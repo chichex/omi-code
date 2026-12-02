@@ -7,6 +7,8 @@ import { align, fit, MODAL_CONTENT_ROW, modalBodyRows, modalHint, modalLines, mo
 
 export interface ModelChoice { model: Model<Api>; thinking: ThinkingLevel }
 export interface PickerResult { choice?: ModelChoice; favorites: string[] }
+/** Textos que cambian cuando el selector no elige el modelo del chat: por ejemplo, una celda de la tabla de perfiles. */
+export interface PickerLabels { title?: string; reviewTitle?: string; reviewNote?: string; apply?: string }
 export function modelKey(model: Model<Api>): string { return `${model.provider}/${model.id}`; }
 export function filterModels(models: Model<Api>[], query: string, favorites: ReadonlySet<string>, onlyFavorites: boolean): Model<Api>[] {
 	const words = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
@@ -71,6 +73,7 @@ export class OmiModelPicker implements Component, Focusable {
 	private options: {
 		models: Model<Api>[]; current?: Model<Api> | undefined; thinking: ThinkingLevel; favorites: string[]; initialQuery?: string;
 		contextTokens: number | null; theme: Theme | (() => Theme); maxRows: () => number; render: () => void; done: (result: PickerResult) => void;
+		labels?: PickerLabels;
 	};
 	constructor(options: OmiModelPicker["options"]) {
 		this.options = options;
@@ -172,14 +175,14 @@ export class OmiModelPicker implements Component, Focusable {
 				...(overflow ? [theme.fg("warning", "La sesión supera el límite del modelo."), theme.fg("muted", "Revisá /compact antes de cambiar. No se descarta contenido.")] : []), "",
 				...this.details(this.selected, width), "", theme.fg("muted", "Contexto: ") + theme.fg("syntaxVariable", `${tokens(this.selected.contextWindow)} tokens`),
 				theme.fg("muted", "Análisis: ") + theme.fg("syntaxType", thinkingLabel(this.thinking)), "",
-				...(!overflow ? [theme.fg("success", "Misma conversación. Se aplica al próximo turno.")] : [])]
+				...(!overflow ? [theme.fg("success", this.options.labels?.reviewNote ?? "Misma conversación. Se aplica al próximo turno.")] : [])]
 				.flatMap((line) => wrapTextWithAnsi(line, Math.max(1, inner)));
 			this.reviewPageSize = bodyRows; this.reviewLastOffset = Math.max(0, content.length - bodyRows);
 			this.reviewOffset = Math.min(this.reviewOffset, this.reviewLastOffset);
 			const scroll = this.reviewLastOffset ? ` · ${modalHint(theme, "↑ ↓", "detalle")} · ${this.reviewOffset + 1}–${Math.min(content.length, this.reviewOffset + bodyRows)}/${content.length}` : "";
-			return modalLines(theme, "Usar modelo", content.slice(this.reviewOffset, this.reviewOffset + bodyRows), width, { color: overflow ? "warning" : "accent",
+			return modalLines(theme, this.options.labels?.reviewTitle ?? "Usar modelo", content.slice(this.reviewOffset, this.reviewOffset + bodyRows), width, { color: overflow ? "warning" : "accent",
 				subtitle: overflow ? "Contexto insuficiente · usá /compact antes de cambiar" : "Revisá el modelo y el nivel de razonamiento antes de aplicar", footer: [
-				modalHint(theme, "Esc", "cancelar") + " · " + modalHint(theme, width < 70 ? "⌫" : "Backspace", "volver") + (overflow ? "" : " · " + modalHint(theme, "Enter", "aplicar")),
+				modalHint(theme, "Esc", "cancelar") + " · " + modalHint(theme, width < 70 ? "⌫" : "Backspace", "volver") + (overflow ? "" : " · " + modalHint(theme, "Enter", this.options.labels?.apply ?? "aplicar")),
 				modalHint(theme, "← / →", `análisis: ${thinkingLabel(this.thinking)}`) + scroll,
 			] });
 		}
@@ -207,7 +210,7 @@ export class OmiModelPicker implements Component, Focusable {
 		}
 		if (!list.length) lines.push(theme.fg("muted", "Sin modelos. Cambiá filtros/proveedor o usá /login."));
 		lines.push(...detail);
-		return modalLines(theme, "Elegir modelo · OMI", lines, width, { color: "accent", subtitle: `‹ ${text(providerLabel)} › · ${mode} · ${list.length} modelos${position}`, footer: [
+		return modalLines(theme, this.options.labels?.title ?? "Elegir modelo · OMI", lines, width, { color: "accent", subtitle: `‹ ${text(providerLabel)} › · ${mode} · ${list.length} modelos${position}`, footer: [
 			width < 70 ? modalHint(theme, "Esc", "salir") + " · " + modalHint(theme, "↑↓", "") + " · " + modalHint(theme, "Enter", "elegir")
 				: modalHint(theme, "Esc", "cancelar") + " · " + modalHint(theme, "↑ ↓", "elegir") + " · " + modalHint(theme, "Enter", "configurar") + " · " + modalHint(theme, "Tab / Shift Tab", "proveedor"),
 			width < 70 ? modalHint(theme, "Tab", "prov.") + " · " + modalHint(theme, "Ctrl F/S", "★")

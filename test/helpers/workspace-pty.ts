@@ -13,7 +13,7 @@ size(125, 42)
 # Recorrido por defecto: (pausa mínima desde el paso anterior, teclas, lo que la TUI pinta al procesarlas).
 # Un paso sale cuando pasó la pausa y apareció lo que pintó el anterior: un arranque o un /reload lentos
 # no hacen perder teclas. Las pausas son las de siempre y separan un Esc de lo que sigue.
-steps = [(0, b'', b'Enter enviar'), (0, b'\\x0c', b'Elegir modelo \\xc2\\xb7 OMI'), (0.7, b'\\x1b', None),
+steps = [(0, b'', b'Enter enviar'), (0, b'\\x0c', b'Ctrl+S guardar'), (0.7, b'\\x1b', None),
  (0.3, b'\\x1b[50;5u', b'Issues abiertos'), (0.2, b'\\x1b[51;5u', b'PRs abiertos'), (0.2, b'\\x1b[52;5u', b'Cambios locales'),
  (0.2, b'\\x1b[53;5u', b'PROYECTO OMI'), (0.2, b'\\x1b[49;5u', b'\\xc2\\xbfQu\\xc3\\xa9 hacemos en'),
  (0.2, b'/omi\\r', b'OMI \\xc2\\xb7 Comandos'), (0.2, b'\\x1b[B' * 8 + b'\\r', None), (0.5, b'\\x1b', None),

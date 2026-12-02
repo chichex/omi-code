@@ -3,7 +3,9 @@ import { isAbsolute, resolve } from "node:path";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { sessionBaseModel } from "../development-profile-routing.ts";
+import { copySessionProfile } from "../development-profile-session.ts";
 import { safeText, type GithubItem } from "./data.ts";
 import { ISSUE_TYPES, type IssueWorktree } from "./issue-worktree.ts";
 import { publishSessionSnapshot } from "./session-files.ts";
@@ -46,15 +48,22 @@ export function parseIssueTriage(text: string): IssueTriage {
 	if (!Value.Check(TriageSchema, value)) throw new Error("El triage no tiene un tipo o formato válido. Reintentá; no se creó ningún worktree.");
 	return value;
 }
-export async function classifyIssue(ctx: ExtensionContext, issue: GithubItem, body: string, signal: AbortSignal, model = ctx.model) {
-	if (!model) throw new Error("Elegí un modelo con /omi-model antes de iniciar el triage");
+// Sin effort explícito la clasificación corre como siempre: sin razonamiento y con tope corto. Con effort (la celda
+// Clasificar o el orquestador del perfil), pensar y responder comparten el tope: se agranda hasta lo que el modelo admita, sin bajar del tope de siempre.
+const TRIAGE_MAX_TOKENS = 4096, TRIAGE_REASONING_MAX_TOKENS = 16384;
+type TriageModel = NonNullable<ExtensionContext["model"]>;
+function completeTriage(ctx: ExtensionContext, model: TriageModel, systemPrompt: string, text: string, signal: AbortSignal, thinking?: ThinkingLevel) {
+	const context = { systemPrompt, messages: [{ role: "user" as const, content: [{ type: "text" as const, text }], timestamp: Date.now() }] };
+	if (!thinking || thinking === "off") return ctx.modelRegistry.complete(model, context, { signal, maxTokens: TRIAGE_MAX_TOKENS, cacheRetention: "none" });
+	const maxTokens = Math.max(TRIAGE_MAX_TOKENS, model.maxTokens > 0 ? Math.min(TRIAGE_REASONING_MAX_TOKENS, model.maxTokens) : TRIAGE_REASONING_MAX_TOKENS);
+	return ctx.modelRegistry.streamSimple(model, context, { signal, maxTokens, reasoning: thinking, cacheRetention: "none" }).result();
+}
+export async function classifyIssue(ctx: ExtensionContext, issue: GithubItem, body: string, signal: AbortSignal, model = ctx.model, thinking?: ThinkingLevel) {
+	if (!model) throw new Error("Asigná un orquestador en Perfiles (OMI › p) antes de iniciar el triage");
 	// Acotar sin enviar un issue parcial que parezca completo.
 	if (body.length > 100_000) throw new Error("El issue es demasiado grande para el triage (máximo 100.000 caracteres)");
 	signal.throwIfAborted();
-	const response = await ctx.modelRegistry.complete(model, {
-		systemPrompt: SYSTEM_PROMPT,
-		messages: [{ role: "user", content: [{ type: "text", text: JSON.stringify({ number: issue.number, title: issue.title, labels: issue.labels, body }) }], timestamp: Date.now() }],
-	}, { signal, maxTokens: 4096, cacheRetention: "none" });
+	const response = await completeTriage(ctx, model, SYSTEM_PROMPT, JSON.stringify({ number: issue.number, title: issue.title, labels: issue.labels, body }), signal, thinking);
 	signal.throwIfAborted();
 	if (response.stopReason !== "stop") throw new Error("El modelo no completó el triage. Revisá el proveedor y reintentá; no se creó ningún worktree.");
 	const triage = parseIssueTriage(response.content.filter((block) => block.type === "text").map((block) => block.text).join("\n"));
@@ -68,14 +77,11 @@ export function decideDevelopmentRequest(value: unknown, policy?: TriagePolicy) 
 	if (!Value.Check(RequestTriageSchema, evaluation)) throw new Error("Evaluación de clasificación inválida");
 	return decideAssessment(evaluation.assessment, policy);
 }
-export async function classifyDevelopmentRequest(ctx: ExtensionContext, request: { title: string; body: string }, signal: AbortSignal, model = ctx.model) {
+export async function classifyDevelopmentRequest(ctx: ExtensionContext, request: { title: string; body: string }, signal: AbortSignal, model = ctx.model, thinking?: ThinkingLevel) {
 	if (!model) throw new Error("Elegí un modelo antes de clasificar el pedido");
 	if (request.body.length > 100_000) throw new Error("El pedido es demasiado grande para la clasificación");
 	signal.throwIfAborted();
-	const response = await ctx.modelRegistry.complete(model, {
-		systemPrompt: REQUEST_PROMPT,
-		messages: [{ role: "user", content: [{ type: "text", text: JSON.stringify(request) }], timestamp: Date.now() }],
-	}, { signal, maxTokens: 4096, cacheRetention: "none" });
+	const response = await completeTriage(ctx, model, REQUEST_PROMPT, JSON.stringify(request), signal, thinking);
 	signal.throwIfAborted();
 	if (response.stopReason !== "stop") throw new Error("El modelo no completó la clasificación; no se creó ningún recurso.");
 	const text = response.content.filter((block) => block.type === "text").map((block) => block.text).join("\n");
@@ -119,6 +125,7 @@ export async function createIssueSession(state: IssueTriageState, issue: GithubI
 	const base = sessionBaseModel(ctx);
 	if (base) session.appendModelChange(base.provider, base.id);
 	if (ctx.thinkingLevel) session.appendThinkingLevelChange(ctx.thinkingLevel);
+	copySessionProfile(ctx, session);
 	session.appendSessionInfo(`#${issue.number} · ${safeText(issue.title)}`);
 	session.appendCustomEntry(ISSUE_TRIAGE_ENTRY, state);
 	if (classification) session.appendUsage("omi.issue-triage", classification.provider, classification.model, classification.usage);

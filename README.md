@@ -103,7 +103,7 @@ claude auth login
 
 También se admite `CLAUDE_CODE_OAUTH_TOKEN`, como variable de entorno propia de Claude Code, sin guardarla en los ajustes de OMI.
 
-Después, en OMI, seleccioná un modelo **`claude-bridge/...` desde `/model`**. No uses `anthropic/...` ni `/login` de Pi para autenticar este bridge: son otro proveedor y otro flujo de autenticación. En la CLI, usá `--model claude-bridge/claude-opus-5-5`; si querés la API de Anthropic, usá `--model anthropic/claude-opus-5-5`. Un ID Claude sin proveedor puede ser ambiguo si ambos están disponibles. El builtin y su catálogo siguen incluidos con `--offline` o `--no-mcp`; eso no permite usar Claude sin conexión.
+Después, en OMI, asigná un modelo **`claude-bridge/...` como Orquestador en la tabla de perfiles** (`/model` o Ctrl L). No uses `anthropic/...` ni `/login` de Pi para autenticar este bridge: son otro proveedor y otro flujo de autenticación. En la CLI, usá `--model claude-bridge/claude-opus-5-5`; si querés la API de Anthropic, usá `--model anthropic/claude-opus-5-5`. Un ID Claude sin proveedor puede ser ambiguo si ambos están disponibles. El builtin y su catálogo siguen incluidos con `--offline` o `--no-mcp`; eso no permite usar Claude sin conexión.
 
 La configuración avanzada va en `<OMI_HOME>/agent/claude-bridge.json` (por defecto, `~/.omi/agent/claude-bridge.json`). Se respeta `provider.pathToClaudeCodeExecutable` si configuraste otra ruta al ejecutable. En una instalación limpia, sin un ejecutable disponible, OMI no anuncia el bridge como disponible/autenticado ni lo autoselecciona. La detección es **local, sólo del ejecutable**: no consulta la red, no valida el login ni garantiza acceso a un modelo. Sin CLI, el builtin registra un catálogo vacío, también frente a modelos declarados en `models.json`, para impedir que Pi los ofrezca durante un refresh. El bundle sigue distribuido; después de instalar Claude Code, reiniciá OMI o usá `/reload` para registrar sus modelos. No configures una `apiKey` para `claude-bridge` en `models.json` o `auth.json`: su autenticación es externa; declarar una clave en Pi no verifica el ejecutable ni el login.
 
@@ -216,7 +216,7 @@ el historial y la edición siguen usando el renderer de Pi; no hay un segundo pr
   Incluye entrada/salida, caché y costo registrado de la rama de conversación activa cuando hay consumo informado; no es saldo ni cuota del proveedor.
   Los círculos representan ocupación o esfuerzo, no un puntaje inventado de calidad del modelo.
   Si el runtime no conoce el uso de contexto se muestra `—`, no cero. Con Sesión oculta o sin lateral, el contexto queda en el pie.
-  Clic en el modelo abre el selector; en contexto abre `/omi-context`. `/compact` sigue siendo explícito.
+  Clic en el modelo abre la tabla de perfiles; en contexto abre `/omi-context`. `/compact` sigue siendo explícito.
 - **Recursos:** CPU total, RAM disponible, volumen del proyecto y consumo separado del proceso OMI. Son del **host donde corre OMI**:
   conectado por SSH a Linux, no representan tu Mac. La RAM aproximada se marca `≈` y una métrica no soportada queda como no disponible.
 - **Output compacto:** en el workspace fullscreen, las herramientas consecutivas del mismo tipo se agrupan en una línea gris:
@@ -233,25 +233,29 @@ el historial y la edición siguen usando el renderer de Pi; no hay un segundo pr
   Es sólo presentación: no reduce lo enviado al modelo ni altera herramientas, historial o datos. También agrupa sesiones restauradas.
   El modo classic/regular y el volcado de transcript al salir siguen usando la presentación nativa de Pi.
 - **Modelo:** fila dedicada en el pie con nombre destacado, proveedor, razonamiento y atajo según el ancho disponible.
-  `/model`, su atajo configurado (por defecto Ctrl L) o esa fila abren el selector propio de OMI.
-  Abre en el proveedor actual; **Tab / Shift+Tab** recorren los proveedores configurados y la vista de todos.
+  El modelo de la sesión es el **Orquestador** de su perfil de modelos. `/model`, su atajo configurado (por defecto Ctrl L), Ctrl P,
+  `/omi-model` o esa fila abren la **tabla de perfiles**: una fila por etapa y una columna por perfil, con modelo y effort en cada celda.
+  Ctrl S guarda y Esc descarta; ver [Perfiles de modelos](docs/development-harness.md#perfiles-de-modelos).
+  **Enter** sobre una celda abre el selector de modelos de OMI para elegirla.
+  Abre en el proveedor del modelo de la celda (o en todos si está vacía); **Tab / Shift+Tab** recorren los proveedores configurados y la vista de todos.
   Por defecto reduce versiones repetidas por familia conocida (Claude, GPT, Gemini, Grok y Kimi), conservando el modelo actual, los favoritos y los modelos custom.
   En OpenAI prioriza una lista corta: la última versión disponible de **Sol, Terra, Luna y Astra**, cuando existen en el scope; si no, las ramas GPT estándar disponibles.
   Daybreak, aliases `latest` y ramas anteriores quedan en el catálogo completo o se recuperan buscando; también aparecen si son el modelo actual o un favorito.
   **Ctrl+A** alterna recomendados/catálogo completo; buscar también incluye versiones anteriores dentro del proveedor elegido.
-  **Ctrl+F** filtra favoritos y **Ctrl+S** marca/desmarca. Respeta `--models` y permite revisar el razonamiento antes de aplicar.
+  **Ctrl+F** filtra favoritos y **Ctrl+S** marca/desmarca. Respeta `--models` y permite revisar el razonamiento antes de usarlo en la celda.
   La lista muestra nombre, contexto y una etiqueta corta de capacidad: **Máxima**, **Muy alta**, **Alta** o **Especializado**.
   Son categorías orientativas basadas en fichas del fabricante, no un benchmark propio ni un puntaje deducido del precio o del contexto.
   Se asignan sólo a versiones verificadas; las demás muestran **Sin referencia**. La fuente y fecha de revisión quedan en **Enter**, sin consultas de red al abrir el selector.
   Debajo hay dos líneas del modelo seleccionado: una explicación corta y el precio API base de entrada/salida.
-  **Enter** abre la configuración y la ficha técnica (entrada, salida máxima, caché y tarifas por tramos). El análisis se ajusta con izquierda/derecha y niveles en castellano; otro Enter aplica.
+  **Enter** abre la configuración y la ficha técnica (entrada, salida máxima, caché y tarifas por tramos). El análisis se ajusta con izquierda/derecha y niveles en castellano; otro Enter lo deja en la celda.
   Que un modelo no permita apagar el análisis significa que analiza antes de cada respuesta, no que trabaje en segundo plano.
   Los precios son referencias del catálogo en USD por millón de tokens, no saldo ni cuotas de una suscripción. Los ceros no se anuncian como gratuidad.
   Los límites y ajustes salen del runtime; las descripciones de uso verificadas tienen fuente oficial. Las pistas por nombre se indican como tales.
   Sin una descripción verificada (por ejemplo Cyber), se muestra **uso no documentado**. Daybreak Blue tiene una ficha oficial: es un alias de seguridad defensiva marcado como obsoleto.
   La selección parte del catálogo disponible del runtime: no prueba llamadas pagas ni garantiza permisos, saldo o disponibilidad de cada modelo en tu cuenta.
-  Usa el catálogo, capacidades y autenticación reales. No cambia de modelo durante un turno ni si el contexto conocido supera su límite.
-  Se aplica a la sesión, no a los defaults globales. Si otra extensión reemplaza el editor, `/omi-model` sigue disponible.
+  Usa el catálogo, capacidades y autenticación reales. El chat no cambia de modelo durante un turno ni si el contexto conocido supera su límite:
+  lo hace al terminar el turno o después de `/compact`. Sin perfiles, el chat usa el modelo por defecto de Pi.
+  Si otra extensión reemplaza el editor, `/omi-model` sigue disponible.
 
 | Atajo / comando | Acción |
 |---|---|
@@ -268,7 +272,7 @@ el historial y la edición siguen usando el renderer de Pi; no hay un segundo pr
 | Ctrl O o `/omi-output` | Alternar detalle de herramientas; clic en un resumen abre sólo ese grupo |
 | `/omi-actions` | Detalle de Claude reviews y releases de GitHub Actions |
 | `/omi-pr` | URL, título y estado del PR de la rama actual |
-| `/omi-model` | Selector propio, también si otra extensión personaliza el editor |
+| `/omi-model` | Tabla de perfiles de modelos (el Orquestador es el modelo de la sesión), también si otra extensión personaliza el editor |
 | `/omi-workspace` | Ubicación y, desde un worktree, opción para volver al repo principal |
 | `/omi-main` | Retomar la sesión del repo principal sin cambiar ramas ni tocar el worktree |
 | `/omi-resources` | CPU, RAM, disco y host |

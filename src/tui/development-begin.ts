@@ -6,6 +6,7 @@ import { realpath } from "node:fs/promises";
 import { resolve } from "node:path";
 import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { clampThinkingLevel } from "@earendil-works/pi-ai";
 import type { Runner } from "../core/exec.ts";
 import { readIssueSource } from "../harness/github.ts";
 import { renderWorkflowArtifact } from "../harness/pr-body.ts";
@@ -24,8 +25,9 @@ import { checkIssueWorktree, mainBaseCommit } from "./workspace/issue-worktree.t
 import { carryFoundationsPin } from "./development-foundations.ts";
 import type { WaitLoader } from "./development-loader.ts";
 import { askQuestions, canAsk } from "./questions/ask.ts";
-import { profileModelKey, resolveProfileModel, type ProfileSelection } from "../harness/model-profiles.ts";
+import { profileModelKey, resolveProfileTarget, type ProfileSelection, type ProfileThinking } from "../harness/model-profiles.ts";
 import { profileWork, type DevelopmentProfiles } from "./development-profile-selection.ts";
+import { sessionProfileName } from "./development-profile-session.ts";
 
 export type BeginLoader = WaitLoader;
 export interface BeginOptions {
@@ -51,24 +53,25 @@ const INVISIBLE = /[\p{Cf}\u{E0100}-\u{E01EF}]/u;
 const TAIL = "No se escribe código hasta aprobar la receta. Qué pide tu sí (receta, comandos, push y PR) lo decide Foundations. Termina en un PR draft, sin merge ni deploy.";
 const FRESH = "Se clasifica, se trae main de origin (sólo fast-forward) y se prepara un worktree nuevo desde main, en una sesión nueva, y se explora el código.";
 const shown = (value: string) => value.split("\n").map(safeText).join("\n");
-type Classifier = NonNullable<ExtensionContext["model"]>;
+type ClassifierModel = NonNullable<ExtensionContext["model"]>;
+/** Quién clasifica: la celda Clasificar del perfil, su orquestador o, sin perfil que decida, el modelo del chat. */
+interface Classifier { model: ClassifierModel; thinking: ProfileThinking | undefined; explicit: boolean }
 function classifier(ctx: ExtensionContext, selection: ProfileSelection): Classifier {
-	const model = resolveProfileModel(ctx.modelRegistry, ctx.model, selection, "classify");
-	if (!model || (!selection?.models.classify && !ctx.modelRegistry.hasConfiguredAuth(model))) {
-		throw new Error("Elegí un modelo autenticado con /omi-model o /login antes de empezar un trabajo.");
-	}
-	return model;
+	const target = resolveProfileTarget(ctx.modelRegistry, selection, "classify");
+	if (target) return { model: target.model, thinking: target.thinking && clampThinkingLevel(target.model, target.thinking), explicit: true };
+	// El perfil ya exige autenticación para lo que asigna; el modelo del chat se revisa acá.
+	if (!ctx.model || !ctx.modelRegistry.hasConfiguredAuth(ctx.model)) throw new Error("No hay un modelo autenticado: asigná un orquestador en Perfiles (OMI › p) o usá /login antes de empezar un trabajo.");
+	return { model: ctx.model, thinking: undefined, explicit: false };
 }
 /** Muestra qué modelo clasifica; si se agota el tope, lo dice en castellano. */
-async function classifying<T>(ctx: ExtensionContext, options: BeginOptions, what: string, selection: ProfileSelection, work: (signal: AbortSignal, model: Classifier) => Promise<T>): Promise<T | undefined> {
-	const model = classifier(ctx, selection);
-	const explicit = selection?.models.classify;
-	const label = explicit ? `${safeText(selection.name)} · ${safeText(profileModelKey(model))}` : safeText(model.name || model.id);
+async function classifying<T>(ctx: ExtensionContext, options: BeginOptions, what: string, selection: ProfileSelection, work: (signal: AbortSignal, model: ClassifierModel, thinking: ProfileThinking | undefined) => Promise<T>): Promise<T | undefined> {
+	const { model, thinking, explicit } = classifier(ctx, selection);
+	const label = explicit && selection ? `${safeText(selection.name)} · ${safeText(profileModelKey(model))}` : safeText(model.name || model.id);
 	const limit = options.classifyTimeoutMs ?? CLASSIFY_TIMEOUT_MS; const timeout = AbortSignal.timeout(limit);
-	try { return await options.loader(ctx, `${what} con ${label}`, (signal) => work(AbortSignal.any([signal, options.signal, timeout]), model)); }
+	try { return await options.loader(ctx, `${what} con ${label}`, (signal) => work(AbortSignal.any([signal, options.signal, timeout]), model, thinking)); }
 	catch (error) {
 		if (options.signal.aborted) throw error;
-		if (timeout.aborted) throw new Error(`${label} no respondió la clasificación en ${Math.max(1, Math.round(limit / 1000))} s. Reintentá, o elegí otro modelo con ${explicit ? "/omi-foundations (Modelos)" : "/omi-model"}.`, { cause: error });
+		if (timeout.aborted) throw new Error(`${label} no respondió la clasificación en ${Math.max(1, Math.round(limit / 1000))} s. Reintentá, o elegí otro modelo en Perfiles (OMI › p).`, { cause: error });
 		if (!explicit) throw error;
 		throw new Error(`Clasificar · ${label}: el modelo no completó la clasificación. Revisá su autenticación y disponibilidad; no se usó otro modelo.`, { cause: error });
 	}
@@ -102,12 +105,12 @@ async function assertBeginModel(ctx: ExtensionContext, issue: number | undefined
 		const git = await readGit(ctx.cwd, options.signal);
 		if (git && (await readIssuePreparation(git, issue) ||
 			(await discoverLegacyPreparations(git, new Map(), options.sessionDir, options.signal, issue)).has(issue))) return;
-		// Un arranque cortado tras fijar el perfil: retomar usa ese perfil, no el del próximo trabajo.
+		// Un arranque cortado tras fijar el perfil: retomar usa ese perfil, no el de la sesión.
 		const url = git && await issueUrlFromOrigin(git, issue, options.signal);
 		const pinned = git && url ? await options.profiles.readSelection(await profileWork(git.commonDir, { number: issue, url })) : undefined;
 		if (pinned !== undefined) { classifier(ctx, pinned); return; }
 	}
-	classifier(ctx, (await options.profiles.forNewWork(ctx.sessionManager.getSessionFile()!)).selection);
+	classifier(ctx, (await options.profiles.forNewWork(sessionProfileName(ctx))).selection);
 }
 const placeholder = (git: GitSnapshot): Workflow["checkout"] => ({ root: git.root, commonDir: git.commonDir, branch: "main", baseCommit: "preview" });
 // El pedido se cita en el PR draft: si no entra, nunca se podrá publicar.
@@ -206,8 +209,8 @@ export async function beginDevelopment(ctx: ExtensionCommandContext, ticket: Beg
 		await mainBaseCommit(git, options.signal); current();
 		const pin = await options.triagePolicy(ctx); current();
 		if (pin.notice) ctx.ui.notify(shown(pin.notice), "info");
-		const profile = await options.profiles.forNewWork(origin); current();
-		const classification = await classifying(ctx, options, "Clasificando el pedido", profile.selection, (signal, model) => classifyDevelopmentRequest(ctx, { title, body }, signal, model));
+		const profile = await options.profiles.forNewWork(sessionProfileName(ctx)); current();
+		const classification = await classifying(ctx, options, "Clasificando el pedido", profile.selection, (signal, model, thinking) => classifyDevelopmentRequest(ctx, { title, body }, signal, model, thinking));
 		current();
 		if (!classification) { ctx.ui.notify("Clasificación cancelada: no se creó issue, rama, worktree ni sesión. El chat sigue igual.", "info"); return; }
 		const decision = decideDevelopmentRequest(classification, pin.policy);
@@ -232,7 +235,7 @@ export async function beginDevelopment(ctx: ExtensionCommandContext, ticket: Beg
 		const issue = await createIssue(git, repo, title, `${body}${note}`, options);
 		number = issue.number;
 		created = `El issue #${number} ya se creó en ${repo}: para seguir, pedí el #${number}; no lo vuelvas a crear.`;
-		try { await options.profiles.pinSelection(await profileWork(git.commonDir, issue), profile.selection); profile.consume(); }
+		try { await options.profiles.pinSelection(await profileWork(git.commonDir, issue), profile.selection); }
 		catch (error) { throw new Error(`${created} No se pudo guardar el perfil: ${error instanceof Error ? error.message : "error local"}`, { cause: error }); }
 	} else {
 		source = await readIssueSource(placeholder(git), number, options.runner, options.signal);
@@ -268,11 +271,11 @@ async function prepareAndSwitch(ctx: ExtensionCommandContext, git: GitSnapshot, 
 			item.labels = await readLabels(git, issueNumber, options);
 			const work = await profileWork(git.commonDir, issueSource);
 			const pinned = await options.profiles.readSelection(work);
-			const next = pinned === undefined ? await options.profiles.forNewWork(origin) : undefined;
-			const result = await classifying(ctx, options, `Clasificando el issue #${issueNumber}`, next?.selection ?? pinned ?? null, (signal, model) => classifyIssue(ctx, item, issueSource.body, signal, model));
+			const next = pinned === undefined ? await options.profiles.forNewWork(sessionProfileName(ctx)) : undefined;
+			const result = await classifying(ctx, options, `Clasificando el issue #${issueNumber}`, next?.selection ?? pinned ?? null, (signal, model, thinking) => classifyIssue(ctx, item, issueSource.body, signal, model, thinking));
 			if (!result) return undefined;
 			options.signal.throwIfAborted();
-			if (next) { await options.profiles.pinSelection(work, next.selection); next.consume(); }
+			if (next) await options.profiles.pinSelection(work, next.selection);
 			return { ...result, body: issueSource.body };
 		},
 	});

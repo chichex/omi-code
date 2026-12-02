@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
-import { PROFILE_STAGE_LABELS, profileModelKey, workStage, resolveProfileModel, type ProfileModelId, type ProfileSelection, type ProfileStage } from "../harness/model-profiles.ts";
+import { clampThinkingLevel } from "@earendil-works/pi-ai";
+import { PROFILE_ROW_LABELS, PROFILE_STAGE_LABELS, PROFILE_THINKING_LEVELS as LEVELS, profileModelKey, workStage, resolveProfileTarget, type ProfileModelId, type ProfileSelection, type ProfileStage, type ProfileThinking } from "../harness/model-profiles.ts";
 import { localReviewModelBlock } from "../harness/lifecycle-local-review.ts";
 import { currentLifecyclePin } from "../harness/lifecycle-budget.ts";
 import type { DevelopmentSession } from "./development-session.ts";
@@ -12,10 +13,17 @@ const PINNED_ENTRY = "omi-development-profile-pinned";
 export function profileSelectionWasPinned(ctx: ExtensionContext, work: string): boolean {
 	return ctx.sessionManager.getEntries().some(e => e.type === "custom" && e.customType === PINNED_ENTRY && !!e.data && typeof e.data === "object" && "work" in e.data && e.data.work === work);
 }
-const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-type BaseSelection = { model: ProfileModelId | null; thinking: typeof LEVELS[number] };
+type BaseSelection = { model: ProfileModelId | null; thinking: ProfileThinking };
+type Physical = NonNullable<ExtensionContext["model"]>;
+/** De dónde sale el modelo de una llamada: la celda de la etapa, el orquestador del perfil o el modelo base del chat. */
+export interface ProfileRoute { model: ExtensionContext["model"]; thinking: ProfileThinking | undefined; source: "stage" | "orchestrator" | "base" }
 const isRouter = (model?: ProfileModelId) => model?.provider === ROUTER.provider && model.id === ROUTER.id;
-const hasLoopModels = (profile: ProfileSelection | undefined) => !!(profile?.models.explore || profile?.models.plan || profile?.models.implement || profile?.models.verify);
+/** El modelo virtual del harness: mientras es el de la sesión, el modelo del chat no se toca por fuera del enrutador. */
+export const isProfileRouter = (model: ProfileModelId | undefined): boolean => isRouter(model);
+// Con orquestador el enrutador va siempre: el perfil fijado manda aunque el modelo del chat haya cambiado.
+const needsRouter = (profile: ProfileSelection | undefined) => !!(profile?.orchestrator || profile?.models.explore || profile?.models.plan || profile?.models.implement || profile?.models.verify);
+/** El nivel que el modelo admite: el pedido, o el más cercano que soporta. */
+const supported = (model: ExtensionContext["model"], thinking: ProfileThinking | undefined): ProfileThinking | undefined => model && thinking ? clampThinkingLevel(model, thinking) : undefined;
 const routeFailure = "No se pudo activar el enrutador de modelos del harness. No se enviará contexto; revisá el estado y usá /omi-work resume.";
 
 function modelId(value: unknown): ProfileModelId | null | undefined {
@@ -37,22 +45,24 @@ export function sessionBaseModel(ctx: ExtensionContext): ProfileModelId | undefi
 	return savedBase(ctx)?.model ?? undefined;
 }
 
-// Los subagentes tienen su propio loop: fijar el destino físico al delegar, no leer una fase posterior desde su stream.
-const delegatedModels = new Map<string, (ctx: ExtensionContext) => ExtensionContext["model"]>();
+// Los subagentes tienen su propio loop: fijar el destino físico (modelo y effort) al delegar, no leer una fase posterior desde su stream.
+const delegatedModels = new Map<string, (ctx: ExtensionContext) => Pick<ProfileRoute, "model" | "thinking">>();
 export function withDevelopmentDelegationModel(ctx: ExtensionToolContext): ExtensionToolContext {
 	const file = ctx.sessionManager?.getSessionFile();
 	const resolve = file && delegatedModels.get(file);
 	if (!resolve) return ctx;
-	const model = resolve(ctx);
-	if (model === ctx.model) return ctx;
-	return Object.create(ctx, { model: { value: model } });
+	const { model, thinking } = resolve(ctx), level = supported(model, thinking);
+	if (model === ctx.model && (level === undefined || level === ctx.thinkingLevel)) return ctx;
+	return Object.create(ctx, { model: { value: model }, ...(level === undefined ? {} : { thinkingLevel: { value: level } }) });
 }
 
-/** Las llamadas aisladas nunca deben mandar su material al enrutador del loop. */
-export function isolatedProfileModel(ctx: ExtensionContext, profile: ProfileSelection | undefined, stage: ProfileStage | undefined): ExtensionContext["model"] {
+/** Las llamadas aisladas nunca deben mandar su material al enrutador del loop. El effort ya viene acotado al modelo. */
+export function isolatedProfileTarget(ctx: ExtensionContext, profile: ProfileSelection | undefined, stage: ProfileStage | undefined): ProfileRoute {
+	const target = resolveProfileTarget(ctx.modelRegistry, profile, stage);
+	if (target) return { ...target, thinking: supported(target.model, target.thinking) };
 	const saved = isRouter(ctx.model) ? savedBase(ctx)?.model : undefined;
 	const base = isRouter(ctx.model) ? (saved ? ctx.modelRegistry.find(saved.provider, saved.id) : undefined) : ctx.model;
-	return resolveProfileModel(ctx.modelRegistry, base, profile, stage);
+	return { model: base, thinking: undefined, source: "base" };
 }
 
 export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentSession, store: DevelopmentProfiles) {
@@ -68,22 +78,22 @@ export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentS
 		pi.appendEntry(BASE_ENTRY, base);
 	};
 	const baseModel = (ctx: ExtensionContext, base = savedBase(ctx)) => base?.model ? ctx.modelRegistry.find(base.model.provider, base.model.id) : undefined;
-	const loopModel = (ctx: ExtensionContext, stage: ProfileStage | undefined) => {
-		const explicit = resolveProfileModel(ctx.modelRegistry, undefined, profile, stage);
+	const loopTarget = (ctx: ExtensionContext, stage: ProfileStage | undefined): ProfileRoute & { model: Physical } => {
+		const explicit = resolveProfileTarget(ctx.modelRegistry, profile, stage);
 		if (explicit) return explicit;
 		// Pi instala la rama nueva antes de session_tree. Resolver su base desde el registro activo, nunca de memoria.
 		const base = savedBase(ctx), model = baseModel(ctx, base);
 		if (!model || model.api === "pi-virtual" || !ctx.modelRegistry.hasConfiguredAuth(model)) {
 			const description = base?.model ? ` (${profileModelKey(base.model)})` : "";
-			throw new Error(`${stage ? PROFILE_STAGE_LABELS[stage] : "Etapa sin asignación"}: el modelo base${description} no es un modelo físico disponible y autenticado. Elegí uno con /omi-model.`);
+			throw new Error(`${stage ? PROFILE_STAGE_LABELS[stage] : "Etapa sin asignación"}: el modelo base${description} no es un modelo físico disponible y autenticado. Salí con /omi-work stop, asigná un orquestador en Perfiles (OMI › p) y retomá el trabajo.`);
 		}
-		return model;
+		return { model, thinking: undefined, source: "base" };
 	};
 	const physical = (ctx: ExtensionContext) => {
 		if (blocked) throw new Error(blocked);
 		const state = session.current(ctx);
 		if (state.id !== identity) throw new Error(routeFailure);
-		return loopModel(ctx, workStage(state));
+		return loopTarget(ctx, workStage(state));
 	};
 	const set = async (model: NonNullable<ExtensionContext["model"]>): Promise<void> => {
 		changing = true;
@@ -92,9 +102,11 @@ export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentS
 	};
 	const useRouter = async (ctx: ExtensionContext) => {
 		if (!registered) {
-			pi.registerVirtualModel({ ...ROUTER, name: "Perfil del harness", thinkingLevels: [...LEVELS], route: (request, current) => ({
-				model: physical(current), thinkingLevel: request.thinkingLevel,
-			}) });
+			// Pi acota el nivel al modelo físico: una celda sin effort propio ni del orquestador usa el de la sesión.
+			pi.registerVirtualModel({ ...ROUTER, name: "Perfil del harness", thinkingLevels: [...LEVELS], route: (request, current) => {
+				const target = physical(current);
+				return { model: target.model, thinkingLevel: target.thinking ?? request.thinkingLevel };
+			} });
 			registered = true;
 		}
 		if (isRouter(ctx.model)) return;
@@ -104,7 +116,7 @@ export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentS
 		await set(model);
 		if (base) pi.setThinkingLevel(base.thinking);
 	};
-	const resolveDelegation = (ctx: ExtensionContext) => blocked || required ? physical(ctx) : ctx.model;
+	const resolveDelegation = (ctx: ExtensionContext) => blocked || required ? physical(ctx) : { model: ctx.model, thinking: undefined };
 	const bindDelegation = (file: string | undefined) => {
 		if (delegatedFile && delegatedModels.get(delegatedFile) === resolveDelegation) delegatedModels.delete(delegatedFile);
 		delegatedFile = file;
@@ -126,7 +138,7 @@ export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentS
 				if (session.lockedReason && (registered || isRouter(ctx.model) || savedBase(ctx))) throw new Error(session.lockedReason);
 				profile = undefined; identity = undefined;
 			}
-			required = hasLoopModels(profile);
+			required = needsRouter(profile);
 			blocked = undefined;
 			bindDelegation(required ? ctx.sessionManager.getSessionFile() : undefined);
 			if (required) {
@@ -136,7 +148,7 @@ export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentS
 				if (isRouter(ctx.model)) {
 					const base = savedBase(ctx), model = baseModel(ctx, base);
 					if (model && ctx.modelRegistry.hasConfiguredAuth(model)) { await set(model); if (base) pi.setThinkingLevel(base.thinking); }
-					else { ctx.ui.notify("Elegí un modelo para volver al chat con /omi-model.", "warning"); return true; }
+					else { ctx.ui.notify("El modelo que tenía el chat ya no está disponible. Asigná un orquestador en Perfiles (OMI › p) para volver al chat.", "warning"); return true; }
 				}
 				if (registered) pi.unregisterVirtualModel(ROUTER.provider, ROUTER.id);
 				registered = false;
@@ -171,10 +183,10 @@ export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentS
 		return { action: "handled" as const };
 	});
 	pi.on("session_shutdown", () => bindDelegation(undefined));
-	session.isolatedModel = (ctx, stage) => {
+	session.isolatedTarget = (ctx, stage) => {
 		const state = session.current(ctx);
 		if (blocked || state.id !== identity) throw new Error(blocked ?? routeFailure);
-		return isolatedProfileModel(ctx, profile, stage);
+		return isolatedProfileTarget(ctx, profile, stage);
 	};
 	session.profileLine = ctx => {
 		const state = session.state;
@@ -185,19 +197,26 @@ export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentS
 				? currentLifecyclePin(state.lifecycle).accepted.block.review.provider.kind : undefined;
 			if (review && review !== "local") return profile ? `Perfil ${profile.name} · Review ${review === "gha" ? "GitHub Actions" : "GitHub"} no usa el perfil` : undefined;
 			const stage = review === "local" ? "reviewLocal" : workStage(state);
-			const target = stage && profile?.models[stage];
 			const prefix = profile ? `Perfil ${profile.name} · ` : "";
-			const model = required && stage !== "reviewLocal" ? loopModel(ctx, stage) : isolatedProfileModel(ctx, profile, stage);
+			const { model, thinking, source } = required && stage !== "reviewLocal" ? loopTarget(ctx, stage) : isolatedProfileTarget(ctx, profile, stage);
 			// Sin asignación el modelo es el base: si perdió la autenticación, no se muestra como disponible.
-			const unauthenticated = !!model && !(stage && target) && stage !== "reviewLocal" && !ctx.modelRegistry.hasConfiguredAuth(model);
-			const detail = model && !unauthenticated ? profileModelKey(model) : "no disponible";
+			const unauthenticated = !!model && source === "base" && stage !== "reviewLocal" && !ctx.modelRegistry.hasConfiguredAuth(model);
+			// El effort sólo se nombra si lo fija el perfil: sin él vale el de la sesión, que ya muestra el pie.
+			const level = supported(model, thinking);
+			const detail = model && !unauthenticated ? `${profileModelKey(model)}${level ? ` · ${level}` : ""}` : "no disponible";
 			const label = stage && PROFILE_STAGE_LABELS[stage];
 			if (stage === "reviewLocal") {
 				const reason = localReviewModelBlock(model);
 				if (reason) return `${prefix}${label} · ${detail}: ${reason}`;
 			}
-			return stage && target ? `${prefix}${label}: ${detail}` : `${prefix}${review === "local" ? `${label} · ` : ""}Modelo base: ${detail}`;
+			if (stage && source === "stage") return `${prefix}${label}: ${detail}`;
+			return `${prefix}${review === "local" ? `${label} · ` : ""}${source === "orchestrator" ? PROFILE_ROW_LABELS.orchestrator : "Modelo base"}: ${detail}`;
 		} catch (error) { return error instanceof Error ? error.message : routeFailure; }
 	};
-	return { sync };
+	/** El chat cambió de modelo fuera de un trabajo: si la rama ya guardaba un base, lo sigue. Así un trabajo que se
+	 * frenó porque su base ya no existe se destraba al elegir otro orquestador. */
+	const rebase = (ctx: ExtensionContext, model: ProfileModelId, thinking: BaseSelection["thinking"]): void => {
+		if (!session.state && savedBase(ctx)) pi.appendEntry(BASE_ENTRY, { model: { provider: model.provider, id: model.id }, thinking } satisfies BaseSelection);
+	};
+	return { sync, rebase };
 }

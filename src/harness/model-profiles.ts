@@ -8,6 +8,14 @@ export const PROFILE_STAGE_LABELS = {
 	verify: "Verificar (incluye lentes locales)", reviewLocal: "Review local post-PR",
 } as const;
 export type ProfileStage = keyof typeof PROFILE_STAGE_LABELS;
+/** Filas de la tabla de perfiles: el orquestador (el modelo de la sesión) y cada etapa. */
+export type ProfileRow = "orchestrator" | ProfileStage;
+export const PROFILE_ROW_LABELS: Record<ProfileRow, string> = {
+	orchestrator: "Orquestador", classify: "Clasificar", explore: "Explorar", plan: "Planificar", implement: "Implementar", verify: "Verificar", reviewLocal: "Review local",
+};
+export const PROFILE_ROWS = Object.keys(PROFILE_ROW_LABELS) as ProfileRow[];
+export const PROFILE_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type ProfileThinking = typeof PROFILE_THINKING_LEVELS[number];
 const PHASE_STAGES: Record<Phase, ProfileStage | undefined> = {
 	explore: "explore", decide: "explore", recipe: "plan", diagnose: "plan", spec: "plan", approve: "plan",
 	implement: "implement", verify: "verify", pr: undefined, review: undefined, land: undefined,
@@ -24,11 +32,19 @@ const ModelId = Type.Object({
 	id: Type.String({ minLength: 1, maxLength: 256, pattern: "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$" }),
 }, { additionalProperties: false });
 export type ProfileModelId = Static<typeof ModelId>;
+// Una celda de la tabla: el modelo y, si se eligió, su effort. Sin `thinking`, hereda el del orquestador o el de la sesión.
+// Literales escritos: un `map` sobre los niveles pierde el tipo estático de la unión.
+const Thinking = Type.Union([Type.Literal("off"), Type.Literal("minimal"), Type.Literal("low"), Type.Literal("medium"), Type.Literal("high"), Type.Literal("xhigh"), Type.Literal("max")]);
+const Cell = Type.Object({ ...ModelId.properties, thinking: Type.Optional(Thinking) }, { additionalProperties: false });
+export type ProfileCell = Static<typeof Cell>;
+// Si los niveles y el esquema se separan, esto deja de compilar.
+PROFILE_THINKING_LEVELS satisfies readonly Static<typeof Thinking>[];
 const Models = Type.Object({
-	classify: Type.Optional(ModelId), explore: Type.Optional(ModelId), plan: Type.Optional(ModelId),
-	implement: Type.Optional(ModelId), verify: Type.Optional(ModelId), reviewLocal: Type.Optional(ModelId),
+	classify: Type.Optional(Cell), explore: Type.Optional(Cell), plan: Type.Optional(Cell),
+	implement: Type.Optional(Cell), verify: Type.Optional(Cell), reviewLocal: Type.Optional(Cell),
 }, { additionalProperties: false });
-const Profile = Type.Object({ name: Name, models: Models }, { additionalProperties: false });
+// `orchestrator` es opcional y `version` sigue en 1: las selecciones fijadas no tienen versión y se leen igual que antes.
+const Profile = Type.Object({ name: Name, orchestrator: Type.Optional(Cell), models: Models }, { additionalProperties: false });
 export type ModelProfile = Static<typeof Profile>;
 export const SelectionSchema = Type.Union([Type.Null(), Profile]);
 export type ProfileSelection = Static<typeof SelectionSchema>;
@@ -38,8 +54,13 @@ const Catalog = Type.Object({
 export type ProfileCatalog = Static<typeof Catalog>;
 
 const visible = (value: string): boolean => !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value);
-const validProfileText = ({ name, models }: ModelProfile): boolean =>
-	!!name.trim() && name.trim() === name && visible(name) && Object.values(models).every(m => m && visible(m.id));
+/** La regla del nombre de un perfil, la misma para el formato y para la tabla: visible, sin espacios en los bordes y de hasta 80 caracteres. */
+export const isProfileName = (name: string): boolean => Value.Check(Name, name) && !!name.trim() && name.trim() === name && visible(name);
+const validProfileText = ({ name, orchestrator, models }: ModelProfile): boolean =>
+	isProfileName(name) && [orchestrator, ...Object.values(models)].every(m => !m || visible(m.id));
+/** Un identificador de catálogo que el formato local de perfiles admite. */
+export const isProfileModelId = (provider: string, id: string): boolean => Value.Check(ModelId, { provider, id }) && visible(id);
+export const profileCell = (profile: ModelProfile, row: ProfileRow): ProfileCell | undefined => row === "orchestrator" ? profile.orchestrator : profile.models[row];
 
 export function parseProfileCatalog(value: unknown): ProfileCatalog {
 	if (!Value.Check(Catalog, value) || !value.profiles.every(validProfileText)) {
@@ -64,14 +85,17 @@ interface ModelCatalog<M extends RoutableModel> {
 	hasConfiguredAuth(model: M): boolean;
 }
 export const profileModelKey = (model: ProfileModelId): string => `${model.provider}/${model.id}`;
-export function resolveProfileModel<M extends RoutableModel>(catalog: ModelCatalog<M>, base: M | undefined, profile: ProfileSelection | undefined, stage: ProfileStage | undefined): M | undefined {
-	const target = stage && profile?.models[stage];
-	if (!stage || !target) return base;
-	const label = `${PROFILE_STAGE_LABELS[stage]} · ${profileModelKey(target)}`;
+export interface ProfileTarget<M> { model: M; thinking: ProfileThinking | undefined; source: "stage" | "orchestrator" }
+/** La celda de la etapa o, si está vacía, el orquestador. `undefined`: el perfil no decide y vale el modelo base. */
+export function resolveProfileTarget<M extends RoutableModel>(catalog: ModelCatalog<M>, profile: ProfileSelection | undefined, stage: ProfileStage | undefined): ProfileTarget<M> | undefined {
+	const cell = stage && profile?.models[stage];
+	const target = cell ?? profile?.orchestrator;
+	if (!target) return undefined;
+	const label = `${cell && stage ? PROFILE_STAGE_LABELS[stage] : PROFILE_ROW_LABELS.orchestrator} · ${profileModelKey(target)}`;
 	const model = catalog.find(target.provider, target.id);
 	if (!model || model.provider !== target.provider || model.id !== target.id || model.api === "pi-virtual") {
 		throw new Error(`${label}: el modelo no está disponible en el catálogo local.`);
 	}
 	if (!catalog.hasConfiguredAuth(model)) throw new Error(`${label}: falta autenticación configurada para ese proveedor.`);
-	return model;
+	return { model, thinking: target.thinking ?? profile?.orchestrator?.thinking, source: cell ? "stage" : "orchestrator" };
 }

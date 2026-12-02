@@ -5,7 +5,7 @@ import { Type } from "typebox";
 import { Value } from "typebox/value";
 import type { WorkflowV2 } from "../harness/model.ts";
 import { isApproved, recipeApprovalHash } from "../harness/state.ts";
-import { localReviewModelBlock, type LocalReviewCall } from "../harness/lifecycle-local-review.ts";
+import { LOCAL_REVIEW_MAX_TOKENS, localReviewModelBlock, type LocalReviewCall } from "../harness/lifecycle-local-review.ts";
 import { ReviewUsageSchema } from "../harness/local-review-schema.ts";
 import type { ReviewMaterial } from "../harness/review-material.ts";
 
@@ -21,7 +21,7 @@ const SYSTEM = `Evaluá el alcance de correcciones post-PR como evaluador aislad
 const hash = (input: unknown) => createHash("sha256").update(JSON.stringify(input)).digest("hex");
 export type CorrectionScopeAssessment = { status: "paused"; reason: string } | { status: "safe"; authorityHash: string; bindingHash: string; scopeHash: string; findingIds: string[] };
 export interface CorrectionScopeDeps {
- model: { provider: string; id: string; contextWindow: number }; signal: AbortSignal; timeoutSeconds: number;
+ model: { provider: string; id: string; contextWindow: number }; signal: AbortSignal; timeoutSeconds: number; maxTokens?: number;
  snapshot: (signal: AbortSignal) => Promise<{ head: string; fingerprint: string; clean: boolean }>;
  material: (signal: AbortSignal) => Promise<ReviewMaterial>; call: LocalReviewCall;
 }
@@ -62,9 +62,10 @@ export async function assessCorrectionScope(state: WorkflowV2, deps: CorrectionS
   const material = await deps.material(signal); signal.throwIfAborted();
   if (!material.complete || createHash("sha256").update(material.prompt).digest("hex") !== material.materialHash) return paused;
   const prompt = JSON.stringify({ recipe: state.recipe, spec: state.spec, subject: group.subject, findings: group.findings.map(f => ({ id: f.id, observation: f.observations.at(-1) })), material: material.prompt });
-  if (Buffer.byteLength(prompt) + Buffer.byteLength(SYSTEM) + 8192 + 256 > deps.model.contextWindow) return paused;
+  const maxTokens = Math.max(LOCAL_REVIEW_MAX_TOKENS, deps.maxTokens ?? LOCAL_REVIEW_MAX_TOKENS);
+  if (Buffer.byteLength(prompt) + Buffer.byteLength(SYSTEM) + maxTokens + 256 > deps.model.contextWindow) return paused;
   await unchanged();
-  const response = await boundedCall(() => deps.call({ systemPrompt: SYSTEM, tools: [], messages: [{ role: "user", content: [{ type: "text", text: prompt }], timestamp: Date.now() }] }, { signal, maxTokens: 8192 }), signal);
+  const response = await boundedCall(() => deps.call({ systemPrompt: SYSTEM, tools: [], messages: [{ role: "user", content: [{ type: "text", text: prompt }], timestamp: Date.now() }] }, { signal, maxTokens }), signal);
   await unchanged();
   if (!Value.Check(ResponseSchema, response) || response.provider !== deps.model.provider || response.model !== deps.model.id || response.errorMessage || response.endTurn === false || response.usage.output <= 0 || /^(?:max_tokens|max_output_tokens|length|refusal|model_context_window_exceeded|aborted|error)$/i.test(response.rawStopReason ?? "")) return paused;
   const text = response.content.filter(block => block.type === "text").map(block => block.text).join("\n"); if (Buffer.byteLength(text) > 120000) return paused;

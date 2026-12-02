@@ -4,7 +4,7 @@ import { prefixLabel } from "../harness/command-allow.ts";
 import { EMPTY_RULES_WARNING, visibleText } from "../harness/foundations.ts";
 import type { LifecycleDetection } from "../harness/lifecycle-detect.ts";
 import type { LifecycleConfig } from "../harness/lifecycle-schema.ts";
-import { PROFILE_STAGE_LABELS, profileModelKey, type ModelProfile, type ProfileCatalog, type ProfileModelId, type ProfileStage } from "../harness/model-profiles.ts";
+import type { ProfileCatalog } from "../harness/model-profiles.ts";
 import type { ProcessConfig } from "../harness/process-config.ts";
 import { readCommands } from "../harness/process-knobs.ts";
 import { processChanges } from "../harness/process-summary.ts";
@@ -16,8 +16,6 @@ export interface ProcessDraft {
 	readonly allowed: readonly string[];
 	/** Perfiles de modelos de esta máquina: valen para todos los repos. */
 	readonly profiles: ProfileCatalog;
-	/** Perfil sólo para el próximo trabajo de esta sesión; null: el predeterminado. */
-	readonly next: string | null;
 }
 export type LandMethod = LifecycleConfig["land"]["method"];
 export type RequiredCheck = LifecycleConfig["land"]["requiredChecks"][number];
@@ -29,10 +27,6 @@ export interface ProcessFacts {
 	/** Por qué no se edita lo que depende del lifecycle (Review, Land, Ship y sus etapas). undefined: se edita. */
 	readonly lifecycleBlocked: string | undefined;
 	readonly detection: LifecycleDetection | undefined;
-	/** Modelos del catálogo de esta máquina que un perfil puede usar; se leen al editar un perfil. */
-	models(): readonly ProfileModelId[];
-	/** Hay una sesión a la que se le puede elegir el perfil del próximo trabajo. */
-	readonly session: boolean;
 	/** Métodos que permite la rama y checks vistos en el último PR. null: no se pudo leer. */
 	readonly github: { methods(): Promise<LandMethod[] | null>; checks(): Promise<RequiredCheck[] | null> };
 }
@@ -46,27 +40,12 @@ export interface ProcessBlock {
 	edit(draft: ProcessDraft, facts: ProcessFacts, ask: Ask, title: string): Promise<ProcessDraft>;
 }
 
-const modelText = (model: ProfileModelId | undefined) => model ? profileModelKey(model) : "modelo base";
-function profileChanges(before: ModelProfile, after: ModelProfile): string[] {
-	return (Object.keys(PROFILE_STAGE_LABELS) as ProfileStage[]).flatMap((stage) => {
-		const was = modelText(before.models[stage]), now = modelText(after.models[stage]);
-		return was === now ? [] : [`${PROFILE_STAGE_LABELS[stage]}: ${was} → ${now}`];
-	});
-}
-/** Lo local que cambió, en el mismo formato que el resumen del proceso. */
+/** Lo local que cambió, en el mismo formato que el resumen del proceso. De los perfiles, acá sólo cambia el predeterminado. */
 export function localChanges(before: ProcessDraft, after: ProcessDraft): string[] {
 	const removed = before.allowed.filter((prefix) => !after.allowed.includes(prefix));
 	const lines = removed.map((prefix) => visibleText(`Comandos · ya no preguntan: quitar «${prefixLabel(prefix)}»`));
-	const old = new Map(before.profiles.profiles.map((profile) => [profile.name, profile]));
-	for (const profile of after.profiles.profiles) {
-		const was = old.get(profile.name);
-		if (!was) lines.push(visibleText(`Modelos · perfil ${profile.name}: nuevo${Object.keys(profile.models).length ? ` (${profileChanges({ name: profile.name, models: {} }, profile).join(" · ")})` : ""}`));
-		else { const changed = profileChanges(was, profile); if (changed.length) lines.push(visibleText(`Modelos · perfil ${profile.name}: ${changed.join(" · ")}`)); }
-	}
-	for (const name of old.keys()) if (!after.profiles.profiles.some((profile) => profile.name === name)) lines.push(visibleText(`Modelos · perfil ${name}: eliminado`));
-	const named = (name: string | null, none: string) => name ?? none;
-	if (before.profiles.defaultProfile !== after.profiles.defaultProfile) lines.push(visibleText(`Modelos · por defecto: ${named(before.profiles.defaultProfile, "ningún perfil")} → ${named(after.profiles.defaultProfile, "ningún perfil")}`));
-	if (before.next !== after.next) lines.push(visibleText(`Modelos · próximo trabajo: ${named(before.next, "el predeterminado")} → ${named(after.next, "el predeterminado")}`));
+	const named = (name: string | null) => name ?? "ningún perfil";
+	if (before.profiles.defaultProfile !== after.profiles.defaultProfile) lines.push(visibleText(`Modelos · por defecto: ${named(before.profiles.defaultProfile)} → ${named(after.profiles.defaultProfile)}`));
 	return lines;
 }
 /** Todo lo que cambió, viejo → nuevo: el proceso y lo local. Vacío: sin cambios. */

@@ -81,7 +81,7 @@ test("process_flow: mantener todo son 7 Enter con el título de cada bloque y sa
 });
 
 test("process_flow: cada pantalla marca el valor vigente «(actual)», nunca «(Recomendada)», y no usa la palabra «efecto»", async () => {
-	const draft = { ...draftOf(null, lifecycle((block) => { block.land.requiredChecks = [{ context: "cierre", appId: 1 }]; })), allowed: ["git log"] };
+	const draft = { ...draftOf(null, lifecycle((block) => { block.land.requiredChecks = [{ context: "cierre", appId: 1 }]; })), allowed: ["git log"], profiles: { version: 1 as const, defaultProfile: "Rápido", profiles: [{ name: "Rápido", models: {} }] } };
 	const { result, shown } = await flow((screen, title) => isPath(screen) ? ["1"] : isSummary(title) ? [KEYS.esc] : isGate(screen) ? ["2"] : enterAll(), draft);
 	assert.deepEqual(result, { kind: "unchanged" }, "Enter mantiene cada valor");
 	const screens = shown.flatMap((item) => item.screens);
@@ -179,20 +179,24 @@ test("process_flow: Ship «Este repo no necesita Ship» y Manual dejan Ship sin 
 	}
 });
 
-test("process_flow: con más de 9 modelos, la pregunta de cada etapa se pagina con «Más opciones»", async () => {
-	const models = Array.from({ length: 12 }, (_, i) => ({ provider: "p", id: `modelo-${String(i + 1).padStart(2, "0")}` }));
-	const draft = { ...draftOf(), profiles: { version: 1 as const, defaultProfile: "Rápido", profiles: [{ name: "Rápido", models: {} }] } };
-	let paged = false;
-	const { result, shown } = await flow(detail({ Modelos: (screen) => {
-		if (/¿Qué perfil de modelos usa por defecto\?/.test(screen)) return paged ? [KEYS.enter] : [optionKey(screen, /^Editar perfiles/)];
-		if (/¿Qué hacés con los perfiles\?/.test(screen)) return [optionKey(screen, paged ? /^Listo/ : /^Editar Rápido/)];
-		if (/¿Qué modelo usa en Clasificar/.test(screen) && !paged) { if (/Más opciones/.test(screen)) return [optionKey(screen, /^Más opciones/)]; paged = true; return [optionKey(screen, /^p\/modelo-12/)]; }
-		return [KEYS.enter];
-	} }), draft, factsOf({ models: () => models }));
-	const pages = shown.filter((item) => item.batch.questions[0]?.id === "classify");
-	assert.equal(pages.length, 2); assert.ok(pages.every((page) => page.batch.questions[0]!.options.length <= 9), "cada página entra en las teclas 1–9");
-	assert.deepEqual(saved(result).draft.profiles.profiles[0]!.models, { classify: { provider: "p", id: "modelo-12" } });
-	assert.ok(saved(result).changes.includes("Modelos · perfil Rápido: Clasificar: modelo base → p/modelo-12"));
+test("process_flow: Modelos es una sola pregunta, el perfil por defecto; con más de 9 perfiles se pagina", async () => {
+	const profiles = Array.from({ length: 12 }, (_, i) => ({ name: `Perfil ${String(i + 1).padStart(2, "0")}`, models: {} }));
+	const draft = { ...draftOf(), profiles: { version: 1 as const, defaultProfile: null, profiles } };
+	const { result, shown } = await flow(detail({ Modelos: (screen) => [optionKey(screen, /Más opciones/.test(screen) ? /^Más opciones/ : /^Perfil 12$/)] }), draft);
+	const pages = shown.filter((item) => item.batch.questions[0]?.id === "perfil");
+	assert.equal(pages.length, 2, "una sola pregunta, en dos páginas"); assert.ok(pages.every((page) => page.batch.questions[0]!.options.length <= 9), "cada página entra en las teclas 1–9");
+	assert.ok(pages.every((page) => !page.batch.questions[0]!.options.some((option) => /Editar perfiles|Crear perfil/.test(option.label))), "crear y editar perfiles es de la tabla, no de Foundations");
+	assert.match(pages[0]!.screens[0]!.replace(/\s+/g, " "), /tabla de Perfiles \(OMI › p\)/);
+	assert.equal(saved(result).draft.profiles.defaultProfile, "Perfil 12");
+	assert.deepEqual(saved(result).draft.profiles.profiles, profiles, "Foundations no toca los perfiles: sólo cuál es el predeterminado");
+	assert.deepEqual(saved(result).changes.filter((line) => line.startsWith("Modelos")), ["Modelos · por defecto: ningún perfil → Perfil 12"]);
+});
+
+test("process_flow: sin perfiles, Modelos dice dónde se crean y «Cambiar» no pregunta nada", async () => {
+	const { result, shown } = await flow((screen) => isGate(screen) ? ["2"] : [KEYS.enter], draftOf(), factsOf({ kbBlocked: "Sin KB" }));
+	assert.deepEqual(result, { kind: "unchanged" });
+	assert.equal(shown.length, 1, "sólo la puerta: no hay una pregunta con una sola respuesta posible");
+	assert.match(shown[0]!.screens[0]!.replace(/\s+/g, " "), /Modelos · hoy: todavía no hay perfiles · se crean en la tabla de Perfiles \(OMI › p\)/);
 });
 
 test("process_flow: el resumen muestra sólo lo que cambió; «Volver a un bloque» lo cambia y vuelve al resumen", async () => {

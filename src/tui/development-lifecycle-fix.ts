@@ -6,7 +6,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { WorkflowV2 } from "../harness/model.ts";
 import { recipeApprovalHash } from "../harness/state.ts";
 import { fixedReviewMaterial } from "../harness/review-material.ts";
-import { createLocalReviewCall, localReviewModel } from "./development-local-review.ts";
+import { createLocalReviewCall, localReviewer } from "./development-local-review.ts";
 import { assessCorrectionScope, correctionScopeMatches, type CorrectionScopeAssessment } from "./development-correction-scope.ts";
 import { inspectCheckout } from "../harness/git.ts";
 import { currentCorrection } from "../harness/execution-scope.ts";
@@ -152,15 +152,16 @@ async function assertNoForeignHead(client: ReturnType<typeof githubClient>, subj
 /** Usa sólo el modelo seleccionado y un diff fijo; sin tools/settings/conversación del implementador. */
 export async function assessLifecycleCorrectionScope(session: DevelopmentSession, ctx: ExtensionContext): Promise<CorrectionScopeAssessment> {
 	const { state, s } = enabledWork(session, ctx), subject = currentSubject(s);
-	let model;
-	try { model = localReviewModel(session, ctx); }
+	let reviewer;
+	try { reviewer = localReviewer(session, ctx); }
 	catch (error) { return { status: "paused", reason: `Alcance automático: ${error instanceof Error ? error.message : "falta modelo compatible"} Requiere persona.` }; }
 	try {
-		return await assessCorrectionScope(state, { model: { provider: model.provider, id: model.id, contextWindow: model.contextWindow },
+		const { model, thinking, maxTokens } = reviewer;
+		return await assessCorrectionScope(state, { model: { provider: model.provider, id: model.id, contextWindow: model.contextWindow }, maxTokens,
 			signal: AbortSignal.any([session.lifecycle.signal, ...(ctx.signal ? [ctx.signal] : [])]), timeoutSeconds: currentLifecyclePin(s).accepted.block.review.timeoutSeconds,
 			snapshot: async signal => { const snap = await inspectCheckout(state.checkout, session.runner, signal); return { head: snap.head, fingerprint: snap.fingerprint, clean: snap.clean }; },
 			material: signal => fixedReviewMaterial(state.checkout.root, { repo: subject.repo, pr: subject.number, headSha: subject.headSha, baseSha: subject.baseSha, correlationId: `scope:${s.pinHash}` }, signal),
-			call: createLocalReviewCall(ctx.modelRegistry, model),
+			call: createLocalReviewCall(ctx.modelRegistry, model, thinking),
 		});
 	} catch { return { status: "paused", reason: "Evaluación aislada de alcance falló/cancelada; requiere persona. No se habilitó código." }; }
 }

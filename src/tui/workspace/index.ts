@@ -7,7 +7,6 @@ export { loadWorkspacePreferences, saveWorkspacePreferences, type WorkspacePrefe
 import { OmiSidebarSettings } from "./sidebar-settings.ts";
 import { sessionStats } from "./session-stats.ts";
 import { readEnvironments, readFileDiff, readGit, readGithub, readGithubDetail, readUntrackedPreview, resourceReader, sensitivePreviewPath, type EnvironmentStatus, type GitSnapshot, type GithubItem, type Resources } from "./data.ts";
-import { OmiModelPicker, type PickerResult } from "./model-picker.ts";
 import { text, tokens } from "./presentation.ts";
 import { field, notice, OmiCommandPalette, OmiInfoModal } from "./modals.ts";
 import { CompactTranscript, Lines, ReadView } from "./components.ts";
@@ -29,7 +28,7 @@ import { discoverLegacyPreparations, loadIssuePreparations, rememberIssueSession
 import { developmentOffline, holdSessionSwitch, requestDevelopmentBegin, sessionSwitchOwner } from "../development-tickets.ts";
 import { sessionFoundationsPin } from "../development-foundations.ts";
 import { CONFIG_EVENT, CONFIG_REFRESH_EVENT, sessionConfigView } from "../development-config-view.ts";
-import { PROFILE_EDIT_EVENT, PROFILE_EVENT, PROFILE_REFRESH_EVENT, profileViewError, sessionProfileView } from "../development-profile-view.ts";
+import { PROFILE_EDIT_EVENT, PROFILE_EVENT, PROFILE_FAVORITES_EVENT, PROFILE_REFRESH_EVENT, profileFavorites, profileViewError, sessionProfileView } from "../development-profile-view.ts";
 import { preparePrincipalSession, PrincipalSessionBusyError } from "./main-workspace.ts";
 
 type View = WorkspaceView | "profiles";
@@ -46,7 +45,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 		let view: View = "chat"; let working = false; let blocked = false; let activity = "Listo";
 		const runningTools = new Map<string, string>();
 		const subagents = new SubagentMonitor(); let unsubscribeSubagents: (() => void) | undefined;
-		const workflow = new WorkflowProgressMonitor(); let unsubscribeWorkflow: (() => void) | undefined; let unsubscribeConfig: (() => void) | undefined; let unsubscribeProfiles: (() => void) | undefined;
+		const workflow = new WorkflowProgressMonitor(); let unsubscribeWorkflow: (() => void) | undefined; let unsubscribeConfig: (() => void) | undefined; let unsubscribeProfiles: (() => void) | undefined; let unsubscribeFavorites: (() => void) | undefined;
 		let git: GitSnapshot | undefined; let gitError = false; let resources: Resources | undefined;
 		const github: Record<GithubView, GithubList> = { issues: emptyGithubList(), prs: emptyGithubList() };
 		let actions: Record<ActionGroup, ActionState> = { reviews: {}, releases: {} };
@@ -196,28 +195,10 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			await info(subagentsDetail(tasks, Date.now()));
 		}
 		async function showContext(): Promise<void> { await info(contextDetail(ctx.model, ctx.getContextUsage())); }
-		async function showModel(query = ""): Promise<void> {
+		/** El modelo de la sesión es el orquestador de su perfil: lo que antes abría el selector de modelo abre la tabla de perfiles. */
+		async function openProfiles(): Promise<void> {
 			if (!active || finishModal) return;
-			if (!ctx.isIdle()) { ctx.ui.notify("Esperá a que termine el turno antes de cambiar el modelo", "warning"); return; }
-			const available = ctx.scopedModels.length ? ctx.scopedModels.map((entry) => entry.model) : ctx.modelRegistry.getAvailable();
-			let result: PickerResult | undefined;
-			try {
-				result = await ctx.ui.custom<PickerResult>((ui, _currentTheme, _keys, done) => {
-					finishModal = () => done({ favorites: prefs.favorites });
-					return new OmiModelPicker({ models: available, current: ctx.model, thinking: ctx.thinkingLevel ?? "off", favorites: prefs.favorites, initialQuery: query, contextTokens: ctx.getContextUsage()?.tokens ?? null, theme, maxRows: rows, render: () => ui.requestRender(), done });
-				}, { overlay: true, overlayOptions: () => overlayOptions(112) });
-			} finally { finishModal = undefined; }
-			if (!active || !result) return;
-			prefs.favorites = result.favorites; await save();
-			if (!active) return;
-			if (result.choice) {
-				const currentTokens = ctx.getContextUsage()?.tokens;
-				if (currentTokens != null && currentTokens > result.choice.model.contextWindow) { ctx.ui.notify("El contexto actual supera el límite del modelo. Revisá /compact antes de cambiar.", "warning"); return; }
-				if (!ctx.isIdle()) { ctx.ui.notify("El agente está trabajando; no se cambió el modelo", "warning"); return; }
-				try { if (await pi.setModel(result.choice.model)) { pi.setThinkingLevel(result.choice.thinking); ctx.ui.notify(`Modelo: ${text(result.choice.model.name)}`, "info"); } else ctx.ui.notify("No hay autenticación para ese proveedor. Usá /login.", "error"); }
-				catch { ctx.ui.notify("No se pudo cambiar el modelo. Revisá la selección actual antes de seguir.", "error"); }
-			}
-			changed();
+			pi.events.emit(PROFILE_EDIT_EVENT, { sessionFile: ctx.sessionManager.getSessionFile() ?? null, favorites: prefs.favorites });
 		}
 		function switchView(next: View): void {
 			if (!active || blocked || tui?.hasOverlay()) return;
@@ -253,7 +234,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 		async function palette(): Promise<void> {
 			if (!active || finishModal) return;
 			const actions: [string, () => void | Promise<void>][] = [...WORKSPACE_VIEWS.map((item): [string, () => void] => [item.label, () => switchView(item.id)]),
-				["Progreso de desarrollo", showProgress], ["Foundations", editFoundations], ["PR de la rama actual", showBranchPr], ["GitHub Actions", showActions], ["Subagentes", showSubagents], ["Elegir modelo", showModel], ["Ventana de contexto", showContext], ["Ubicación / worktree", showWorkspace], ["Recursos del equipo", showResources], ["Mostrar / ocultar lateral", toggleSidebar], ["Personalizar lateral", customizeSidebar], ["Alternar detalle de herramientas", () => { ctx.ui.setToolsExpanded(!ctx.ui.getToolsExpanded()); }], ["Actualizar datos", () => { void refreshLocal(); void refreshRemote(); }],
+				["Progreso de desarrollo", showProgress], ["Foundations", editFoundations], ["PR de la rama actual", showBranchPr], ["GitHub Actions", showActions], ["Subagentes", showSubagents], ["Perfiles de modelos", openProfiles], ["Ventana de contexto", showContext], ["Ubicación / worktree", showWorkspace], ["Recursos del equipo", showResources], ["Mostrar / ocultar lateral", toggleSidebar], ["Personalizar lateral", customizeSidebar], ["Alternar detalle de herramientas", () => { ctx.ui.setToolsExpanded(!ctx.ui.getToolsExpanded()); }], ["Actualizar datos", () => { void refreshLocal(); void refreshRemote(); }],
 				["Trabajar en el issue seleccionado", workOnSelectedIssue]];
 			if (git?.linked) actions.splice(WORKSPACE_VIEWS.length, 0, ["Volver al repo principal", () => pi.sendUserMessage("/omi-main", { expandPromptTemplates: true })]);
 			let selected: string | undefined;
@@ -272,7 +253,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			const target = sidebarFrame(event.width).targets.get(event.y);
 			if (target === "resources") void showResources(); else if (target === "context") void showContext();
 			else if (target === "workspace") void showWorkspace(); else if (target === "actions") void showActions();
-			else if (target === "subagents") void showSubagents(); else if (target === "progress") void showProgress(); else if (target === "model") void showModel();
+			else if (target === "subagents") void showSubagents(); else if (target === "progress") void showProgress(); else if (target === "model") void openProfiles();
 			else if (target === "sidebar-settings") void customizeSidebar(); else if (target) switchView(target);
 			return { handled: true };
 		});
@@ -367,11 +348,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			if (matchesKey(data, "escape")) { switchView("omi"); return true; }
 			const file = ctx.sessionManager.getSessionFile();
 			if (data === "r") { if (file) pi.events.emit(PROFILE_REFRESH_EVENT, { sessionFile: file }); return true; }
-			if (matchesKey(data, "return")) {
-				if (file) pi.events.emit(PROFILE_EDIT_EVENT, { sessionFile: file });
-				else ctx.ui.notify("Perfiles requiere una sesión persistente para editar.", "warning");
-				return true;
-			}
+			if (matchesKey(data, "return")) { void openProfiles(); return true; }
 			return false;
 		}, changed, () => rows() - 6);
 		const progressPane = new ReadView(width => workflowProgressView(theme(), gitError ? undefined : workflow.current(ctx.cwd, git), width), data => {
@@ -381,7 +358,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 		}, changed, () => rows() - 6);
 		const readPanes: Record<Exclude<View, "chat">, ReadView> = { issues: issuesPane, prs: prsPane, changes: changesPane, omi: omiPane, profiles: profilesPane, workflow: progressPane };
 
-		const welcome = workspaceWelcome(() => ({ theme: theme(), cwd: ctx.cwd, git, modelShortcut, visible: !working && !ctx.sessionManager.getBranch().some((entry) => entry.type === "message") }), { palette, showModel, switchView });
+		const welcome = workspaceWelcome(() => ({ theme: theme(), cwd: ctx.cwd, git, modelShortcut, visible: !working && !ctx.sessionManager.getBranch().some((entry) => entry.type === "message") }), { palette, openProfiles, switchView });
 		function buildRoot(): void {
 			if (!tui || !document || !editor || !footer) return;
 			if (!projectRoot) ({ projectRoot, baseRoot } = transcriptRoots({ document, workspaceDocument, pending, status, above, editor, below, footer }, theme, rows));
@@ -389,9 +366,9 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			ensureRoot();
 		}
 		function ensureRoot(): void { if (active && tui && root && isViewportTUI(tui)) tui.setLayoutRoot(root); }
-		const OmiEditor = workspaceEditor(CustomEditor, { theme, showModel, shortcut: (value) => { modelShortcut = value; } });
+		const OmiEditor = workspaceEditor(CustomEditor, { theme, openProfiles, shortcut: (value) => { modelShortcut = value; } });
 		const commands: [string, string, () => void | Promise<void>][] = [
-			["omi", "Paleta de comandos de OMI", palette], ["omi-model", "Selector propio de modelo", showModel],
+			["omi", "Paleta de comandos de OMI", palette], ["omi-model", "Perfiles de modelos: el modelo de la sesión es el orquestador de su perfil", openProfiles],
 			["omi-workspace", "Ubicación y worktree", showWorkspace], ["omi-resources", "CPU, RAM y disco del host", showResources],
 			["omi-actions", "Claude reviews y releases de GitHub Actions", showActions],
 			["omi-progress", "Progreso del desarrollo hasta PR draft", showProgress],
@@ -413,6 +390,8 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			unsubscribeSubagents = pi.events.on("omi:subagents", (event) => { if (active && consumeSubagentEvent(subagents, event)) { subagentIndicator.sync(); changed(); } });
 			unsubscribeConfig?.(); unsubscribeConfig = pi.events.on(CONFIG_EVENT, () => { if (active) changed(); });
 			unsubscribeProfiles?.(); unsubscribeProfiles = pi.events.on(PROFILE_EVENT, () => { if (active) changed(); });
+			// La tabla de perfiles (del harness) devuelve los favoritos del selector: los guarda quien es dueño de las preferencias.
+			unsubscribeFavorites?.(); unsubscribeFavorites = pi.events.on(PROFILE_FAVORITES_EVENT, (event) => { const favorites = profileFavorites(event, ctx.sessionManager.getSessionFile()); if (active && favorites) { prefs.favorites = favorites; void save(); } });
 			issueTriage = restoreIssueTriage(ctx.sessionManager.getBranch(), ctx.cwd);
 			if (!parsed.useTheme && !pi.getSettings().theme) {
 				const base = ctx.ui.getTheme("dark");
@@ -425,7 +404,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 				tui = ui;
 				return workspaceFooter((width) => ({ theme: theme(), state: blocked ? "Esperando decisión" : working ? activity : "Listo", blocked, git, context: contextState(), sidebar: contextInSidebar(width),
 					extra: text([...footerData.getExtensionStatuses().values()].join(" · ")), model: ctx.model, thinking: ctx.thinkingLevel ?? "off", modelShortcut, pr: branchPr, prStale: branchPrError !== undefined }),
-					{ openPr: openBranchPr, showModel, palette, showContext, showWorkspace });
+					{ openPr: openBranchPr, openProfiles, palette, showContext, showWorkspace });
 			});
 			// Adaptador acotado a Pi 1.7.0: sus siete componentes públicos montados, sin tocar node_modules.
 			// Si cambia ese contrato, conservar la TUI base en lugar de apropiarse de un árbol desconocido.
@@ -456,7 +435,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			working = !ctx.isIdle();
 			timer = setInterval(() => { void refreshLocal(); }, 3000); timer.unref(); if (parsed.offline || !ctx.isProjectTrusted()) void refreshRemote(); void refreshLocal(); changed();
 		});
-		pi.on("session_shutdown", async () => { active = false; unsubscribeWorkflow?.(); unsubscribeWorkflow = undefined; workflow.clear(); unsubscribeSubagents?.(); unsubscribeSubagents = undefined; unsubscribeConfig?.(); unsubscribeConfig = undefined; unsubscribeProfiles?.(); unsubscribeProfiles = undefined; subagents.clear(); subagentIndicator.dispose(); if (ctx?.mode === "tui") ctx.ui.setWidget("omi-subagents-activity", undefined); controller.abort(); if (timer) clearInterval(timer); unsubscribeInput?.(); finishModal?.(); finishModal = undefined; if (tui && baseRoot && isViewportTUI(tui)) tui.setLayoutRoot(baseRoot); await Promise.all([saveQueue, issueSessionTask?.catch(() => {}), mainSessionTask?.catch(() => {})]); });
+		pi.on("session_shutdown", async () => { active = false; unsubscribeWorkflow?.(); unsubscribeWorkflow = undefined; workflow.clear(); unsubscribeSubagents?.(); unsubscribeSubagents = undefined; unsubscribeConfig?.(); unsubscribeConfig = undefined; unsubscribeProfiles?.(); unsubscribeProfiles = undefined; unsubscribeFavorites?.(); unsubscribeFavorites = undefined; subagents.clear(); subagentIndicator.dispose(); if (ctx?.mode === "tui") ctx.ui.setWidget("omi-subagents-activity", undefined); controller.abort(); if (timer) clearInterval(timer); unsubscribeInput?.(); finishModal?.(); finishModal = undefined; if (tui && baseRoot && isViewportTUI(tui)) tui.setLayoutRoot(baseRoot); await Promise.all([saveQueue, issueSessionTask?.catch(() => {}), mainSessionTask?.catch(() => {})]); });
 		pi.on("before_agent_start", (_event, context) => { ctx = context; working = true; activity = "Preparando turno"; changed(); });
 		pi.on("agent_start", (_event, context) => { ctx = context; working = true; activity = "Trabajando"; changed(); });
 		pi.on("agent_settled", (_event, context) => { ctx = context; working = false; runningTools.clear(); activity = "Listo"; void refreshLocal(); changed(); });
