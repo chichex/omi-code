@@ -115,7 +115,7 @@ test("Perfiles: con --model en conflicto, Ctrl+S en la tabla aplica el orquestad
 	await f.store.saveCatalog({ version: 1, defaultProfile: "Rápido", profiles: [{ name: "Rápido", orchestrator: { provider: "uno", id: "same/model", thinking: "low" }, models: {} }] });
 	await f.attach(); await f.settled();
 	assert.equal(f.context.model?.provider, "mock", "el flag gana en ese arranque");
-	assert.ok(f.messages.some((message) => /Este arranque usa --model mock\/mock\. .* se aplica con Ctrl\+S en Perfiles/.test(message)), f.messages.join("\n"));
+	assert.ok(f.messages.some((message) => /El chat de este arranque usa --model mock\/mock\. .* se aplica al chat con Ctrl\+S en Perfiles .*un trabajo nuevo usa el perfil igual/.test(message)), f.messages.join("\n"));
 	// Esc no es pedirlo: el chat sigue con el modelo del flag.
 	await f.edit([K.esc]); assert.equal(f.context.model?.provider, "mock");
 	const writes = f.messages.length;

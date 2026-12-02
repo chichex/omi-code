@@ -39,7 +39,8 @@ export function sessionChat(pi: ExtensionAPI, session: Pick<DevelopmentSession, 
 		// Con un trabajo activo manda el enrutador. Sin trabajo, el modelo virtual sólo queda puesto si el chat no pudo
 		// volver a su modelo: ahí el orquestador es justamente la salida.
 		const working = () => !!session.state || !!session.lockedReason;
-		if (working()) return;
+		// Quien guarda la tabla en pleno trabajo tiene que saber cuándo le llega al chat.
+		if (working()) { if (reason === "saved") ctx.ui.notify("Hay un trabajo activo y conserva su perfil fijado: el chat toma el orquestador del perfil de la sesión al salir con /omi-work stop.", "info"); return; }
 		const catalog = await profiles.readCatalog();
 		// Un trabajo pudo arrancar mientras se leía el catálogo: desde ahí el modelo es del enrutador.
 		if (working()) return;
@@ -55,7 +56,7 @@ export function sessionChat(pi: ExtensionAPI, session: Pick<DevelopmentSession, 
 		const same = !!model && !isProfileRouter(ctx.model) && ctx.model?.provider === model.provider && ctx.model.id === model.id;
 		// Ya es lo vigente: no hay nada que cambiar ni que avisar, tampoco si el proceso se lanzó con ese mismo --model.
 		if (same && (level === undefined || level === ctx.thinkingLevel)) return;
-		if (launch !== undefined) { once(ctx, "launch", `Este arranque usa --model ${visibleText(launch)}. ${where} se aplica con Ctrl+S en Perfiles (OMI › p).`, "info"); return; }
+		if (launch !== undefined) { once(ctx, "launch", `El chat de este arranque usa --model ${visibleText(launch)}. ${where} se aplica al chat con Ctrl+S en Perfiles (OMI › p); un trabajo nuevo usa el perfil igual.`, "info"); return; }
 		if (!model) { once(ctx, `gone:${key}`, `${where} no está disponible en esta máquina: el chat no cambia. Elegí otro en Perfiles (OMI › p).`, "warning"); return; }
 		if (!ctx.modelRegistry.hasConfiguredAuth(model)) { once(ctx, `auth:${key}`, `${where} no tiene autenticación: el chat no cambia. Usá /login.`, "warning"); return; }
 		if (!ctx.isIdle() || ctx.hasPendingMessages()) { pending = "settled"; return; }

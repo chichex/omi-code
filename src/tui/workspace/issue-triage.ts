@@ -49,7 +49,7 @@ export function parseIssueTriage(text: string): IssueTriage {
 	return value;
 }
 // Sin effort explícito la clasificación corre como siempre: sin razonamiento y con tope corto. Con effort (la celda
-// Clasificar o el orquestador del perfil), pensar y responder comparten el tope: se agranda, nunca por encima del modelo.
+// Clasificar o el orquestador del perfil), pensar y responder comparten el tope: se agranda hasta lo que el modelo admita, sin bajar del tope de siempre.
 const TRIAGE_MAX_TOKENS = 4096, TRIAGE_REASONING_MAX_TOKENS = 16384;
 type TriageModel = NonNullable<ExtensionContext["model"]>;
 function completeTriage(ctx: ExtensionContext, model: TriageModel, systemPrompt: string, text: string, signal: AbortSignal, thinking?: ThinkingLevel) {

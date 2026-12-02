@@ -27,8 +27,9 @@ export interface ProfilesTableOptions {
 	session: string | null;
 	/** Modelos físicos que un perfil puede nombrar: con ellos se avisa si una celda ya no está disponible. */
 	models: Model<Api>[];
-	/** Los que ofrece el selector, si la sesión restringió modelos (`--models`, `enabledModels`); por defecto, todos. */
-	choices?: Model<Api>[];
+	/** Los que ofrece el selector si la sesión restringió modelos (`--models`, `enabledModels`). Sin restricción no se pasa:
+	 * una lista vacía es una restricción que no dejó nada elegible. */
+	choices?: Model<Api>[] | undefined;
 	favorites: readonly string[];
 	theme: () => Theme;
 	rows: () => number;
@@ -83,8 +84,8 @@ export class OmiProfilesTable implements Component, Focusable {
 	private openPicker(): void {
 		const profile = this.profile, row = PROFILE_ROWS[this.row]!;
 		if (!profile) { this.say("Creá un perfil con n antes de asignar modelos."); return; }
-		const choices = this.options.choices?.length ? this.options.choices : this.options.models;
-		if (!choices.length) { this.say("No hay modelos disponibles en esta máquina. Usá /login."); return; }
+		const choices = this.options.choices ?? this.options.models;
+		if (!choices.length) { this.say(this.options.choices && this.options.models.length ? "Ninguno de los modelos habilitados en esta sesión (--models) está disponible. Relanzá OMI sin esa restricción o usá /login." : "No hay modelos disponibles en esta máquina. Usá /login."); return; }
 		const cell = profileCell(profile, row);
 		this.picker = new OmiModelPicker({
 			models: choices, current: cell && this.options.models.find((model) => model.provider === cell.provider && model.id === cell.id),
@@ -168,7 +169,9 @@ export class OmiProfilesTable implements Component, Focusable {
 		const value = cell ? cellIdentity(cell) : row === "orchestrator" ? "vacío: usa el modelo del chat" : profile.orchestrator ? `hereda del orquestador (${cellIdentity(profile.orchestrator)})` : "vacío: usa el modelo del chat";
 		const lines = [theme.fg("muted", "Celda: ") + `${where} · ${value}`];
 		const model = inherited && this.options.models.find((item) => item.provider === inherited.provider && item.id === inherited.id);
-		if (inherited && !model) lines.push(theme.fg("warning", "Ese modelo no está disponible en esta máquina: el trabajo se frena al llegar a esta etapa."));
+		if (inherited && !model) lines.push(theme.fg("warning", row === "orchestrator"
+			? "Ese modelo no está disponible en esta máquina: el chat no lo toma y las etapas que lo heredan se frenan."
+			: "Ese modelo no está disponible en esta máquina: el trabajo se frena al llegar a esta etapa."));
 		else if (row === "reviewLocal" && model) {
 			const blocked = localReviewModelBlock({ provider: model.provider, id: model.id, contextWindow: model.contextWindow });
 			if (blocked) lines.push(theme.fg("warning", `Review local no puede usar ${text(model.provider)}: elegí otro modelo en esta celda.`));

@@ -61,7 +61,7 @@ Restaurar una sesión o recargar OMI **no ejecuta** pruebas, modelo, commits ni 
 
 Un perfil dice qué **modelo** y qué **effort** usa cada etapa. Se editan en una tabla: una fila por etapa, con el **Orquestador** primero, y una columna por perfil. Son de esta máquina y valen para todos tus repos, también sin KB.
 
-La tabla se abre con **Enter** en la subvista Perfiles ([pestaña OMI](#pestaña-omi) › **p**), con `/omi-model`, `/model`, **Ctrl L**, **Ctrl P**, «Perfiles de modelos» en la paleta (Ctrl K) o un clic en el modelo del pie. Ya no hay un selector de modelo aparte: el modelo de la sesión sale del perfil.
+La tabla se abre con **Enter** en la subvista Perfiles ([pestaña OMI](#pestaña-omi) › **p**), con `/omi-model`, `/model`, **Ctrl L**, **Ctrl P**, «Perfiles de modelos» en la paleta (Ctrl K) o un clic en el modelo del pie. Ya no hay un selector de modelo aparte: el modelo de la sesión sale del perfil. Lo que escribas después de `/model` o `/omi-model` se ignora: `/model sonnet` abre la misma tabla, sin filtrar; el filtro está en el selector de cada celda (Enter).
 
 ```text
  Perfiles de modelos                 2 perfiles de esta máquina · ● sin guardar
@@ -100,7 +100,8 @@ El chat no cambia de modelo en estos casos, y lo avisa una vez:
 - Durante un turno: cambia cuando el agente termina.
 - Si el contexto de la sesión no entra en el modelo: cambia después de `/compact`.
 - Si el modelo no está en esta máquina o no tiene autenticación.
-- Si lanzaste OMI con `--model` y pide otro modelo que el Orquestador: el flag gana en ese arranque. **Ctrl S** en la tabla lo deja de lado, aunque no haya cambios que guardar; abrir otra sesión (`/new`, `/resume`) también.
+- Si lanzaste OMI con `--model` y pide otro modelo que el Orquestador: el flag gana en ese arranque, **sólo para el chat**. **Ctrl S** en la tabla lo deja de lado, aunque no haya cambios que guardar; abrir otra sesión (`/new`, `/resume`) también. Un trabajo nuevo no mira el flag: fija el perfil de la sesión y corre con su Orquestador. Ejemplo: `omi --model haiku` con un perfil cuyo Orquestador es `sonnet` → el chat usa haiku, el trabajo usa sonnet.
+- Si guardás la tabla con un trabajo activo: el trabajo conserva su perfil fijado y el chat toma el Orquestador al salir con `/omi-work stop`.
 - Sin TUI (`--print`, `--mode json`, RPC): el modelo lo elige quien lanza el proceso.
 
 Shift+Tab y `/thinking` siguen ajustando el effort del chat para el momento; el perfil lo vuelve a fijar la próxima vez que se aplica.

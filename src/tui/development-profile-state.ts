@@ -102,7 +102,8 @@ export class DevelopmentProfileState {
 		let tui: TUI | undefined;
 		const models = catalogModels(ctx);
 		// Quien restringió modelos en la sesión (`--models`, `enabledModels`) elige entre esos, como en el selector de Pi.
-		const choices = models.filter((model) => ctx.scopedModels.some((entry) => entry.model.provider === model.provider && entry.model.id === model.id));
+		// Sin restricción no hay lista; una restricción que no deja nada elegible sigue siendo una restricción.
+		const choices = ctx.scopedModels.length ? models.filter((model) => ctx.scopedModels.some((entry) => entry.model.provider === model.provider && entry.model.id === model.id)) : undefined;
 		return ctx.ui.custom<ProfilesTableResult | undefined>((ui, theme, _keys, done) => {
 			tui = ui; this.closeEditor = () => done(undefined);
 			return new OmiProfilesTable({ ...draft, models, choices, favorites, theme: () => ctx.ui.theme ?? theme, rows: () => ui.terminal.rows, redraw: () => ui.requestRender(), done });

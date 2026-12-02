@@ -85,8 +85,12 @@ test("chat de la sesión: sin catálogo, sin predeterminado o sin orquestador, q
 });
 
 test("chat de la sesión: con un trabajo activo o bloqueado manda el enrutador, y sin TUI manda quien lanzó el proceso", async () => {
-	const working = fixture(); working.s.work = true; await working.apply(); await working.apply("saved");
-	untouched(working, "trabajo activo");
+	const working = fixture(); working.s.work = true; await working.apply();
+	untouched(working, "trabajo activo"); assert.deepEqual(working.notices, [], "revisar solo no avisa nada");
+	// Guardar la tabla en pleno trabajo sí: la persona pidió el cambio y tiene que saber cuándo llega.
+	await working.apply("saved");
+	untouched(working, "trabajo activo, tabla guardada");
+	assert.deepEqual(working.notices, ["info: Hay un trabajo activo y conserva su perfil fijado: el chat toma el orquestador del perfil de la sesión al salir con /omi-work stop."]);
 	const locked = fixture(); locked.s.locked = "estado ilegible"; await locked.apply();
 	untouched(locked, "harness bloqueado");
 	for (const [mode, hasUI] of [["print", false], ["json", false], ["rpc", true]] as const) {
@@ -102,7 +106,7 @@ test("chat de la sesión: --model gana en ese arranque y lo avisa una vez; guard
 	const f = fixture({ launchModel: "haiku" });
 	await f.apply(); await f.apply("tree"); await f.apply("stop"); await f.apply("foundations");
 	untouched(f, "el flag gana");
-	assert.deepEqual(f.notices, ["info: Este arranque usa --model haiku. El orquestador del perfil «Rápido» (anthropic/claude-sonnet-5-5) se aplica con Ctrl+S en Perfiles (OMI › p)."]);
+	assert.deepEqual(f.notices, ["info: El chat de este arranque usa --model haiku. El orquestador del perfil «Rápido» (anthropic/claude-sonnet-5-5) se aplica al chat con Ctrl+S en Perfiles (OMI › p); un trabajo nuevo usa el perfil igual."]);
 	await f.apply("saved");
 	assert.deepEqual(f.set, ["anthropic/claude-sonnet-5-5"]);
 	await f.apply("tree"); assert.equal(f.set.length, 1, "después de guardar, el perfil manda");

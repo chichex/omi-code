@@ -4,7 +4,8 @@ import type { DevelopmentSession } from "./development-session.ts";
 import { profileModelKey, type ProfileThinking } from "../harness/model-profiles.ts";
 import type { Context, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { LOCAL_REVIEW_MAX_TOKENS, localReviewModelBlock, type LocalReviewCall } from "../harness/lifecycle-local-review.ts";
-// Con effort, pensar y responder comparten el tope de salida: se agranda como en los lentes, nunca por encima del modelo.
+// Con effort, pensar y responder comparten el tope de salida: se agranda hasta lo que el modelo admita, sin bajar del
+// tope de siempre (el que ya se mandaba sin effort, aun a un modelo de salida más corta).
 const REASONING_MAX_TOKENS = 16384;
 /** El revisor de un intento: modelo, effort que fija el perfil (si fija alguno) y el tope de salida que reserva. */
 export interface LocalReviewer { model: NonNullable<ExtensionContext["model"]>; thinking: ProfileThinking | undefined; maxTokens: number }

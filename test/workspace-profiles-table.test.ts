@@ -150,9 +150,19 @@ test("tabla de perfiles: con modelos restringidos en la sesión, el selector ofr
 	const list = screen(); assert.match(list, /haiku/i); assert.doesNotMatch(list, /sonnet|opus/i, "sólo lo que la sesión habilitó");
 	press(KEY.enter, KEY.enter, KEY.save);
 	assert.deepEqual(results[0]!.catalog.profiles[1]!.orchestrator, { provider: "anthropic", id: "claude-haiku-5-5", thinking: "medium" });
-	// Un scope vacío no es una restricción: se ofrecen todos.
-	const open = table(catalog, null, [sonnet, haiku, bridge], { rows: 40 }, []); open.press(KEY.right, KEY.enter, ...[..."sonnet"]);
-	assert.match(open.screen(), /sonnet/i);
+	// Una restricción que no deja nada elegible sigue siendo una restricción: no se abre el catálogo entero.
+	const none = table(catalog, null, [sonnet, haiku, bridge], { rows: 40 }, []); none.press(KEY.right, KEY.enter);
+	assert.match(none.screen().replace(/\s+/g, " "), /Ninguno de los modelos habilitados en esta sesión \(--models\) está disponible/);
+	assert.doesNotMatch(none.screen(), /Elegir|haiku-5-5 ·.*\n.*opus/i);
+	none.press(KEY.save); assert.deepEqual(none.results.map((result) => result.status), ["unchanged"], "no se abrió ningún selector: Ctrl+S llega a la tabla");
+});
+
+test("tabla de perfiles: un orquestador que no está en la máquina avisa qué pasa con el chat, no con «esta etapa»", () => {
+	const gone: ProfileCatalog = { version: 1, defaultProfile: "Ido", profiles: [{ name: "Ido", orchestrator: { provider: "nadie", id: "fantasma" }, models: {} }] };
+	const { screen, press } = table(gone);
+	assert.match(screen().replace(/\s+/g, " "), /no está disponible en esta máquina: el chat no lo toma y las etapas que lo heredan se frenan/);
+	press(KEY.down);
+	assert.match(screen().replace(/\s+/g, " "), /no está disponible en esta máquina: el trabajo se frena al llegar a esta etapa/);
 });
 
 test("tabla de perfiles: con muchos perfiles se desplaza de costado y siempre entra en el modal", () => {
