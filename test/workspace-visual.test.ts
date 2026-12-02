@@ -184,7 +184,7 @@ test("workspace_todos los modales propios usan el marco común y el color de su 
 	const theme = getThemeByName("dark")!;
 	const ui = await visualHarness(await tempDir(t), { theme }); t.after(ui.stop);
 	for (const [command, color, limit] of [["omi-workspace", "syntaxType", 104], ["omi-pr", "mdLink", 104], ["omi-actions", "mdLink", 104],
-		["omi-context", "warning", 104], ["omi-resources", "syntaxVariable", 104], ["omi-subagents", "syntaxVariable", 104], ["omi-model", "accent", 112], ["omi", "accent", 76]] as const) {
+		["omi-context", "warning", 104], ["omi-resources", "syntaxVariable", 104], ["omi-subagents", "syntaxVariable", 104], ["omi", "accent", 76]] as const) {
 		await ui.command(command);
 		const modal = ui.modals.at(-1)!;
 		assert.equal(modal.width, limit); assert.ok(modal.lines.every((line) => visibleWidth(line) === limit));
@@ -317,8 +317,10 @@ test("workspace_no tapa conversación ni diagnósticos y el clic abre el detalle
 			assert.match(ui.prompts.at(-1)!, /Recursos · equipo donde corre OMI/); await Promise.resolve();
 		}
 		const modelBox = getLayoutBoxesAt(frame, 5, height - 1).find((box) => box.component.handleMouse)!;
+		// El modelo del pie es el orquestador del perfil: el clic pide la tabla de perfiles, no un selector de modelo.
+		let edits = 0; const off = ui.events.on(PROFILE_EDIT_EVENT, () => { edits++; });
 		modelBox.component.handleMouse!({ type: "click", x: 5, y: height - 1 - modelBox.rect.y, width: modelBox.rect.width, height: modelBox.rect.height } as never);
-		assert.match(ui.prompts.at(-1)!, /Elegir modelo · OMI/); await Promise.resolve();
+		assert.equal(edits, 1, `${width}x${height}`); off(); await Promise.resolve();
 	}
 });
 

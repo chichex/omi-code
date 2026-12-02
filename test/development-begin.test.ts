@@ -120,7 +120,7 @@ test("development_begin una clasificación sin respuesta corta a tiempo con un a
 	await f.ask(request);
 	assert.deepEqual(f.remote.created, []); assert.deepEqual(f.prompts, []); assert.deepEqual(f.switches, []); assert.deepEqual(f.continuations, []);
 	const notice = f.current().notices.at(-1) ?? "";
-	assert.match(notice, /mock no respondió la clasificación en 1 s/); assert.match(notice, /\/omi-model/);
+	assert.match(notice, /mock no respondió la clasificación en 1 s/); assert.match(notice, /elegí otro modelo en Perfiles \(OMI › p\)/);
 	assert.doesNotMatch(notice, /timed out/i);
 	assert.equal(f.current().levels.at(-1), "error");
 });

@@ -119,13 +119,13 @@ export async function developmentFixture(t: TestContext, options: { kb?: KbClien
 	const virtual = new Map<string, { provider: string; id: string; api: string }>();
 	const pi = { registerVirtualModel: (model: { provider: string; id: string }) => virtual.set(`${model.provider}/${model.id}`, { ...model, api: "pi-virtual" }),
 		unregisterVirtualModel: (provider: string, id: string) => virtual.delete(`${provider}/${id}`),
-		setModel: async (model: unknown) => Reflect.set(context, "model", model), setThinkingLevel: () => {}, registerTool: (tool: ToolDefinition) => tools.set(tool.name, tool), registerCommand: (name: string, command: { handler: (args: string, ctx: ExtensionContext) => Promise<void> }) => commands.set(name, command),
+		setModel: async (model: unknown) => Reflect.set(context, "model", model), setThinkingLevel: (level: string) => { Reflect.set(context, "thinkingLevel", level); }, registerTool: (tool: ToolDefinition) => tools.set(tool.name, tool), registerCommand: (name: string, command: { handler: (args: string, ctx: ExtensionContext) => Promise<void> }) => commands.set(name, command),
 		on: (name: string, handler: (event: unknown, context: ExtensionContext) => unknown) => { const list = events.get(name) ?? []; list.push(handler); events.set(name, list); },
 		events: { emit: emitBus, on: (name: string, handler: (event: unknown) => unknown) => { const list = busHandlers.get(name) ?? new Set(); list.add(handler); busHandlers.set(name, list); return () => list.delete(handler); } },
 		getActiveTools: () => activeTools, setActiveTools: (names: string[]) => { activeTools = names; }, getAllTools: () => [],
 		appendEntry: (name: string, data: unknown) => manager.appendCustomEntry(name, data), sendUserMessage: (text: string) => messages.push(text),
 	} as unknown as ExtensionAPI;
-	const context = { cwd: checkout.root, mode: "tui", hasUI: true, sessionManager: manager, model: { id: "mock", provider: "mock", input: ["text"] }, thinkingLevel: "off", isProjectTrusted: () => true, isIdle: () => true, hasPendingMessages: () => false,
+	const context = { cwd: checkout.root, mode: "tui", hasUI: true, sessionManager: manager, model: { id: "mock", provider: "mock", input: ["text"] }, thinkingLevel: "off", isProjectTrusted: () => true, isIdle: () => true, hasPendingMessages: () => false, getContextUsage: () => undefined,
 		ui: { setStatus: (_key: string, value: string | undefined) => { statuses.push(value); }, notify: (message: string) => messages.push(message), confirm: async (title: string, description: string) => { prompts.push(title); confirmationDetails.push(description); return remote.confirmations; }, input: async () => remote.answer, getEditorText: () => uiControl.editorText,
 			select: async (title: string, options: string[]) => {
 				selects.push({ title, options });

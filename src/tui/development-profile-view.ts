@@ -7,14 +7,20 @@ import type { ProfileCatalog, ProfileSelection } from "../harness/model-profiles
 export const PROFILE_EVENT = "omi:profiles";
 /** OMI pide releer el snapshot local de perfiles de `{ sessionFile }`. */
 export const PROFILE_REFRESH_EVENT = "omi:profiles:refresh";
-/** La vista pide abrir la tabla de perfiles para `{ sessionFile, favorites }`: los favoritos del selector son del workspace. */
+/** La vista pide abrir la tabla de perfiles para `{ sessionFile, favorites }` (sessionFile null: sesión sin archivo): los favoritos del selector son del workspace. */
 export const PROFILE_EDIT_EVENT = "omi:profiles:edit";
 /** La tabla se cerró: `{ sessionFile, favorites }` trae los favoritos del selector para que el workspace los guarde. */
 export const PROFILE_FAVORITES_EVENT = "omi:profiles:favorites";
 const MAX_SESSIONS = 50;
+/** Un evento de perfiles es de esta sesión si nombra su archivo; una sesión sin archivo (`--no-session`) viaja como null. */
+export function profileEventMatches(event: unknown, sessionFile: string | undefined): boolean {
+	if (!event || typeof event !== "object" || !("sessionFile" in event)) return false;
+	if (event.sessionFile === null) return sessionFile === undefined;
+	return typeof event.sessionFile === "string" && sessionFile !== undefined && resolve(event.sessionFile) === resolve(sessionFile);
+}
 /** Los favoritos de un PROFILE_FAVORITES_EVENT o de un PROFILE_EDIT_EVENT, si el evento es de esa sesión. */
 export function profileFavorites(event: unknown, sessionFile: string | undefined): string[] | undefined {
-	if (!event || typeof event !== "object" || !("sessionFile" in event) || typeof event.sessionFile !== "string" || !sessionFile || resolve(event.sessionFile) !== resolve(sessionFile)) return undefined;
+	if (!profileEventMatches(event, sessionFile) || !event || typeof event !== "object") return undefined;
 	return "favorites" in event && Array.isArray(event.favorites) ? event.favorites.filter((item): item is string => typeof item === "string" && item.length < 512).slice(0, 1000) : undefined;
 }
 

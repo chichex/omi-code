@@ -9,7 +9,7 @@ import { profileSelectionWasPinned } from "./development-profile-routing.ts";
 import { profileWork, type DevelopmentProfiles } from "./development-profile-selection.ts";
 import { SESSION_PROFILE_ENTRY, resolveSessionProfile, sessionProfileName } from "./development-profile-session.ts";
 import type { DevelopmentSession } from "./development-session.ts";
-import { PROFILE_EDIT_EVENT, PROFILE_EVENT, PROFILE_FAVORITES_EVENT, PROFILE_REFRESH_EVENT, clearProfileView, profileFavorites, storeProfileView } from "./development-profile-view.ts";
+import { PROFILE_EDIT_EVENT, PROFILE_EVENT, PROFILE_FAVORITES_EVENT, PROFILE_REFRESH_EVENT, clearProfileView, profileEventMatches, profileFavorites, storeProfileView } from "./development-profile-view.ts";
 import { canAsk } from "./questions/ask.ts";
 import { OmiProfilesTable, type ProfilesTableResult } from "./workspace/profiles-table.ts";
 
@@ -45,8 +45,9 @@ export class DevelopmentProfileState {
 		this.context = ctx;
 		if (!this.unsubscribes.length) {
 			const edit = this.pi.events.on?.(PROFILE_EDIT_EVENT, (event: unknown) => {
+				// Una sesión sin archivo también elige su perfil: el modelo del chat sale de ahí.
 				const context = this.context, file = context?.sessionManager.getSessionFile();
-				if (context && file && sessionFileOf(event) === file) this.requestEdit(context, profileFavorites(event, file) ?? []);
+				if (context && profileEventMatches(event, file)) this.requestEdit(context, profileFavorites(event, file) ?? []);
 			});
 			const refresh = this.pi.events.on?.(PROFILE_REFRESH_EVENT, (event: unknown) => {
 				const context = this.context, file = context?.sessionManager.getSessionFile();
@@ -117,7 +118,7 @@ export class DevelopmentProfileState {
 				selectSession: (name) => { this.pi.appendEntry(SESSION_PROFILE_ENTRY, { profile: name }); } });
 			if (!live()) return;
 			// Los favoritos son del workspace: se le devuelven aunque la tabla se haya descartado.
-			if (file && result.favorites) void Promise.resolve(this.pi.events.emit(PROFILE_FAVORITES_EVENT, { sessionFile: file, favorites: result.favorites })).catch(() => {});
+			if (result.favorites) void Promise.resolve(this.pi.events.emit(PROFILE_FAVORITES_EVENT, { sessionFile: file ?? null, favorites: result.favorites })).catch(() => {});
 			if (result.status === "saved") { this.update(ctx); await this.onSaved?.(ctx); ctx.ui.notify("Perfiles guardados. Los trabajos ya iniciados conservan su perfil fijado.", "info"); }
 			else if (result.status === "cancelled") ctx.ui.notify("Perfiles: se descartaron los cambios, no se guardó nada.", "info");
 		} catch (error) { if (live()) ctx.ui.notify(error instanceof Error ? error.message : "No se pudieron guardar los perfiles locales.", "warning"); }

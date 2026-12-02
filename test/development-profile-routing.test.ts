@@ -48,13 +48,13 @@ async function runtime(t: TestContext, profile?: ModelProfile, reasoning = false
 		baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/${provider}/v1`, api: "openai-completions", ...(provider === "noauth" ? {} : { apiKey: "test" }), models: [{ id: "m", ...(reasoning ? { reasoning: true } : {}) }],
 	}])) }));
 	if (profile) await modelProfileStore(dir).pinSelection({ commonDir: f.checkout.commonDir, ...issue }, profile);
-	const open = async (manager: SessionManager) => {
+	const open = async (manager: SessionManager, mode?: "tui") => {
 		const cwd = f.checkout.root; const settingsManager = SettingsManager.inMemory({ defaultProvider: "base", defaultModel: "m" });
 		const loader = new DefaultResourceLoader({ cwd, agentDir: dir, settingsManager, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
 			extensionFactories: [developmentHarnessExtension(testIo({ homeDir: f.home, cwd }), [], { runner: f.runner }), subagentsExtension()] });
 		await loader.reload();
 		const { session } = await createAgentSession({ cwd, agentDir: dir, resourceLoader: loader, settingsManager, sessionManager: manager });
-		await session.bindExtensions({ uiContext: { notify: (message: string) => { notices.push(message); }, setStatus: () => {}, confirm: async () => true, select: async () => undefined } as unknown as ExtensionUIContext });
+		await session.bindExtensions({ ...(mode ? { mode } : {}), uiContext: { notify: (message: string) => { notices.push(message); }, setStatus: () => {}, confirm: async () => true, select: async () => undefined } as unknown as ExtensionUIContext });
 		t.after(() => session.dispose());
 		return session;
 	};
@@ -64,7 +64,7 @@ async function runtime(t: TestContext, profile?: ModelProfile, reasoning = false
 		for (let i = 0; !requests.length && i < 300; i++) await new Promise(resolve => setTimeout(resolve, 10));
 		await session.waitForIdle();
 	};
-	return { home: f.home, requests, efforts, steps, notices, open, begin, manager: f.manager, restore: () => open(SessionManager.open(f.manager.getSessionFile()!)) };
+	return { home: f.home, requests, efforts, steps, notices, open, begin, manager: f.manager, restore: (mode?: "tui") => open(SessionManager.open(f.manager.getSessionFile()!), mode) };
 }
 
 test("Pi real: continuación tras tool cambia de proveedor; el subagente usa el físico de Planificar", async t => {
@@ -172,6 +172,39 @@ test("Pi real: navegar el árbol conserva el modelo base autorizado en cada rama
 	await session.waitForIdle();
 	const secondRestored = r.requests.slice(beforeSecond);
 	assert.ok(secondRestored.length && secondRestored.every(provider => provider === "scout"), `${secondRestored}: ${r.notices.join(" | ")}`);
+});
+
+test("Pi real: en la TUI el orquestador del perfil de la sesión es el modelo y el effort del chat; sin TUI manda el modelo de Pi", async t => {
+	const r = await runtime(t, undefined, true);
+	await modelProfileStore(agentDir(r.home)).saveCatalog({ version: 1, defaultProfile: "Chat", profiles: [{ name: "Chat", orchestrator: { ...model("planner"), thinking: "high" }, models: {} }] });
+	const headless = await r.open(r.manager);
+	assert.equal(headless.model?.provider, "base", "print, json o rpc: quien lanza el proceso elige el modelo");
+	assert.deepEqual(r.notices.filter(notice => /Perfil Chat/.test(notice)), []);
+	const session = await r.restore("tui");
+	assert.equal(session.model?.provider, "planner"); assert.equal(session.thinkingLevel, "high");
+	assert.deepEqual(r.notices.filter(notice => /Perfil Chat/.test(notice)), ["Perfil Chat: el chat usa planner/m · high."]);
+	await session.prompt("hola");
+	assert.deepEqual(r.requests, ["planner"]); assert.deepEqual(r.efforts, ["planner:high"], "el chat ya conversa con el orquestador y su effort");
+});
+
+test("Pi real: al soltar un trabajo, elegir otro orquestador mueve también el base de las etapas sin asignación", async t => {
+	// Explorar no tiene celda ni hay orquestador fijado: usa el base, que es el modelo que tenía el chat.
+	const r = await runtime(t, { name: "Sólo verifica", models: { verify: model("planner") } });
+	const session = await r.open(r.manager, "tui");
+	await r.begin(session);
+	assert.equal(r.requests.at(-1), "base");
+	await session.prompt("/omi-work stop"); await session.waitForIdle();
+	assert.equal(session.model?.provider, "base", "al soltar el trabajo el chat vuelve a su modelo");
+	// La persona asigna un orquestador en la tabla. El chat pasa a él y el base lo sigue: sin eso, un trabajo
+	// cuyo base dejó de existir no se podría destrabar.
+	await modelProfileStore(agentDir(r.home)).saveCatalog({ version: 1, defaultProfile: "Chat", profiles: [{ name: "Chat", orchestrator: model("scout"), models: {} }] });
+	const again = await r.restore("tui");
+	assert.equal(again.model?.provider, "scout");
+	const before = r.requests.length;
+	await again.prompt(`/omi-work begin ${issueDevelopmentTicket({ kind: "start", sessionFile: r.manager.getSessionFile()!, issue: 42 })}`);
+	for (let i = 0; r.requests.length === before && i < 300; i++) await new Promise(resolve => setTimeout(resolve, 10));
+	await again.waitForIdle();
+	assert.equal(r.requests.at(-1), "scout", `el trabajo retomado usa el orquestador nuevo como base\n${r.notices.join("\n")}`);
 });
 
 test("Pi real: sin perfil no se cambia la selección de sesión", async t => {

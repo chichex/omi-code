@@ -60,7 +60,7 @@ function classifier(ctx: ExtensionContext, selection: ProfileSelection): Classif
 	const target = resolveProfileTarget(ctx.modelRegistry, selection, "classify");
 	if (target) return { model: target.model, thinking: target.thinking && clampThinkingLevel(target.model, target.thinking), explicit: true };
 	// El perfil ya exige autenticación para lo que asigna; el modelo del chat se revisa acá.
-	if (!ctx.model || !ctx.modelRegistry.hasConfiguredAuth(ctx.model)) throw new Error("Elegí un modelo autenticado con /omi-model o /login antes de empezar un trabajo.");
+	if (!ctx.model || !ctx.modelRegistry.hasConfiguredAuth(ctx.model)) throw new Error("No hay un modelo autenticado: asigná un orquestador en Perfiles (OMI › p) o usá /login antes de empezar un trabajo.");
 	return { model: ctx.model, thinking: undefined, explicit: false };
 }
 /** Muestra qué modelo clasifica; si se agota el tope, lo dice en castellano. */
@@ -71,7 +71,7 @@ async function classifying<T>(ctx: ExtensionContext, options: BeginOptions, what
 	try { return await options.loader(ctx, `${what} con ${label}`, (signal) => work(AbortSignal.any([signal, options.signal, timeout]), model, thinking)); }
 	catch (error) {
 		if (options.signal.aborted) throw error;
-		if (timeout.aborted) throw new Error(`${label} no respondió la clasificación en ${Math.max(1, Math.round(limit / 1000))} s. Reintentá, o elegí otro modelo con ${explicit ? "/omi-foundations (Modelos)" : "/omi-model"}.`, { cause: error });
+		if (timeout.aborted) throw new Error(`${label} no respondió la clasificación en ${Math.max(1, Math.round(limit / 1000))} s. Reintentá, o elegí otro modelo en Perfiles (OMI › p).`, { cause: error });
 		if (!explicit) throw error;
 		throw new Error(`Clasificar · ${label}: el modelo no completó la clasificación. Revisá su autenticación y disponibilidad; no se usó otro modelo.`, { cause: error });
 	}

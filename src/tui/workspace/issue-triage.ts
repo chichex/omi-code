@@ -59,7 +59,7 @@ function completeTriage(ctx: ExtensionContext, model: TriageModel, systemPrompt:
 	return ctx.modelRegistry.streamSimple(model, context, { signal, maxTokens, reasoning: thinking, cacheRetention: "none" }).result();
 }
 export async function classifyIssue(ctx: ExtensionContext, issue: GithubItem, body: string, signal: AbortSignal, model = ctx.model, thinking?: ThinkingLevel) {
-	if (!model) throw new Error("Elegí un modelo con /omi-model antes de iniciar el triage");
+	if (!model) throw new Error("Asigná un orquestador en Perfiles (OMI › p) antes de iniciar el triage");
 	// Acotar sin enviar un issue parcial que parezca completo.
 	if (body.length > 100_000) throw new Error("El issue es demasiado grande para el triage (máximo 100.000 caracteres)");
 	signal.throwIfAborted();

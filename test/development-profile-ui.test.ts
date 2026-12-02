@@ -83,6 +83,28 @@ test("Perfiles: los favoritos del selector vuelven al workspace, y la tabla no s
 	assert.equal(late.profileScreens.length, 0, "no quedó un overlay huérfano");
 });
 
+// El orquestador es el modelo de la sesión: guardarlo en la tabla cambia el chat, sin pasar por un selector de modelo.
+test("Perfiles: guardar un orquestador lo pone como modelo y effort del chat; /omi-work stop vuelve a él", async t => {
+	const f = await withTable(t);
+	const find = f.context.modelRegistry.find;
+	Reflect.set(f.context.modelRegistry, "find", (provider: string, id: string) => provider === "uno" || provider === "dos" ? physical(provider) : find(provider, id));
+	// Rápido › Orquestador: uno/same/model. El primero queda predeterminado y la sesión lo sigue.
+	await f.edit(["n", ...type("Rápido"), K.enter, K.enter, ...type("uno"), K.enter, K.enter, K.save]);
+	assert.deepEqual([f.context.model?.provider, f.context.thinkingLevel], ["uno", "medium"]);
+	assert.ok(f.messages.includes("Perfil Rápido: el chat usa uno/same/model · medium."), f.messages.join("\n"));
+	// Otro perfil, elegido para esta sesión con «u»: el chat pasa a su orquestador.
+	await f.edit(["n", ...type("Cuidadoso"), K.enter, K.enter, ...type("dos"), K.enter, "\x1b[C", K.enter, "u", K.save]);
+	assert.equal(f.context.model?.provider, "dos"); assert.equal(sessionProfileName(f.context), "Cuidadoso");
+	assert.ok(f.messages.some((message) => /^Perfil Cuidadoso: el chat usa dos\/same\/model · /.test(message)));
+	// Descartar la tabla no toca el chat.
+	const before = f.context.model; await f.edit(["u", K.esc, K.esc]); assert.equal(f.context.model, before);
+	// Un trabajo retomado sin perfil fijado (legado) usa como base el modelo del chat, que es el orquestador; al soltarlo, el chat sigue ahí.
+	await f.start();
+	await f.command("status"); assert.match(f.messages.at(-1) ?? "", /Modelo base: dos\/same\/model/);
+	await f.command("stop");
+	assert.equal(f.context.model?.provider, "dos", "el chat queda en el orquestador de su perfil");
+});
+
 // #115: los perfiles se elegían en el bloque 7 de /omi-foundations; ahora ahí sólo queda cuál es el predeterminado.
 test("Modelos de /omi-foundations: una sola pregunta, el perfil por defecto; sin KB y sin cambiar el chat ni la sesión", async t => {
 	const f = await developmentFixture(t), store = modelProfileStore(agentDir(f.home)), chat = f.context.model;

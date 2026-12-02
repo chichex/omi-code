@@ -18,6 +18,8 @@ type Physical = NonNullable<ExtensionContext["model"]>;
 /** De dónde sale el modelo de una llamada: la celda de la etapa, el orquestador del perfil o el modelo base del chat. */
 export interface ProfileRoute { model: ExtensionContext["model"]; thinking: ProfileThinking | undefined; source: "stage" | "orchestrator" | "base" }
 const isRouter = (model?: ProfileModelId) => model?.provider === ROUTER.provider && model.id === ROUTER.id;
+/** El modelo virtual del harness: mientras es el de la sesión, el modelo del chat no se toca por fuera del enrutador. */
+export const isProfileRouter = (model: ProfileModelId | undefined): boolean => isRouter(model);
 // Con orquestador el enrutador va siempre: el perfil fijado manda aunque el modelo del chat haya cambiado.
 const needsRouter = (profile: ProfileSelection | undefined) => !!(profile?.orchestrator || profile?.models.explore || profile?.models.plan || profile?.models.implement || profile?.models.verify);
 /** El nivel que el modelo admite: el pedido, o el más cercano que soporta. */
@@ -83,7 +85,7 @@ export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentS
 		const base = savedBase(ctx), model = baseModel(ctx, base);
 		if (!model || model.api === "pi-virtual" || !ctx.modelRegistry.hasConfiguredAuth(model)) {
 			const description = base?.model ? ` (${profileModelKey(base.model)})` : "";
-			throw new Error(`${stage ? PROFILE_STAGE_LABELS[stage] : "Etapa sin asignación"}: el modelo base${description} no es un modelo físico disponible y autenticado. Elegí uno con /omi-model.`);
+			throw new Error(`${stage ? PROFILE_STAGE_LABELS[stage] : "Etapa sin asignación"}: el modelo base${description} no es un modelo físico disponible y autenticado. Salí con /omi-work stop, asigná un orquestador en Perfiles (OMI › p) y retomá el trabajo.`);
 		}
 		return { model, thinking: undefined, source: "base" };
 	};
@@ -146,7 +148,7 @@ export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentS
 				if (isRouter(ctx.model)) {
 					const base = savedBase(ctx), model = baseModel(ctx, base);
 					if (model && ctx.modelRegistry.hasConfiguredAuth(model)) { await set(model); if (base) pi.setThinkingLevel(base.thinking); }
-					else { ctx.ui.notify("Elegí un modelo para volver al chat con /omi-model.", "warning"); return true; }
+					else { ctx.ui.notify("El modelo que tenía el chat ya no está disponible. Asigná un orquestador en Perfiles (OMI › p) para volver al chat.", "warning"); return true; }
 				}
 				if (registered) pi.unregisterVirtualModel(ROUTER.provider, ROUTER.id);
 				registered = false;
@@ -211,5 +213,10 @@ export function developmentProfileRouter(pi: ExtensionAPI, session: DevelopmentS
 			return `${prefix}${review === "local" ? `${label} · ` : ""}${source === "orchestrator" ? PROFILE_ROW_LABELS.orchestrator : "Modelo base"}: ${detail}`;
 		} catch (error) { return error instanceof Error ? error.message : routeFailure; }
 	};
-	return { sync };
+	/** El chat cambió de modelo fuera de un trabajo: si la rama ya guardaba un base, lo sigue. Así un trabajo que se
+	 * frenó porque su base ya no existe se destraba al elegir otro orquestador. */
+	const rebase = (ctx: ExtensionContext, model: ProfileModelId, thinking: BaseSelection["thinking"]): void => {
+		if (!session.state && savedBase(ctx)) pi.appendEntry(BASE_ENTRY, { model: { provider: model.provider, id: model.id }, thinking } satisfies BaseSelection);
+	};
+	return { sync, rebase };
 }

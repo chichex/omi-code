@@ -24,7 +24,7 @@ export function workspaceHeader(snapshot: () => HeaderSnapshot, actions: Navigat
 }
 
 interface WelcomeSnapshot { theme: Theme; cwd: string; git: GitSnapshot | undefined; visible: boolean; modelShortcut: string }
-export function workspaceWelcome(snapshot: () => WelcomeSnapshot, actions: NavigationActions & { showModel: Action }): Component {
+export function workspaceWelcome(snapshot: () => WelcomeSnapshot, actions: NavigationActions & { openProfiles: Action }): Component {
 	let commandStart = 8;
 	return new Lines((width) => {
 		const { theme: t, cwd, git, visible, modelShortcut } = snapshot();
@@ -33,9 +33,9 @@ export function workspaceWelcome(snapshot: () => WelcomeSnapshot, actions: Navig
 		const identity = git ? `${text(git.branch)} · ${text(workspaceName(git))} · ${git.changeCount} cambios locales` : text(cwd);
 		const description = wrapTextWithAnsi("La conversación aparece acá. Podés empezar escribiendo o abrir los comandos.", Math.max(1, width - 4));
 		commandStart = 7 + description.length;
-		const lines = ["", t.fg("accent", t.bold("omi code")), "", `¿Qué hacemos en ${name}?`, "", t.fg("muted", identity), ...description.map((line) => t.fg("muted", line)), "", t.fg("muted", "Ctrl K   Comandos"), t.fg("muted", `${modelShortcut}   Elegir modelo`), t.fg("muted", "Ctrl 4   Revisar cambios"), ""];
+		const lines = ["", t.fg("accent", t.bold("omi code")), "", `¿Qué hacemos en ${name}?`, "", t.fg("muted", identity), ...description.map((line) => t.fg("muted", line)), "", t.fg("muted", "Ctrl K   Comandos"), t.fg("muted", `${modelShortcut}   Perfiles de modelos`), t.fg("muted", "Ctrl 4   Revisar cambios"), ""];
 		return lines.map((line) => fit(`  ${line}`, width));
-	}, (event) => { if (event.type !== "click") return; if (event.y === commandStart) void actions.palette(); else if (event.y === commandStart + 1) void actions.showModel(); else if (event.y === commandStart + 2) actions.switchView("changes"); else return; return { handled: true }; });
+	}, (event) => { if (event.type !== "click") return; if (event.y === commandStart) void actions.palette(); else if (event.y === commandStart + 1) void actions.openProfiles(); else if (event.y === commandStart + 2) actions.switchView("changes"); else return; return { handled: true }; });
 }
 
 interface FooterSnapshot {
@@ -52,7 +52,7 @@ interface FooterSnapshot {
 	pr: BranchPullRequest | undefined;
 	prStale: boolean;
 }
-interface FooterActions { openPr: (pr: BranchPullRequest) => Promise<void>; showModel: Action; palette: Action; showContext: Action; showWorkspace: Action }
+interface FooterActions { openPr: (pr: BranchPullRequest) => Promise<void>; openProfiles: Action; palette: Action; showContext: Action; showWorkspace: Action }
 function statusAt(snapshot: FooterSnapshot, width: number): FooterStatus {
 	const { theme: t, state, blocked, git, context, sidebar, extra, pr, prStale } = snapshot;
 	const left = ` ${t.fg(blocked ? "warning" : "success", "●")} ${text(state)} · ${text(workspaceName(git))}${git ? ` · ${text(git.branch)}` : ""}`;
@@ -83,7 +83,7 @@ export function workspaceFooter(snapshot: (width: number) => FooterSnapshot, act
 		if (event.type !== "click") return;
 		const targetPr = pressedPr ?? (onPr ? current.pr : undefined); pressedPr = undefined;
 		if (targetPr) { if (targetPr.url === current.pr?.url) void actions.openPr(targetPr); }
-		else if (event.y === 2) void actions.showModel();
+		else if (event.y === 2) void actions.openProfiles();
 		else if (event.y === 1 && event.x >= status.hintStart) { if (current.sidebar) void actions.palette(); else void actions.showContext(); }
 		else if (event.y === 1 && event.x < status.workspaceEnd) void actions.showWorkspace();
 		return { handled: true };
@@ -106,7 +106,9 @@ export function workspaceRoot(parts: { header: Component; main: Component; sideb
 	return new VStack([{ component: header, basis: 3, shrink: 0 }, { component: new HStack([{ component: main, basis: 0, grow: 1, minSize: 20 }, { component: sidebar, basis: 41, shrink: 0, visible: (viewport) => sidebarVisible(viewport.width, viewport.height) }]), basis: 0, grow: 1, minSize: 1 }, { component: footer, basis: "auto", shrink: 0 }]);
 }
 
-interface EditorActions { theme: () => Theme; showModel: (query?: string) => Promise<void>; shortcut: (value: string) => void }
+const MODEL_KEYS = ["app.model.select", "app.model.cycleForward", "app.model.cycleBackward"] as const;
+/** `openProfiles`: el modelo se cambia en la tabla de perfiles, no con el selector de Pi. */
+interface EditorActions { theme: () => Theme; openProfiles: () => Promise<void>; shortcut: (value: string) => void }
 export function workspaceEditor(BaseEditor: typeof CustomEditor, actions: EditorActions): typeof CustomEditor {
 	return class OmiEditor extends BaseEditor {
 		private omiKeys: KeybindingsManager;
@@ -119,9 +121,10 @@ export function workspaceEditor(BaseEditor: typeof CustomEditor, actions: Editor
 			return [...super.render(width), actions.theme().fg("muted", " Enter enviar · /omi comandos")].map((line) => surface(actions.theme(), line, width));
 		}
 		override handleInput(data: string): void {
-			if (this.omiKeys.matches(data, "app.model.select")) { void actions.showModel(); return; }
+			// Elegir o rotar el modelo a mano dejaría al chat fuera de su perfil: los tres atajos de Pi abren la tabla.
+			if (MODEL_KEYS.some((key) => this.omiKeys.matches(data, key))) { void actions.openProfiles(); return; }
 			const value = this.getText().trim();
-			if (this.omiKeys.matches(data, "tui.input.submit") && /^\/model(?:\s|$)/.test(value)) { this.setText(""); void actions.showModel(value.slice(6).trim()); return; }
+			if (this.omiKeys.matches(data, "tui.input.submit") && /^\/model(?:\s|$)/.test(value)) { this.setText(""); void actions.openProfiles(); return; }
 			super.handleInput(data);
 		}
 	};
