@@ -35,12 +35,12 @@ export async function ghaReviewOutcome(session: DevelopmentSession, reserved: Wo
 }
 /** Antes de reservar nada: el mismo material que armaría el workflow. Si no es completo, o (proveedor local) no entra entero en la ventana del modelo,
  * no se despacha ni queda una operación incierta ni se gasta un intento. */
-export async function assertReviewMaterialReady(session: DevelopmentSession, state: WorkflowV2, subject: { repo: string; number: number; headSha: string; baseSha: string }, local?: { contextWindow: number }): Promise<void> {
+export async function assertReviewMaterialReady(session: DevelopmentSession, state: WorkflowV2, subject: { repo: string; number: number; headSha: string; baseSha: string }, local?: { contextWindow: number; maxTokens?: number }): Promise<void> {
 	let problem: string | null;
 	try {
 		const material = await fixedReviewMaterial(state.checkout.root, { repo: subject.repo, pr: subject.number, headSha: subject.headSha, baseSha: subject.baseSha, correlationId: "local-material-check" }, session.lifecycle.signal);
 		const bytes = Buffer.byteLength(material.prompt);
-		problem = !material.complete ? explainIncompleteMaterial(material) : local && !localReviewFits(bytes, local.contextWindow) ? `el diff (${bytes} bytes) no entra entero en la ventana del modelo (${local.contextWindow} tokens); no se trunca. Elegí un modelo con más ventana` : null;
+		problem = !material.complete ? explainIncompleteMaterial(material) : local && !localReviewFits(bytes, local.contextWindow, local.maxTokens) ? `el diff (${bytes} bytes) no entra entero en la ventana del modelo (${local.contextWindow} tokens); no se trunca. Elegí un modelo con más ventana` : null;
 	} catch { return; } // El checkout no está en el HEAD del PR o Git no pudo leerlo: no es evidencia; lo decide el proveedor.
 	if (problem) throw new Error(`${local ? "No se revisó" : "No se despachó la Review GHA"}: ${problem}. No se reservó ni gastó ningún intento.`);
 }

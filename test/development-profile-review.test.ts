@@ -11,22 +11,27 @@ import { autoContinuity } from "./helpers/lifecycle-continuity.ts";
 const repo = "acme/app", issue = { issue: 42, url: `https://github.com/${repo}/issues/42` };
 const model = (provider: string) => ({ provider, id: "same", contextWindow: 200_000, maxTokens: 20_000 });
 const verifier = model("verify-provider"), reviewer = model("review-provider"), noauth = model("noauth"), bridge = model("claude-bridge");
+// Un modelo que razona: los demás no declaran `reasoning` y su effort se acota a "off".
+const thinker = { ...model("thinker"), reasoning: true };
 const id = ({ provider, id }: ReturnType<typeof model>) => ({ provider, id });
 const profiles: ModelProfile["models"] = { verify: id(verifier), reviewLocal: id(reviewer) };
 const usage = { input: 10, output: 10, totalTokens: 20, cacheRead: 0, cacheWrite: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
-async function fixture(t: TestContext, assignments: ModelProfile["models"], change?: Parameters<typeof lifecycleConfig>[1]) {
+async function fixture(t: TestContext, assignments: ModelProfile["models"], change?: Parameters<typeof lifecycleConfig>[1], orchestrator?: ModelProfile["orchestrator"]) {
 	const kb = memoryKb({ products: [] });
 	let gh: FakeGitHub | undefined;
 	const f = await developmentFixture(t, { repo, kb, github: (args, input) => gh?.handle(args, input) });
 	const models: string[] = [];
 	const requests: string[] = [];
+	// Lo que cada llamada aislada le pidió al proveedor: "proveedor:effort:tope".
+	const calls: string[] = [];
 	const tunable = { reply: (_body: string) => JSON.stringify({ verdict: "pass", findings: [] }) };
 	Reflect.set(f.context, "model", model("base"));
 	const find = f.context.modelRegistry.find;
-	Reflect.set(f.context.modelRegistry, "find", (provider: string, id: string) => [verifier, reviewer, noauth, bridge, model("base")].find(m => m.provider === provider && m.id === id) ?? find(provider, id));
+	Reflect.set(f.context.modelRegistry, "find", (provider: string, id: string) => [verifier, reviewer, noauth, bridge, thinker, model("base")].find(m => m.provider === provider && m.id === id) ?? find(provider, id));
 	Reflect.set(f.context.modelRegistry, "hasConfiguredAuth", (m: { provider: string }) => m.provider !== noauth.provider);
-	Reflect.set(f.context.modelRegistry, "streamSimple", (selected: ReturnType<typeof model>, context: { tools?: unknown[]; messages: { content: { text: string }[] }[] }) => {
+	Reflect.set(f.context.modelRegistry, "streamSimple", (selected: ReturnType<typeof model>, context: { tools?: unknown[]; messages: { content: { text: string }[] }[] }, options?: { reasoning?: string; maxTokens?: number }) => {
 		models.push(selected.provider); assert.ok(!context.tools?.length, "llamada aislada sin herramientas");
+		calls.push(`${selected.provider}:${options?.reasoning ?? "-"}:${options?.maxTokens ?? "-"}`);
 		const body = context.messages[0]!.content[0]!.text;
 		requests.push(body);
 		return { result: async () => ({ role: "assistant", provider: selected.provider, model: selected.id, stopReason: "stop", usage, content: [{ type: "text", text: tunable.reply(body) }] }) };
@@ -39,8 +44,8 @@ async function fixture(t: TestContext, assignments: ModelProfile["models"], chan
 	await f.invoke("omi_workflow_check", { kind: "green", command: "node test.cjs", stepId: "C1" });
 	await f.invoke("omi_workflow_commit", { stepId: "C1", paths: ["value.cjs", "test.cjs"], message: "fix: actualizar valor" });
 	await f.invoke("omi_workflow_check", { kind: "verification", command: "node test.cjs", caseId: "D1" });
-	if (Object.keys(assignments).length) {
-		await modelProfileStore(agentDir(f.home)).pinSelection({ issue: issue.issue, url: issue.url, commonDir: f.checkout.commonDir }, { name: "Separado", models: assignments });
+	if (Object.keys(assignments).length || orchestrator) {
+		await modelProfileStore(agentDir(f.home)).pinSelection({ issue: issue.issue, url: issue.url, commonDir: f.checkout.commonDir }, { name: "Separado", ...(orchestrator ? { orchestrator } : {}), models: assignments });
 		await f.attach();
 	}
 	const publish = async () => {
@@ -53,7 +58,7 @@ async function fixture(t: TestContext, assignments: ModelProfile["models"], chan
 		await acceptLifecycleConfig(kb, f.home, f.checkout.root, lifecycleConfig(repo, change));
 		return { mock, head };
 	};
-	return { f, models, requests, tunable, publish };
+	return { f, models, requests, calls, tunable, publish };
 }
 const local: Parameters<typeof lifecycleConfig>[1] = block => { block.review.provider = { kind: "local" }; };
 
@@ -74,6 +79,33 @@ test("Verificar y Review local despachan modelos distintos; el diálogo y el rec
 	const { lifecycle } = state;
 	assert.ok(lifecycle.status === "enabled");
 	assert.equal(lifecycle.approvals.at(-1)?.reviewer, "review-provider/same");
+});
+
+test("el effort de la celda llega al lente y a Review local, que agranda su tope de salida", async t => {
+	const { f, calls, publish } = await fixture(t, { verify: { ...id(thinker), thinking: "high" }, reviewLocal: { ...id(thinker), thinking: "low" } }, local);
+	await f.invoke("omi_workflow_lens", { lens: "quality" });
+	assert.deepEqual(calls, ["thinker:high:16384"]);
+	await publish(); await f.command("adopt"); await f.command("review");
+	assert.deepEqual(calls.slice(1), ["thinker:low:16384"], "con effort, pensar y responder comparten un tope mayor que 8192");
+});
+
+test("sin effort en el perfil, Review local no manda razonamiento y conserva su tope; el lente usa el de la sesión", async t => {
+	const { f, calls, publish } = await fixture(t, { verify: id(thinker), reviewLocal: id(thinker) }, local);
+	Reflect.set(f.context, "thinkingLevel", "medium");
+	await f.invoke("omi_workflow_lens", { lens: "quality" });
+	await publish(); await f.command("adopt"); await f.command("review");
+	assert.deepEqual(calls, ["thinker:medium:16384", "thinker:-:8192"]);
+});
+
+test("una celda vacía hereda el effort del orquestador y un modelo que no razona lo acota a nada", async t => {
+	const inherited = await fixture(t, {}, local, { ...id(thinker), thinking: "xhigh" });
+	await inherited.f.invoke("omi_workflow_lens", { lens: "quality" });
+	// xhigh no está en el mapa del modelo: se acota al más cercano que admite.
+	assert.deepEqual(inherited.calls, ["thinker:high:16384"]);
+	const plain = await fixture(t, { verify: { ...id(verifier), thinking: "high" } }, local);
+	Reflect.set(plain.f.context, "thinkingLevel", "medium");
+	await plain.f.invoke("omi_workflow_lens", { lens: "quality" });
+	assert.deepEqual(plain.calls, ["verify-provider:-:16384"], "el effort pedido para un modelo sin razonamiento no cae al de la sesión");
 });
 
 for (const provider of ["missing", noauth.provider, bridge.provider]) test(`Review local bloquea ${provider} antes de pedir permiso o consumir un intento`, async t => {

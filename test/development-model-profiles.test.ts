@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { PHASES } from "../src/harness/phases.ts";
-import { profileStage, resolveProfileModel, workStage, type ModelProfile } from "../src/harness/model-profiles.ts";
+import { isProfileModelId, parseProfileCatalog, parseProfileSelection, profileCell, profileStage, PROFILE_ROWS, resolveProfileModel, resolveProfileTarget, workStage, type ModelProfile } from "../src/harness/model-profiles.ts";
 import { modelProfileStore } from "../src/tui/development-profile-store.ts";
 
 const fast = { provider: "fake-fast", id: "same/model" };
@@ -59,6 +59,42 @@ test("resuelve identidad exacta y distingue ausencia, catálogo y autenticación
 	assert.throws(() => resolveProfileModel(registry, base, original, "verify"), /Verificar.*fake-deep\/same\/model.*autenticación/);
 	assert.throws(() => resolveProfileModel({ ...registry, find: () => base }, base, original, "verify"), /Verificar.*fake-deep\/same\/model.*no está disponible/);
 	assert.throws(() => resolveProfileModel({ ...registry, find: () => ({ ...selected, api: "pi-virtual" }) }, base, original, "verify"), /no está disponible/);
+});
+
+test("la celda de la etapa manda; vacía hereda modelo y effort del orquestador", () => {
+	const orchestrator = { provider: "fake-orch", id: "o" };
+	const models = [fast, deep, orchestrator].map(m => ({ ...m, contextWindow: 100 }));
+	const registry = { find: (provider: string, id: string) => models.find(m => m.provider === provider && m.id === id), hasConfiguredAuth: () => true };
+	const [fastModel, deepModel, orchModel] = models;
+	const profile: ModelProfile = { name: "Tabla", orchestrator: { ...orchestrator, thinking: "medium" }, models: { classify: { ...fast, thinking: "low" }, verify: deep } };
+	assert.deepEqual(resolveProfileTarget(registry, profile, "classify"), { model: fastModel, thinking: "low", source: "stage" });
+	assert.deepEqual(resolveProfileTarget(registry, profile, "verify"), { model: deepModel, thinking: "medium", source: "stage" }, "una celda sin effort toma el del orquestador");
+	assert.deepEqual(resolveProfileTarget(registry, profile, "plan"), { model: orchModel, thinking: "medium", source: "orchestrator" });
+	assert.deepEqual(resolveProfileTarget(registry, profile, undefined), { model: orchModel, thinking: "medium", source: "orchestrator" }, "pr, review, land y ship no tienen etapa: usan el orquestador");
+	const base = { provider: "base", id: "b", contextWindow: 1 };
+	assert.equal(resolveProfileModel(registry, base, profile, "reviewLocal"), orchModel, "con orquestador, el base del chat ya no se usa");
+	assert.equal(resolveProfileTarget(registry, original, "plan"), undefined, "sin orquestador ni celda, el perfil no decide");
+	assert.equal(resolveProfileModel(registry, base, original, undefined), base);
+	assert.throws(() => resolveProfileTarget({ ...registry, find: () => undefined }, profile, "plan"), /Orquestador · fake-orch\/o.*no está disponible/);
+	assert.throws(() => resolveProfileTarget({ ...registry, hasConfiguredAuth: () => false }, profile, undefined), /Orquestador · fake-orch\/o.*autenticación/);
+	assert.deepEqual(PROFILE_ROWS, ["orchestrator", "classify", "explore", "plan", "implement", "verify", "reviewLocal"]);
+	assert.deepEqual(PROFILE_ROWS.map(row => profileCell(profile, row)?.provider), ["fake-orch", "fake-fast", undefined, undefined, undefined, "fake-deep", undefined]);
+});
+
+test("el formato sigue en versión 1: lee lo anterior y rechaza un effort o una clave que no conoce", () => {
+	const legacy = { version: 1, defaultProfile: original.name, profiles: [original] };
+	assert.deepEqual(parseProfileCatalog(legacy), legacy, "un catálogo sin orquestador ni effort se lee igual");
+	assert.deepEqual(parseProfileSelection(original), original);
+	const full: ModelProfile = { name: "Completo", orchestrator: { ...deep, thinking: "xhigh" }, models: { classify: { ...fast, thinking: "off" } } };
+	assert.deepEqual(parseProfileSelection(full), full);
+	const catalog = (profile: unknown) => ({ version: 1, defaultProfile: null, profiles: [profile] });
+	assert.throws(() => parseProfileCatalog(catalog({ name: "X", models: { classify: { ...fast, thinking: "ultra" } } })), /inválido/);
+	assert.throws(() => parseProfileCatalog(catalog({ name: "X", orchestrator: { ...fast, effort: "high" }, models: {} })), /inválido/);
+	assert.throws(() => parseProfileCatalog(catalog({ name: "X", orchestrator: { provider: "p", id: "con\u200bcero" }, models: {} })), /inválido/, "el id del orquestador también debe ser visible");
+	assert.throws(() => parseProfileCatalog(catalog({ name: "X", models: {}, base: fast })), /inválido/);
+	assert.equal(isProfileModelId("openrouter", "anthropic/claude-x"), true);
+	assert.equal(isProfileModelId("con espacio", "m"), false);
+	assert.equal(isProfileModelId("p", "con\u200bcero"), false);
 });
 
 test("persiste el catálogo y las capturas independientes con permisos privados", async t => {

@@ -28,7 +28,7 @@ import { stackUnsupportedText } from "../harness/continuity-pause-text.ts";
 import type { GhaShipDeps } from "../harness/ship-context.ts";
 import type { GhaRecoveryDeps } from "../harness/gha-recovery.ts";
 import type { ToolRuntime } from "../tools/types.ts";
-import { createLocalReviewCall, localReviewModel } from "./development-local-review.ts";
+import { createLocalReviewCall, localReviewer, type LocalReviewer } from "./development-local-review.ts";
 import { HARNESS_KB_URL } from "./defaults.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 import type { ChainConsent } from "./development-lifecycle-chain.ts";
@@ -186,7 +186,7 @@ export async function adoptLifecycle(session: DevelopmentSession, ctx: Extension
 	return true;
 }
 
-async function reviewFacts(session: DevelopmentSession, ctx: ExtensionContext, reserved: WorkflowV2, intent: Pick<LifecycleIntent, "id">, model?: ExtensionContext["model"]): Promise<{ externalId: string; facts: Omit<ReviewFacts, "operationId" | "at"> }> {
+async function reviewFacts(session: DevelopmentSession, ctx: ExtensionContext, reserved: WorkflowV2, intent: Pick<LifecycleIntent, "id">, reviewer?: LocalReviewer): Promise<{ externalId: string; facts: Omit<ReviewFacts, "operationId" | "at"> }> {
 	const s = reserved.lifecycle; if (s.status !== "enabled") throw new Error("lifecycle deshabilitado");
 	const config = currentLifecyclePin(s).accepted.block, provider = config.review.provider, subject = currentSubject(s), signal = session.lifecycle.signal, client = githubClient(session, reserved);
 	const store = { checkout: reserved.checkout, issue: reserved.source.number, operationId: intent.id };
@@ -199,10 +199,11 @@ async function reviewFacts(session: DevelopmentSession, ctx: ExtensionContext, r
 			approval: observed.approval === "unknown" ? null : { reviewer: provider.reviewers.join(","), state: observed.approval, externalId: `github:${subject.number}:${subject.headSha}` } } };
 	}
 	if (provider.kind === "local") {
-		if (!model) throw new Error("Review local: falta el modelo validado para este intento");
-		const result = await reviewLocalChange(reserved, intent.id, { model: { provider: model.provider, id: model.id, contextWindow: model.contextWindow }, timeoutSeconds: config.review.timeoutSeconds, signal, now: () => performance.now(), beforeReview: async () => {},
+		if (!reviewer) throw new Error("Review local: falta el modelo validado para este intento");
+		const { model, thinking, maxTokens } = reviewer;
+		const result = await reviewLocalChange(reserved, intent.id, { model: { provider: model.provider, id: model.id, contextWindow: model.contextWindow }, maxTokens, timeoutSeconds: config.review.timeoutSeconds, signal, now: () => performance.now(), beforeReview: async () => {},
 			snapshot: async (abort) => { const snap = await inspectCheckout(reserved.checkout, session.runner, abort); return { repo: subject.repo, pr: subject.number, headSha: snap.head, baseSha: subject.baseSha, contentHash: snap.fingerprint, clean: snap.clean }; },
-			call: createLocalReviewCall(ctx.modelRegistry, model), workflowStore: store });
+			call: createLocalReviewCall(ctx.modelRegistry, model, thinking), workflowStore: store });
 		if (result.status === "unknown" || !result.receipt) throw new Error(result.reason);
 		const local = result.receipt;
 		return { externalId: `local:${local.materialHash}`, facts: { provider: "local", checks: [], findings: local.findings.map(f => ({ externalId: f.id, text: f.message, severity: f.severity, resolved: false, outdated: false })),
@@ -234,8 +235,8 @@ export async function reviewLifecycle(session: DevelopmentSession, ctx: Extensio
 		ctx.ui.notify(`Review reconciliada leyendo su estado.\n${session.status()}`, "info"); return closed;
 	}
 	if (provider.kind === "gha") await assertReviewMaterialReady(session, enabledWork(session, ctx).state, subject);
-	const model = provider.kind === "local" ? localReviewModel(session, ctx) : undefined;
-	if (model) await assertReviewMaterialReady(session, enabledWork(session, ctx).state, subject, { contextWindow: model.contextWindow });
+	const reviewer = provider.kind === "local" ? localReviewer(session, ctx) : undefined, model = reviewer?.model;
+	if (reviewer) await assertReviewMaterialReady(session, enabledWork(session, ctx).state, subject, { contextWindow: reviewer.model.contextWindow, maxTokens: reviewer.maxTokens });
 	const intent = newIntent(s, "review"); let observed: Omit<ReviewFacts, "operationId" | "at"> | undefined; let failure: string | undefined;
 	const dispatch = provider.kind === "gha";
 	await operate(session, ctx, intent,
@@ -247,7 +248,7 @@ export async function reviewLifecycle(session: DevelopmentSession, ctx: Extensio
 				if (out.kind === "failed") { failure = out.reason; return receipt(intent, out.externalId, session.now(), "failed"); }
 				observed = out.facts; return receipt(intent, out.externalId, session.now());
 			}
-			const result = await reviewFacts(session, ctx, reserved, intent, model); observed = result.facts; return receipt(intent, result.externalId, session.now());
+			const result = await reviewFacts(session, ctx, reserved, intent, reviewer); observed = result.facts; return receipt(intent, result.externalId, session.now());
 		});
 	if (failure) throw new Error(`La Review ${intent.id} quedó cerrada como fallida: ${failure}. Repetí /omi-work review.`);
 	if (!observed) throw new Error("Review sin hechos observados");

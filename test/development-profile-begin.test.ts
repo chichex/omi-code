@@ -4,6 +4,7 @@ import { readGit } from "../src/tui/workspace/data.ts";
 import { requestDevelopmentBegin } from "../src/tui/development-tickets.ts";
 import { agentDir } from "../src/core/paths.ts";
 import { modelProfileStore } from "../src/tui/development-profile-store.ts";
+import type { ModelProfile } from "../src/harness/model-profiles.ts";
 import { beginFixture } from "./helpers/development-begin.ts";
 
 const fast = { provider: "fast", id: "same", name: "Falso rápido" };
@@ -13,7 +14,7 @@ const another = { name: "Otro", models: { classify: { provider: careful.provider
 const request = { title: "Cambiar resultado", body: "Actualizar el resultado esperado.", reason: "Pedido nuevo" };
 type Fixture = Awaited<ReturnType<typeof beginFixture>>;
 const identity = async (f: Fixture, issue: number) => ({ commonDir: (await readGit(f.root))!.commonDir, issue, url: `https://github.com/test/repo/issues/${issue}` });
-async function catalog(f: Fixture, profiles = [normal, another], defaultProfile: string | null = normal.name) {
+async function catalog(f: Fixture, profiles: ModelProfile[] = [normal, another], defaultProfile: string | null = normal.name) {
 	await modelProfileStore(agentDir(f.home)).saveCatalog({ version: 1, defaultProfile, profiles });
 }
 async function panel(f: Fixture, issue: number) {
@@ -112,6 +113,21 @@ test("retomar un issue con perfil fijado y arranque cortado valida el perfil fij
 	await modelProfileStore(agentDir(f.home)).pinSelection(await identity(f, 42), normal);
 	await f.ask({ issue: 42, reason: "Retomar el trabajo" });
 	assert.deepEqual(f.classifiers, [fast]);
+});
+
+test("Clasificar usa el orquestador si su celda está vacía, y razona sólo con effort explícito", async t => {
+	const thinker = { provider: "thinker", id: "same", name: "Falso que razona", reasoning: true, maxTokens: 12_000 };
+	const f = await beginFixture(t, { profileModels: [fast, thinker] });
+	const orchestrated = { name: "Orquestado", orchestrator: { provider: thinker.provider, id: thinker.id, thinking: "high" as const }, models: {} };
+	await catalog(f, [normal, orchestrated], orchestrated.name);
+	await f.ask(request);
+	assert.deepEqual(f.classifiers, [thinker], "sin celda Clasificar, clasifica el orquestador y no el modelo del chat");
+	assert.deepEqual(f.classifyEfforts, ["high:12000"], "con effort, pensar y responder comparten un tope mayor, acotado al del modelo");
+	assert.match(f.remote.loaderTitles[0]!, /Orquestado.*thinker\/same/);
+	await f.openMain();
+	await catalog(f);
+	await f.ask(request);
+	assert.deepEqual(f.classifyEfforts, ["high:12000", "-"], "sin effort en el perfil, la clasificación corre sin razonamiento como siempre");
 });
 
 for (const problem of ["missing", "auth"] as const) test(`una asignación explícita ${problem} no envía a otro proveedor ni crea recursos`, async t => {
