@@ -6,7 +6,7 @@ import type { ExtensionAPI, ExtensionContext, ExtensionFactory, InlineExtension 
 import type { Runner } from "../core/exec.ts";
 import { boundedGitHubRunner } from "../harness/lifecycle-github-read.ts";
 import { canAsk } from "./questions/ask.ts";
-import { confirmationMessage, type CheckState, type ConfirmationCheck } from "./confirmation-text.ts";
+import { confirmationMessage, plain, type CheckState, type ConfirmationCheck } from "./confirmation-text.ts";
 
 export const PR_MERGE_TOOL = "omi_pr_merge";
 const GH_ENV = { GH_HOST: "github.com", GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" };
@@ -20,8 +20,6 @@ const MergedSchema = Type.Object({ state: Type.String(), headRefOid: Type.String
 const RepoSchema = Type.Object({ squashMergeAllowed: Type.Boolean(), mergeCommitAllowed: Type.Boolean(), rebaseMergeAllowed: Type.Boolean() });
 type Pull = Static<typeof PullSchema>;
 
-// Lo que llega de GitHub se muestra como texto plano: sin controles ni formato invisible.
-const plain = (value: string) => value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim();
 const detail = (stderr: string) => plain(stderr).slice(0, 300) || "sin detalle";
 const PENDING = new Set(["", "PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"]);
 const PASSED = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);

@@ -11,11 +11,14 @@ const WORD: Record<CheckState, string> = { ok: "ok", failed: "falló", running: 
 /** Lo que pide atención primero: un fallo nunca queda debajo de los verdes. */
 const ORDER: readonly CheckState[] = ["failed", "running", "unknown", "ok"];
 
+/** Lo que llega de GitHub se muestra como texto plano, en una sola línea: sin controles, saltos ni formato invisible (bidi). Un nombre no puede forjar otra fila. */
+export const plain = (value: string): string => value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim();
+
 /** Un resumen con los conteos y una fila por check, los que fallaron o siguen sin resultado primero. Que un check haya corrido bien no es una aprobación. */
 export function checkLines(checks: readonly ConfirmationCheck[]): string[] {
 	if (!checks.length) return ["Checks: ninguno informado"];
 	const summary = ORDER.flatMap((state) => { const count = checks.filter((check) => check.state === state).length; return count ? [`${count} ${WORD[state]}`] : []; }).join(" · ");
-	return [`Checks: ${summary}`, ...ORDER.flatMap((state) => checks.filter((check) => check.state === state).map((check) => `  ${MARK[state]} ${check.name} ${WORD[state]}`))];
+	return [`Checks: ${summary}`, ...ORDER.flatMap((state) => checks.filter((check) => check.state === state).map((check) => `  ${MARK[state]} ${plain(check.name) || "check"} ${WORD[state]}`))];
 }
 
 export interface ConfirmationFacts {

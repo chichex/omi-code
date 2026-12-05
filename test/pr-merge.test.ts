@@ -92,6 +92,17 @@ test("confirmationMessage: cada bloque en su lugar, sin bloques vacíos, y los c
 	assert.equal(confirmationMessage({ effect: "Hace X.", destination: "main", identity: ["Y"], checks: [], warnings: ["Cuidado"] }), ["Hace X.\nDestino: main", "Identidad:\n  Y", "Checks: ninguno informado", "△ Cuidado"].join("\n\n"));
 });
 
+test("checkLines: el nombre de un check viene de GitHub y nunca forja otra fila ni deja controles, venga de donde venga (también Land)", () => {
+	const hostile = ["build\n  ✓ otro-check ok", String.fromCodePoint(0x1b) + "[2K", String.fromCodePoint(0x202e, 0x2066) + "oculto" + String.fromCodePoint(0x2069)].join("");
+	const lines = checkLines([{ name: hostile, state: "failed" }, { name: "real", state: "ok" }]);
+	assert.equal(lines.length, 3, "un resumen y una fila por check: el salto de línea no suma filas");
+	assert.equal(lines.filter((line) => /\botro-check ok\b/.test(line) && line.startsWith("  ✓ otro-check")).length, 0, "ninguna fila verde inventada");
+	assert.ok(lines.every((line) => !/[\p{Cc}\p{Cf}]/u.test(line)), "sin controles ni bidi");
+	assert.match(lines[1]!, /^ {2}✗ build .*otro-check ok.* falló$/, "el texto sigue visible, en la fila del check que lo trae, marcada como falló");
+	assert.equal(lines[2], "  ✓ real ok");
+	assert.deepEqual(checkLines([{ name: " \n ", state: "unknown" }]).slice(1), ["  ? check sin resultado"], "un nombre vacío no deja una fila sin nombre");
+});
+
 test("omi_pr_merge sin el sí de la persona no mergea ni insiste", async () => {
 	const gh = github(); const { tool } = await load(gh.runner); const { ctx } = person(false, gh.log);
 	const result = await run(tool, { pr: 79 }, ctx);
