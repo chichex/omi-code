@@ -35,10 +35,14 @@ export function workflowToolAllowed(state: Workflow, name: string, input: Record
 	});
 }
 
-/** Lo que el harness lista en la sesión. Es lo permitido, salvo edit y write: quedan a la vista mientras la implementación
- * tenga un C por hacer, aunque ninguno esté activo. Entre el commit de un C y el step del siguiente la llamada se bloquea
- * con writeWithoutStep; quitarlas y devolverlas le cambiaba las tools al modelo dos veces por paso. */
+/** Lo que el harness lista en la sesión con un trabajo en curso; loadout() no agrega nada por su cuenta. Es lo permitido,
+ * con dos tools que quedan a la vista aunque la llamada dependa de algo más:
+ * - subagent, siempre: lo que decide es su input (roles y cantidad de escritores).
+ * - edit y write, mientras la implementación tenga un C por hacer aunque ninguno esté activo. Entre el commit de un C y el
+ *   step del siguiente la llamada se bloquea con writeWithoutStep; quitarlas y devolverlas le cambiaba las tools al modelo
+ *   dos veces por paso. */
 export function workflowToolListed(state: Workflow, name: string): boolean {
+	if (name === "subagent") return true;
 	if (WRITERS.has(name)) return implementationOpen(state) && state.steps.some((step) => step.status !== "done");
 	return workflowToolAllowed(state, name, {});
 }

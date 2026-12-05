@@ -54,7 +54,10 @@ test("development_policy edit y write se listan con un C por hacer; permitirlas 
 	}
 	// El resto del listado es lo permitido sin argumentos: nada más queda a la vista por adelantado.
 	for (const name of ["bash", "powershell", "codemode", "evil_tool", "mcp__harness_kb__guardar"]) { assert.equal(workflowToolListed(state, name), false, name); assert.equal(writeWithoutStep(state, name), "", name); }
-	for (const name of ["read", "grep", "find", "ls", "omi_workflow", "omi_ask"]) assert.equal(workflowToolListed(state, name), true, name);
+	for (const name of ["read", "grep", "find", "ls", "omi_workflow", "omi_workflow_check", "omi_workflow_inspect", "omi_workflow_lens", "omi_workflow_commit", "omi_ask"]) assert.equal(workflowToolListed(state, name), true, name);
+	// subagent se lista en toda etapa: el listado no conoce el input, y el permiso sí lo mira.
+	for (const phase of ["explore", "implement", "verify", "review"] as const) assert.equal(workflowToolListed({ ...state, phase }, "subagent"), true, phase);
+	assert.equal(workflowToolAllowed(state, "subagent", {}), false, "sin agente no corre");
 });
 
 test("development_policy las rutas de escritura no pueden escapar del checkout ni tocar metadata/secretos", () => {

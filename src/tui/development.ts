@@ -82,7 +82,7 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 			// omi_ask queda si la sesión la ofrece (sólo con TUI): el harness no la agrega por su cuenta.
 			// edit y write se listan durante toda la implementación; el C activo lo exige tool_call, no el listado.
 			const names = new Set([...originalTools, "read", "grep", "find", "ls", "subagent", ...WORKFLOW_TOOLS]);
-			pi.setActiveTools([...names].filter((name) => name === "subagent" || WORKFLOW_TOOLS.includes(name) || (session.state ? workflowToolListed(session.state, name) : ["read", "grep", "find", "ls", ASK_TOOL].includes(name))));
+			pi.setActiveTools([...names].filter((name) => session.state ? workflowToolListed(session.state, name) : ["read", "grep", "find", "ls", ASK_TOOL, "subagent", ...WORKFLOW_TOOLS].includes(name)));
 		};
 		session.onChange = loadout;
 		const setup = registerConfigSetup(pi, session, config, { profiles, detected: (root) => onboarding.detected(root) }, { ...deps, background, onSaved: (ctx) => { profileState.update(ctx); background(chat.apply(ctx, "foundations")); } }, loadout);

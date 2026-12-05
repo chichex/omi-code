@@ -23,9 +23,10 @@ test("development_flow entre pasos: edit y write siguen listadas, la llamada se 
 	assert.deepEqual(listed(), [...WRITERS]);
 	for (const name of WRITERS) assert.deepEqual(await call(name), blocked(name, "C1"));
 	const loadout = [...f.activeTools()];
+	assert.ok(loadout.includes("subagent"), "subagent sigue en el listado");
 
-	for (const [index, id] of ["C1", "C2"].entries()) {
-		const testPath = index ? "other-test.cjs" : "test.cjs", valuePath = index ? "other.cjs" : "value.cjs", command = `node ${testPath}`;
+	const runStep = async (id: string, testPath: string, valuePath: string) => {
+		const command = `node ${testPath}`;
 		await f.action({ action: "step", id });
 		assert.deepEqual(f.activeTools(), loadout, `activar ${id} no cambia el listado`);
 		await f.write(testPath, `require("node:assert/strict").equal(require("./${valuePath}"), 2);\n`);
@@ -33,11 +34,13 @@ test("development_flow entre pasos: edit y write siguen listadas, la llamada se 
 		await f.write(valuePath, "module.exports = 2;\n");
 		await f.invoke("omi_workflow_check", { kind: "green", command, stepId: id });
 		await f.invoke("omi_workflow_commit", { stepId: id, paths: [testPath, valuePath], message: `fix: paso ${id}` });
-		if (index) break;
-		// Entre el commit de C1 y el step de C2: el mismo listado, sin edición posible.
-		assert.deepEqual(f.activeTools(), loadout, "commitear C1 no cambia el listado");
-		for (const name of WRITERS) assert.deepEqual(await call(name), blocked(name, "C2"));
-	}
+	};
+
+	await runStep("C1", "test.cjs", "value.cjs");
+	// Entre el commit de C1 y el step de C2: el mismo listado, sin edición posible.
+	assert.deepEqual(f.activeTools(), loadout, "commitear C1 no cambia el listado");
+	for (const name of WRITERS) assert.deepEqual(await call(name), blocked(name, "C2"));
+	await runStep("C2", "other-test.cjs", "other.cjs");
 
 	assert.equal((await f.state()).phase, "verify");
 	assert.deepEqual(listed(), [], "Verificar no las lista: sin C por hacer no hay nada que editar");
