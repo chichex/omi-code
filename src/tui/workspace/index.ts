@@ -14,7 +14,7 @@ import { transcriptRoots, workspaceEditor, workspaceFooter, workspaceHeader, wor
 import { actionsDetail, branchPrDetail, contextDetail, resourcesDetail, subagentsDetail, workspaceDetail, type InfoDetail } from "./details.ts";
 import { changesOffset, changesPinnedRows, changesViewLines, githubViewLines, type GithubView } from "./read-views.ts";
 import { omiViewLines } from "./omi-view.ts";
-import { profilesViewLines } from "./profiles-view.ts";
+import { profilesFocus, profilesViewLines } from "./profiles-view.ts";
 import { WORKSPACE_VIEWS, type WorkspaceView } from "./navigation.ts";
 import { ACTION_GROUPS, readActionRuns, type ActionGroup, type ActionState } from "./github-actions.ts";
 import { workspaceSidebar } from "./sidebar.ts";
@@ -350,12 +350,15 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			if (data === "f") { editFoundations(); return true; }
 			return false;
 		}, changed, () => rows() - 6);
+		// Cuál perfil se ve cuando no entran todos; undefined: el de la sesión. Sólo cambia lo que se muestra, nunca una selección.
+		let profilesFocusAt: number | undefined;
 		const profilesPane = new ReadView((width) => {
 			const file = ctx.sessionManager.getSessionFile();
-			return profilesViewLines(theme(), file ? sessionProfileView(file) : undefined, width, file ? profileViewError(file) : undefined);
+			return profilesViewLines(theme(), file ? sessionProfileView(file) : undefined, width, file ? profileViewError(file) : undefined, profilesFocusAt);
 		}, (data) => {
-			if (matchesKey(data, "escape")) { switchView("omi"); return true; }
+			if (matchesKey(data, "escape")) { profilesFocusAt = undefined; switchView("omi"); return true; }
 			const file = ctx.sessionManager.getSessionFile();
+			if (matchesKey(data, "left") || matchesKey(data, "right")) { profilesFocusAt = profilesFocus(file ? sessionProfileView(file) : undefined, profilesFocusAt, matchesKey(data, "left") ? -1 : 1); changed(); return true; }
 			if (data === "r") { if (file) pi.events.emit(PROFILE_REFRESH_EVENT, { sessionFile: file }); return true; }
 			if (matchesKey(data, "return")) { void openProfiles(); return true; }
 			return false;

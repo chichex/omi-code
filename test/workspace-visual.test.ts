@@ -358,8 +358,10 @@ test("workspace_Perfiles abre sólo desde OMI, explica las selecciones y vuelve 
 	ui.emitSession("ui_prompt_start"); assert.equal(ui.terminal("P"), undefined, "un diálogo recibe la tecla"); assert.equal(ui.terminal("p"), undefined, "un diálogo recibe ambas teclas"); assert.match(screen(), /\[1 Chat\]/); assert.doesNotMatch(screen(), /PERFILES DE MODELOS/); ui.emitSession("ui_prompt_end");
 	await ui.command("omi-platform");
 	assert.deepEqual(ui.terminal("P"), { consume: true });
-	assert.match(screen(), /PERFILES DE MODELOS/); assert.match(screen(), /Rápido ★\s+│ Cuidadoso ▸/); assert.match(screen(), /Orquestador\s+│ sonnet-5-5 · medium\s+│ ·/); assert.match(screen(), /Predeterminado de esta máquina: Rápido/);
-	assert.match(screen(), /Esta sesión: Cuidadoso · elegido acá/); assert.match(screen(), /Trabajo activo: ningún perfil · fijado/); assert.match(screen(), /Un trabajo nuevo fija/);
+	assert.match(screen(), /PERFILES DE MODELOS/); assert.match(screen(), /Rápido ★\s+│ Cuidadoso ▸/); assert.match(screen(), /Orquestador\s+│ sonnet-5-5 · medium\s+│ ·/); assert.match(screen(), /Predeterminado\s+Rápido · de esta máquina/);
+	assert.match(screen(), /Esta sesión\s+Cuidadoso · elegido acá/); assert.match(screen(), /Trabajo activo\s+ningún perfil · fijado/); assert.match(screen(), /Un trabajo nuevo fija/);
+	assert.match(screen(), /△ Difieren: el trabajo conserva «ningún perfil»/, "la sesión y el trabajo fijado difieren y la vista lo explica");
+	assert.ok(screen().indexOf("Esta sesión") < screen().indexOf("Orquestador"), "el estado va antes de la grilla");
 	let refresh: unknown; const unsubscribeRefresh = ui.events.on(PROFILE_REFRESH_EVENT, event => { refresh = event; });
 	ui.input("r"); assert.deepEqual(refresh, { sessionFile }, "r recarga los perfiles desde la subvista"); unsubscribeRefresh();
 	let edit: unknown; const unsubscribe = ui.events.on(PROFILE_EDIT_EVENT, event => { edit = event; });
@@ -535,6 +537,30 @@ test("workspace_Enter abre archivos nuevos, confirma sensibles y vuelve a Cambio
 	ui.approve(); ui.input("\r"); await waitFor(/SENSITIVE_PREVIEW_ONLY/); assert.equal(ui.confirmations.length, 2);
 	assert.match(screen(), /Cambios locales/); assert.doesNotMatch(screen(), /¿Qué hacemos en/);
 	assert.equal(ui.chat.children.length, 0, "la previsualización nunca entra en la conversación");
+});
+
+test("workspace_Perfiles a 80×24 con muchos perfiles: el estado primero, un perfil legible y ← → recorren los demás sin editar ni reasignar", async (t) => {
+	const home = await tempDir(t), sessionFile = join(home, "profiles-narrow.jsonl"), ui = await visualHarness(home, { sessionFile }); t.after(ui.stop);
+	const cell = { provider: "anthropic", id: "claude-sonnet-5-5", thinking: "medium" } as const;
+	const profiles = Array.from({ length: 9 }, (_, index) => ({ name: `Perfil${index + 1}`, orchestrator: cell, models: {} }));
+	storeProfileView(sessionFile, { catalog: { version: 1, defaultProfile: "Perfil1", profiles }, session: { explicit: "Perfil3", effective: "Perfil3" }, work: { selection: profiles[0]! } });
+	ui.events.emit(PROFILE_EVENT, { sessionFile });
+	await ui.command("omi-platform"); assert.deepEqual(ui.terminal("P"), { consume: true });
+	const frame = (): string[] => ui.frame(80, 24).lines.map(stripTerminalSequences).map((line) => line.trimEnd());
+	const shown = (): string => frame().join("\n").replace(/[ \t]+/g, " ");
+	assert.match(shown(), /Esta sesión Perfil3 · elegido acá/); assert.match(shown(), /Trabajo activo Perfil1 · fijado/); assert.match(shown(), /△ Difieren/); assert.match(shown(), /Perfil 3 de 9 · ← → recorrer/);
+	const column = (): string => frame().find((line) => line.includes("│"))!;
+	assert.match(column(), /│ Perfil3 ▸/, "la grilla muestra un solo perfil, el de la sesión"); assert.equal(column().split("│").length, 2); assert.ok(frame().every((line) => visibleWidth(line) <= 80));
+	let edits = 0; const off = ui.events.on(PROFILE_EDIT_EVENT, () => { edits++; });
+	for (let i = 0; i < 8; i++) ui.input("\x1b[C");
+	assert.match(shown(), /Perfil 9 de 9/); assert.match(column(), /│ Perfil9/, "→ recorre hasta el último y no se pasa");
+	for (let i = 0; i < 12; i++) ui.input("\x1b[D");
+	assert.match(shown(), /Perfil 1 de 9/); assert.match(column(), /│ Perfil1 ★/, "← vuelve al primero, con la marca de predeterminado");
+	ui.input("\x1b[C"); ui.input("\x1b[C"); assert.match(column(), /│ Perfil3 ▸/);
+	assert.equal(edits, 0, "recorrer no edita ni asigna nada");
+	ui.input("\x1b[6~"); assert.match(shown(), /Review local/, "con PgDn se alcanza el final de la grilla"); ui.input("\x1b[5~");
+	ui.input("\r"); assert.equal(edits, 1, "Enter sigue abriendo la tabla editable"); off();
+	ui.input("\x1b"); assert.match(shown(), /PROYECTO OMI/); assert.deepEqual(ui.terminal("P"), { consume: true }); assert.match(column(), /│ Perfil3 ▸/, "al volver a entrar, arranca otra vez en el perfil de la sesión");
 });
 
 test("workspace_barras sólidas: ancho y pista constante, también sin dato o en tema claro", () => {
