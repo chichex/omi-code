@@ -1044,4 +1044,10 @@ test("design/README.md documenta el vocabulario visual común del runtime (#122)
 	}
 	assert.match(readme, /Push \+ PR draft no incluye merge/); assert.match(readme, /el color nunca es la única señal/i);
 	assert.match(readme, /80 × 24/); assert.match(readme, /Requiere tu intervención/);
+	// El HTML no cambió en #122: lo que sólo hace el runtime se describe en su contrato y no como si la maqueta lo tuviera.
+	const from = readme.indexOf("## Lenguaje visual común"), to = readme.indexOf("## Qué revisar"); assert.ok(from > 0 && to > from);
+	const contract = readme.slice(from, to), maqueta = readme.slice(0, from) + readme.slice(to);
+	for (const claim of [/Sin vincular \(opcional\)/, /agrupa los archivos por carpeta/, /el archivo queda fijo arriba/]) {
+		assert.match(contract, claim, `el contrato del runtime no dice ${claim}`); assert.doesNotMatch(maqueta, claim, `la maqueta no tiene ${claim}: no se actualizó su HTML`);
+	}
 });

@@ -73,7 +73,7 @@ function foundationsLines(t: Theme, view: FoundationsView | undefined, width: nu
 	for (const row of view.policies) lines.push(...labeled(t, row.label, `${permission(t, row.mode)} ${muted(t, `· ${row.text}.`)}`, width));
 	lines.push(...hang(muted(t, "Push + PR draft no incluye merge: mergear es Land, con su propio permiso."), width));
 	const [head, ...patterns] = view.rules;
-	lines.push("", ...wrapped([head!], width).map((line) => t.bold(line)), ...wrapped(patterns, width));
+	if (head !== undefined) lines.push("", ...wrapped([head], width).map((line) => t.bold(line)), ...wrapped(patterns, width));
 	const warn = (symbol: string, value: string) => wrapped([`${symbol} ${value}`], width).map((line) => t.fg("warning", line));
 	if (view.notice) lines.push(...warn(SEMANTICS.attention.symbol, `Aviso: ${view.notice}`));
 	if (view.motive) lines.push(...warn(SEMANTICS.attention.symbol, `Motivo: ${view.motive}`));
@@ -121,7 +121,7 @@ export function omiViewLines(t: Theme, snapshot: OmiSnapshot, width: number): st
 	// Sin datos, cada sección dice por qué; con datos, cada una muestra lo suyo.
 	const rows = (build: (shown: ConfigSnapshot) => string[]) => config?.status === "ready" ? build(config.snapshot) : wrapped([waiting(config, session)], width);
 	// El vínculo es opcional y se dice una sola vez, en Proyecto: sólo mientras se consulta o si hubo un error se deja el aviso de faltantes.
-	const linkSaid = !project && !error && at !== undefined;
+	const checked = at !== undefined; const linkSaid = !project && !error && checked;
 
 	lines.push(...heading(`FALTA CONFIGURAR${ready ? ` · ${age(ready.at, now)}${ready.refreshing ? " · actualizando…" : ""}` : ""}`));
 	if (ready?.error) lines.push(...wrapped([`No se pudo actualizar: ${ready.error}. Se muestra la lectura anterior.`], width).map((line) => t.fg("warning", line)));
@@ -139,7 +139,7 @@ export function omiViewLines(t: Theme, snapshot: OmiSnapshot, width: number): st
 			if (!serviceEnvironments.length) lines.push(...wrapped(["  Sin ambientes informados."], width).map((line) => t.fg("muted", line)));
 		}
 	} else if (!error) {
-		lines.push(...hang(at
+		lines.push(...hang(checked
 			? `${mark(t, "empty", "Sin proyecto OMI vinculado")} ${muted(t, "· opcional: Ship sólo propone destinos OMI si lo vinculás. Usá omi init para vincularlo.")}`
 			: mark(t, "loading", "Consultando vínculo y ambientes OMI…"), width));
 	}

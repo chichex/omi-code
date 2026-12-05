@@ -131,7 +131,7 @@ test("Perfiles: el perfil efectivo de la sesión y el fijado del trabajo van ant
 	const none = lowerCase(profilesViewLines(plainTheme, { ...differ, work: { selection: null } }, 132).join(" ")); assert.match(none, /Difieren: el trabajo conserva «ningún perfil»/, "fijar ningún perfil también es distinto de la sesión");
 	for (const work of [undefined, { selection: undefined }]) assert.doesNotMatch(lowerCase(profilesViewLines(plainTheme, { ...differ, work }, 132).join(" ")), /Difieren/, "sin trabajo o legado no se inventa una diferencia");
 	const colored = profilesViewLines(tonedTheme, differ, 300).join("\n");
-	assert.match(colored, /<warning>△ Difieren/); assert.match(colored, /<dim>– no hay un trabajo|<warning>△ Difieren/);
+	assert.match(colored, /<warning>△ Difieren/);
 	assert.match(profilesViewLines(tonedTheme, { ...differ, work: undefined }, 300).join("\n"), /<dim>– no hay un trabajo del harness en esta sesión<\/dim>/, "no aplica");
 	assert.match(profilesViewLines(tonedTheme, { ...differ, work: { selection: undefined } }, 300).join("\n"), /<muted>\? sin selección guardada · legado<\/muted>/, "desconocido");
 	assert.match(profilesViewLines(tonedTheme, undefined, 132, "falló").join("\n"), /<error>✗ No se pudieron leer los perfiles: falló\. r vuelve a intentar\.<\/error>/, "un fallo de lectura no se confunde con no tener datos");
@@ -147,7 +147,8 @@ test("Perfiles: si no entran todos, un perfil legible a la vez con ← → para 
 			const plain = lines.map(stripTerminalSequences); const header = plain.filter((line) => line.includes("│"));
 			assert.equal(header.length, 8, "el encabezado y las siete filas, cada una con una sola columna"); assert.ok(header.every((line) => line.split("│").length === 2), `${width} #${focus}: una sola columna\n${plain.join("\n")}`);
 			assert.match(header[0]!, new RegExp(`│ P${focus + 1}\\b`)); assert.match(lowerCase(plain.join(" ")), new RegExp(`Perfil ${focus + 1} de 9`));
-			assert.match(header[0]!, focus === 0 ? /P1 ★/ : focus === 8 ? /P9 ▸/ : /P\d\s*$|P\d\s+│?/, "las marcas siguen: ★ predeterminado, ▸ esta sesión");
+			assert.match(header[0]!, focus === 0 ? /P1 ★/ : focus === 8 ? /P9 ▸/ : /P\d/, "las marcas siguen: ★ predeterminado, ▸ esta sesión");
+			if (focus > 0 && focus < 8) assert.doesNotMatch(header[0]!, /★|▸/, `${width} #${focus}: un perfil que no es el predeterminado ni el de la sesión no lleva marca`);
 			const all = lowerCase(plain.join(" ")); assert.match(all, /← → recorrer/); assert.match(all, /★ predeterminado/); assert.match(all, /▸ esta sesión/); assert.match(all, /· hereda del orquestador/);
 		}
 	}

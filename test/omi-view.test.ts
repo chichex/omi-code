@@ -365,4 +365,8 @@ test("omi_view: «sin proyecto OMI vinculado» se dice una sola vez y es opciona
 	const loading = omiViewLines(theme, { project: undefined, services: [], environments: [], error: undefined, at: undefined, now: 3000, pin: undefined, config: view({ detection: { ...linked, omi: null } }), session: true }, 132).map((line) => stripTerminalSequences(line).trimEnd());
 	assert.match(prose(loading), /… Consultando vínculo y ambientes OMI…/);
 	assert.match(prose(section(loading, "FALTA CONFIGURAR")), /Proyecto OMI · opcional/, "mientras no se sabe si hay vínculo, se conserva el aviso");
+	// Consultado a las 0 ms sigue siendo consultado: FALTA CONFIGURAR y PROYECTO OMI usan el mismo criterio, así que el vínculo opcional se dice una vez, ni cero ni dos.
+	const atZero = omiViewLines(theme, { project: undefined, services: [], environments: [], error: undefined, at: 0, now: 3000, pin: undefined, config: view({ detection: { ...linked, omi: null } }), session: true }, 132).map((line) => stripTerminalSequences(line).trimEnd());
+	assert.equal((prose(atZero).match(/Sin proyecto OMI vinculado/g) ?? []).length, 1, prose(atZero)); assert.doesNotMatch(prose(atZero), /Consultando/);
+	assert.doesNotMatch(prose(section(atZero, "FALTA CONFIGURAR")), /Proyecto OMI/, "ya consultado: lo opcional no figura como faltante");
 });

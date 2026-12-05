@@ -136,8 +136,8 @@ for (const name of ["dark", "light"] as const) test(`aprobación: geometría, sc
 	modal.handleInput("\x1b[F"); const last = fits(72); assert.match(plain(last), /LINE_79/);
 	for (const [width, height] of [[132, 40], [72, 24], [64, 24], [66, 24], [99, 32], [36, 16], [132, 40]]) { rows = height!; fits(width!); }
 	// Volver al principio da la misma vista; únicamente el contador de lo leído (estado del aviso) puede haber avanzado.
-	const unread = (text: string) => text.replace(/ · Leído \d+\/\d+/, "");
-	rows = 24; modal.handleInput("\x1b[H"); assert.equal(unread(plain(fits(72))), unread(plain(first)));
+	const withoutReadCount = (text: string) => text.replace(/ · Leído \d+\/\d+/, "").replace(/^│ (?:△ Falta|✓ Todo leído)[^\n]*$/m, "");
+	rows = 24; modal.handleInput("\x1b[H"); assert.equal(withoutReadCount(plain(fits(72))), withoutReadCount(plain(first)));
 	modal.handleInput("\x1b[6~"); assert.notEqual(plain(fits(72)), plain(first));
 	modal.handleMouse({ type: "wheel", wheelDelta: 10000 } as never); assert.match(plain(fits(72)), /LINE_79/);
 	assert.equal(result, undefined, "revisar y navegar no decide");
@@ -163,7 +163,7 @@ test("aprobación: el resumen empieza por el efecto, el destino y la identidad e
 	assert.ok(summary.lines.some((l) => /^Objetivo: Entender la propuesta antes de autorizar$/.test(l.text)), "lo demás del resumen sigue");
 });
 
-const readState = (lines: string[]) => ({ subtitle: lines.find((l) => /Resumen|Enfoque|Alcance|Pasos|Pruebas|Inferencias|Spec|Autorización|Fuente/.test(l) && /Leído/.test(l)) ?? "", all: lines.join("\n") });
+const readState = (lines: string[]) => ({ subtitle: lines.find((l) => /Leído \d+\//.test(l)) ?? "", all: lines.join("\n") });
 test("aprobación: avisa cuánto se leyó y qué falta, sin exigirlo para aprobar", () => {
 	for (const name of ["dark", "light"] as const) {
 		const state = proposal(true); state.recipe!.cases[0]!.command = Array.from({ length: 60 }, (_, i) => `LINE_${i}`).join("\n");
@@ -191,6 +191,29 @@ test("aprobación: con todo leído lo dice, y en terminales bajas el aviso se re
 	rows = 16; const low = new ApprovalReview({ document: doc, theme: () => getThemeByName("dark")!, rows: () => rows, redraw() {}, done() {} });
 	const small = plain(low.render(80)); assert.match(small, /Leído \d+\/9/); assert.doesNotMatch(small, /Falta leer|Todo leído/, "con poca altura no se gasta una fila de pie");
 	assert.ok(low.render(80).length <= Math.floor(rows * .9));
+});
+
+// #122 (lentes): el pie y el subtítulo cuentan lo mismo en el mismo cuadro, y una lista de pendientes que no entra dice cuántas más faltan.
+test("aprobación: el aviso de lectura coincide con el subtítulo en el mismo cuadro y no corta nombres", () => {
+	const doc = approvalDocument(proposal(true)); const total = doc.sections.length;
+	for (const name of ["dark", "light"] as const) {
+		const open = (document: typeof doc) => new ApprovalReview({ document, theme: () => getThemeByName(name)!, rows: () => 30, redraw() {}, done() {} });
+		// Una sola sección que entra: el primer cuadro ya la da por leída, en el pie y en el subtítulo.
+		const single = plain(open({ ...doc, sections: doc.sections.slice(0, 1) }).render(80));
+		assert.match(single, /Leído 1\/1/); assert.match(single, /✓ Todo leído/); assert.doesNotMatch(single, /Falta leer|Faltan/, "no dice que falta lo que acaba de contar como leído");
+		for (const width of [132, 80, 64, 36]) {
+			const lines = plain(open(doc).render(width)).split("\n"); const notice = lines.find((line) => /Falta leer|Faltan/.test(line))!;
+			assert.ok(notice, `${width}: hay un aviso de lectura`); assert.ok(visibleWidth(notice) <= width, `${width}: el aviso entra`); assert.doesNotMatch(notice, /…/, `${width}: ningún nombre se corta con puntos suspensivos\n${notice}`);
+			const named = doc.sections.filter((section) => notice.includes(section.title)).length, more = Number(/\+(\d+) más/.exec(notice)?.[1] ?? 0), count = /Faltan (\d+) de (\d+)/.exec(notice);
+			const missing = count ? Number(count[1]) : named + more;
+			const subtitle = lines.find((line) => /Leído \d+\//.test(line));
+			if (subtitle) assert.equal(missing, total - Number(/Leído (\d+)\//.exec(subtitle)![1]), `${width}: el pie y el subtítulo cuentan lo mismo\n${notice}\n${subtitle}`);
+			assert.ok(more > 0 || count, `${width}: los títulos no entran todos: dice cuántas más faltan`);
+		}
+		// Si la lista entra, se nombran todas las que faltan y no se dice «+N más».
+		const short = plain(open({ ...doc, sections: doc.sections.slice(0, 4) }).render(80));
+		assert.match(short, /△ Falta leer: Enfoque y riesgos, Alcance, Pasos C \/ casos D\s*│/); assert.doesNotMatch(short, /\+\d+ más/);
+	}
 });
 
 test("aprobación: Ctrl+S explícito aprueba, Esc/Ctrl+C/cierre cancelan una sola vez", () => {
