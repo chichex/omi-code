@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createWorkflow, recipeApprovalHash } from "../src/harness/state.ts";
 import type { Evidence, Recipe } from "../src/harness/model.ts";
-import { workflowToolAllowed, workflowWritePath } from "../src/harness/permissions.ts";
+import { workflowToolAllowed, workflowToolListed, workflowWritePath, writeWithoutStep } from "../src/harness/permissions.ts";
 import { developmentProgress, developmentInstructions } from "../src/tui/development-view.ts";
 
 function workflow() {
@@ -28,6 +28,36 @@ test("development_policy los escritores no superan el tope de la receta aunque e
 	assert.equal(workflowToolAllowed(state, "write", {}), true);
 	assert.equal(workflowToolAllowed({ ...state, approval: null }, "write", {}), false);
 	for (const name of ["mcp__harness_kb__guardar", "mcp__harness_kb__borrar"]) assert.equal(workflowToolAllowed(state, name, { producto: "repo", tipo: "perillas" }), false, `${name}: Foundations lo edita una persona`);
+});
+
+test("development_policy edit y write se listan con un C por hacer; permitirlas sigue pidiendo el C activo", () => {
+	const state = workflow();
+	state.recipe = { classification: { type: "add", size: "small", risk: "low", riskAreas: [], causeKnown: true }, objective: "Cambio", approach: "Modificar", scope: [], outOfScope: [], cases: [{ id: "D1", description: "Funciona", command: "npm test" }], lenses: [], executor: { mode: "inline", writers: 0 }, route: "direct" };
+	const step = (id: string, status: "pending" | "active" | "done") => ({ id, title: id, cases: ["D1"], status, red: null, green: null, commit: null });
+	state.phase = "implement"; state.steps = [step("C1", "done"), step("C2", "pending"), step("C3", "pending")];
+	state.approval = { sourceHash: state.source.hash, recipeHash: recipeApprovalHash(state), at: "now" };
+	for (const name of ["edit", "write"]) {
+		assert.equal(workflowToolListed(state, name), true, `${name}: entre pasos se lista`);
+		assert.equal(workflowToolAllowed(state, name, {}), false, `${name}: entre pasos no corre`);
+		assert.match(writeWithoutStep(state, name), new RegExp(`^Harness: ${name} necesita un C activo\\. Llamá omi_workflow con action step e id C2 y repetí la llamada`));
+		const active = { ...state, steps: [step("C1", "done"), step("C2", "active"), step("C3", "pending")] };
+		assert.equal(workflowToolListed(active, name), true); assert.equal(workflowToolAllowed(active, name, {}), true);
+		assert.equal(writeWithoutStep(active, name), "", "permitida: no hay motivo de bloqueo");
+		// Lo que cierra la implementación también las saca del listado: no alcanza con estar en la etapa.
+		for (const [why, closed] of Object.entries({ "sin aprobación": { ...state, approval: null }, pausado: { ...state, status: "paused" as const }, esperando: { ...state, status: "waiting" as const },
+			"sin C por hacer": { ...state, steps: [step("C1", "done")] }, "sin pasos": { ...state, steps: [] } })) {
+			assert.equal(workflowToolListed(closed, name), false, `${name}: ${why}`); assert.equal(workflowToolAllowed(closed, name, {}), false, `${name}: ${why}`);
+			assert.equal(writeWithoutStep(closed, name), "", `${name}: ${why} conserva el motivo general`);
+		}
+		for (const phase of ["explore", "decide", "recipe", "diagnose", "spec", "approve", "verify", "pr", "review", "land", "ship", "delivered", "done", "closed"] as const)
+			assert.equal(workflowToolListed({ ...state, phase }, name), false, `${name}: ${phase} no la lista`);
+	}
+	// El resto del listado es lo permitido sin argumentos: nada más queda a la vista por adelantado.
+	for (const name of ["bash", "powershell", "codemode", "evil_tool", "mcp__harness_kb__guardar"]) { assert.equal(workflowToolListed(state, name), false, name); assert.equal(writeWithoutStep(state, name), "", name); }
+	for (const name of ["read", "grep", "find", "ls", "omi_workflow", "omi_workflow_check", "omi_workflow_inspect", "omi_workflow_lens", "omi_workflow_commit", "omi_ask"]) assert.equal(workflowToolListed(state, name), true, name);
+	// subagent se lista en toda etapa: el listado no conoce el input, y el permiso sí lo mira.
+	for (const phase of ["explore", "implement", "verify", "review"] as const) assert.equal(workflowToolListed({ ...state, phase }, "subagent"), true, phase);
+	assert.equal(workflowToolAllowed(state, "subagent", {}), false, "sin agente no corre");
 });
 
 test("development_policy las rutas de escritura no pueden escapar del checkout ni tocar metadata/secretos", () => {
@@ -135,6 +165,12 @@ test("development_policy Implementar anticipa el replan: el checkout limpio ante
 	const text = developmentInstructions({ ...workflow(), phase: "implement" });
 	assert.match(text, /Si a mitad de un paso aparece algo fuera de la receta que cambia el alcance, primero dejá el checkout limpio: commiteá el paso con sus verdes o deshacé sus cambios con edit/);
 	assert.match(text, /Después pedí el acuerdo con agreed sin quote y replan:true/);
+});
+
+test("development_policy Implementar dice que edit y write piden un C activo y que entre pasos alcanza con step", () => {
+	const text = developmentInstructions({ ...workflow(), phase: "implement" });
+	assert.match(text, /Usá step para activar uno\. edit y write sólo corren con un C activo: entre el commit de un C y el step del siguiente se rechazan, y alcanza con activar el paso; no es un error ni una decisión de la persona\./);
+	for (const phase of ["explore", "verify", "review"] as const) assert.doesNotMatch(developmentInstructions({ ...workflow(), phase }), /sólo corren con un C activo/, phase);
 });
 
 test("development_policy Verificar dice qué bloquea y qué es aviso, y que accept-risk lo usa una persona", () => {

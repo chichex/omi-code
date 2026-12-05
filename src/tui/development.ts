@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
 import type { Io } from "../cli/io.ts";
 import { isInside } from "../core/files.ts";
-import { ASK_TOOL, workflowToolAllowed, workflowWritePath, WORKFLOW_TOOLS } from "../harness/permissions.ts";
+import { ASK_TOOL, workflowToolAllowed, workflowToolListed, workflowWritePath, writeWithoutStep, WORKFLOW_TOOLS } from "../harness/permissions.ts";
 import { afterDraft } from "../harness/execution-scope.ts";
 import { afterDraftToolBlock, afterDraftUserBash } from "../harness/after-draft-guide.ts";
 import { referenceDigest } from "../harness/references.ts";
@@ -80,8 +80,10 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 			if (!session.state && !session.lockedReason) { held.release(); return; }
 			const originalTools = held.hold();
 			// omi_ask queda si la sesión la ofrece (sólo con TUI): el harness no la agrega por su cuenta.
+			// edit y write se listan mientras la implementación esté abierta (trabajo activo, receta aprobada) y quede un C por
+			// hacer; el C activo lo exige tool_call, no el listado. En waiting o paused salen, como antes.
 			const names = new Set([...originalTools, "read", "grep", "find", "ls", "subagent", ...WORKFLOW_TOOLS]);
-			pi.setActiveTools([...names].filter((name) => name === "subagent" || WORKFLOW_TOOLS.includes(name) || (session.state ? workflowToolAllowed(session.state, name, {}) : ["read", "grep", "find", "ls", ASK_TOOL].includes(name))));
+			pi.setActiveTools([...names].filter((name) => session.state ? workflowToolListed(session.state, name) : ["read", "grep", "find", "ls", ASK_TOOL, "subagent", ...WORKFLOW_TOOLS].includes(name)));
 		};
 		session.onChange = loadout;
 		const setup = registerConfigSetup(pi, session, config, { profiles, detected: (root) => onboarding.detected(root) }, { ...deps, background, onSaved: (ctx) => { profileState.update(ctx); background(chat.apply(ctx, "foundations")); } }, loadout);
@@ -230,7 +232,7 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 			if (!session.state && !session.lockedReason) return;
 			if (session.lockedReason && !["read", "grep", "find", "ls", ASK_TOOL, ...WORKFLOW_TOOLS].includes(event.toolName)) return { block: true, reason: session.lockedReason };
 			// Después del draft, omi_workflow_check tampoco corre: el motivo manda a los comandos /omi-work de la persona.
-			if (session.state && !workflowToolAllowed(session.state, event.toolName, event.input)) return { block: true, reason: afterDraft(session.state) ? afterDraftToolBlock(session.state, event.toolName) : `Harness: ${event.toolName} no está habilitada en esta etapa. Usá omi_workflow y omi_workflow_check; no eludas la receta, evidencia ni permisos.` };
+			if (session.state && !workflowToolAllowed(session.state, event.toolName, event.input)) return { block: true, reason: afterDraft(session.state) ? afterDraftToolBlock(session.state, event.toolName) : writeWithoutStep(session.state, event.toolName) || `Harness: ${event.toolName} no está habilitada en esta etapa. Usá omi_workflow y omi_workflow_check; no eludas la receta, evidencia ni permisos.` };
 			if (session.state && event.toolName === "read" && typeof event.input.path === "string") {
 				try {
 					const path = await realpath(resolve(session.state.checkout.root, event.input.path.replace(/^@/, "")));

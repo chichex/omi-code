@@ -17,6 +17,7 @@ import { pushPostPrCorrection, acceptCorrectionPush, reconcileCorrectionPush, cl
 import { reconcilePushByRemote } from "../src/harness/push-reconcile.ts";
 import { adoptPostPrWorkflow, preparePostPrCorrection, activatePostPrCorrection, verifyPostPrCorrection, retryPostPrCorrection } from "../src/harness/lifecycle-corrections.ts";
 import { SECURITY_ACCEPTED_REPEAT } from "../src/harness/security-convergence.ts";
+import { workflowToolAllowed, workflowToolListed, writeWithoutStep } from "../src/harness/permissions.ts";
 const at = "2026-01-01T00:00:00Z", repo = "acme/app", base = "a".repeat(40), head = "b".repeat(40), nextHead = "d".repeat(40), fingerprint = "c".repeat(64), nextFingerprint = "e".repeat(64);
 const plan: Plan = { classification: { type: "add", size: "small", risk: "low", riskAreas: [], causeKnown: true }, objective: "Feature", approach: "Extend", scope: ["app"], outOfScope: ["new functionality"], cases: [{ id: "D1", description: "works", command: "npm test" }], lenses: [], executor: { mode: "inline", writers: 0 } };
 const send = (r: WorkflowV2, event: Parameters<typeof transition>[1]) => transition(r, event, at);
@@ -56,6 +57,25 @@ function verified() {
  return r;
 }
 const corrected = () => ({ ...subject(), id: "subject2", headSha: nextHead, contentHash: nextFingerprint });
+
+test("PR adoptado: edit y write se listan con la corrección en coding y su C por hacer; correrlas pide el C activo", () => {
+ const view = (r: WorkflowV2) => ["edit", "write"].map(name => [workflowToolListed(r, name), workflowToolAllowed(r, name, {}), writeWithoutStep(r, name)]);
+ const same = (r: WorkflowV2, listed: boolean, allowed: boolean, why: (name: string) => string, message: string) => assert.deepEqual(view(r), ["edit", "write"].map(name => [listed, allowed, why(name)]), message);
+ const none = () => "";
+ // En Review, con el PR adoptado y sin corrección: nada que editar.
+ same(reviewing(), false, false, none, "review");
+ const planned = preparePostPrCorrection(reviewing(), proposal(reviewing())); same(planned, false, false, none, "corrección planned sin reserva");
+ // La corrección autorizada agrega su C pendiente: a la vista, y el bloqueo nombra ese C.
+ const r = coding(), step = r.steps.at(-1)!; assert.equal(r.phase, "implement"); assert.equal(step.status, "pending"); assert.equal(step.id, "C2");
+ same(r, true, false, name => `Harness: ${name} necesita un C activo. Llamá omi_workflow con action step e id C2 y repetí la llamada: no es un error ni una decisión de la persona.`, "coding con C pendiente");
+ same(send(r, { type: "step_started", id: step.id }), true, true, none, "coding con C activo");
+ // Sin la reserva pending vigente la corrección no ejecuta código: tampoco se listan.
+ assert.equal(r.lifecycle.status, "enabled"); if (r.lifecycle.status !== "enabled") return;
+ same({ ...r, lifecycle: { ...r.lifecycle, operations: r.lifecycle.operations.filter(o => o.id !== "correction1") } }, false, false, none, "sin reserva");
+ same({ ...r, lifecycle: { ...r.lifecycle, pinHash: "otro-pin" } }, false, false, none, "reserva de otro pin");
+ // Con el C de la corrección commiteado no queda nada por hacer.
+ same(committed(), false, false, none, "corrección commiteada");
+});
 
 test("histórico done sigue terminal hasta adopción humana explícita con ownership y HEAD", () => {
  const historical = draft(); assert.equal(historical.status, "complete"); assert.equal(historical.lifecycle.status, "disabled");
