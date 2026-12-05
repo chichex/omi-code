@@ -519,6 +519,27 @@ test("workspace_Cambios agrupa por carpeta y el diff conserva a la vista el arch
 	ui.input("\x7f"); await waitFor(/src\/ · 1 archivo/); assert.match(frame().join("\n"), /› .*long\.txt/, "al volver, el archivo sigue seleccionado");
 });
 
+test("workspace_Cambios: la primera lectura de Git no descarta la selección ni el diff abiertos mientras termina de leerse el registro local", async (t) => {
+	const home = await tempDir(t);
+	const git = (...args: string[]) => execFileSync("git", args, { cwd: home, stdio: "ignore" });
+	git("init", "-b", "main"); git("config", "user.email", "test@example.test"); git("config", "user.name", "Test");
+	await writeFile(join(home, "a.txt"), "uno\n"); await writeFile(join(home, "b.txt"), "dos\n"); git("add", "."); git("-c", "commit.gpgsign=false", "commit", "-m", "initial");
+	await writeFile(join(home, "a.txt"), "uno cambiado\n"); await writeFile(join(home, "b.txt"), "dos cambiado\n");
+	// Un registro local grande alarga, sin depender del reloj de la máquina, el tramo entre «ya hay lista» y «terminó la primera lectura».
+	const registry = join(home, ".git", "omi", "issue-workspaces"); await mkdir(registry, { recursive: true });
+	for (let start = 0; start < 5000; start += 250) await Promise.all(Array.from({ length: 250 }, (_, i) => writeFile(join(registry, `${start + i + 1}.json`), "{}\n")));
+	const ui = await visualHarness(home); t.after(ui.stop); await ui.changes();
+	const screen = (): string => ui.frame(80, 24).lines.map(stripTerminalSequences).join("\n");
+	async function waitFor(expected: RegExp): Promise<void> { for (let i = 0; i < 400 && !expected.test(screen()); i++) await setTimeout(5); assert.match(screen(), expected); }
+	await waitFor(/b\.txt/);
+	ui.input("\x1b[B"); ui.input("\r"); await waitFor(/CAMBIOS SIN STAGE/);
+	for (let i = 0; i < 80; i++) {
+		const shown = screen();
+		assert.match(shown, /CAMBIOS SIN STAGE/, `el diff sigue abierto (${i})\n${shown}`); assert.match(shown, /M modificado\s+b\.txt/, `el archivo abierto sigue fijo (${i})\n${shown}`);
+		await setTimeout(25);
+	}
+});
+
 test("workspace_Enter abre archivos nuevos, confirma sensibles y vuelve a Cambios sin enviarlos al chat", async (t) => {
 	const home = await tempDir(t);
 	execFileSync("git", ["init", "-b", "main"], { cwd: home, stdio: "ignore" });

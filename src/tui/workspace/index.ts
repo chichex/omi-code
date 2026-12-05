@@ -125,7 +125,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			if (!active || localBusy) return; localBusy = true;
 			const previousIdentity = gitIdentity();
 			await Promise.all([
-				(async () => { try { const value = await readGit(ctx.cwd, controller.signal); if (active) { git = value; gitError = false; } } catch { if (active) gitError = true; } })(),
+				(async () => { try { const value = await readGit(ctx.cwd, controller.signal); if (active) { const before = gitIdentity(); git = value; gitError = false; /* La selección y el diff se reinician junto con la lista nueva, no cuando termina el resto de la lectura. */ if (before !== gitIdentity()) { diffRequest++; diffLoading = false; diff = undefined; openedFile = undefined; selectedFile = 0; } } } catch { if (active) gitError = true; } })(),
 				(async () => { try { const value = await sampleResources(ctx.cwd, controller.signal); if (active) resources = value; } catch { /* conservar última muestra, nunca inventar ceros */ } })(),
 			]);
 			if (active) {
@@ -149,7 +149,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 				}
 			}
 			localBusy = false;
-			if (active && previousIdentity !== gitIdentity()) { github.issues = emptyGithubList(); github.prs = emptyGithubList(); actions = { reviews: {}, releases: {} }; branchPr = undefined; branchPrError = undefined; environments = []; services = []; envAt = undefined; envError = undefined; project = undefined; diffRequest++; diffLoading = false; diff = undefined; openedFile = undefined; selectedFile = 0; issuesPane.offset = 0; prsPane.offset = 0; }
+			if (active && previousIdentity !== gitIdentity()) { github.issues = emptyGithubList(); github.prs = emptyGithubList(); actions = { reviews: {}, releases: {} }; branchPr = undefined; branchPrError = undefined; environments = []; services = []; envAt = undefined; envError = undefined; project = undefined; issuesPane.offset = 0; prsPane.offset = 0; }
 			changed();
 			if (active && (previousIdentity !== gitIdentity() || Date.now() - lastRemote > 30_000)) void refreshRemote();
 		}
