@@ -17,6 +17,7 @@ import type { FoundationsPin, FoundationsReading } from "../src/tui/development-
 import type { KbDoc } from "../src/tui/kb-client.ts";
 import { omiViewLines, type OmiSnapshot } from "../src/tui/workspace/omi-view.ts";
 import { reviewerText } from "../src/harness/process-summary.ts";
+import { PERMISSIONS, SEMANTICS, mark, permission, type Semantic } from "../src/tui/workspace/semantics.ts";
 
 const theme = { fg: (_role: string, value: string) => value, bold: (value: string) => value, style: (value: string) => value, getColorMode: () => "truecolor" } as unknown as Theme;
 const key = { kbUrl: "https://kb.test/mcp", product: "repo", repo: "test/repo" };
@@ -64,11 +65,12 @@ test("omi_view: el encabezado nombra r, f, P y Esc; FOUNDATIONS muestra cada pol
 	const lines = render(config, { pin: pinOf(foundations(), ready) });
 	assert.equal(lines[1], " r actualizar · f configurar (/omi-foundations) · p/P perfiles · Esc chat");
 	const shown = section(lines, "FOUNDATIONS");
-	assert.ok(shown.includes(` Origen: KB · revisión ${foundationsHash(foundations()).slice(0, 8)} · perillas abcdef01 · ana@example.test`));
-	assert.ok(shown.includes(" Vigente en esta sesión."));
-	assert.ok(shown.includes(" Arranque: ask. Te pide el sí antes de crear el issue, el worktree y la sesión."));
-	assert.ok(shown.includes(" Receta: ask. Te muestra la receta para que la apruebes antes de implementar."));
-	assert.ok(shown.includes(" Push + PR draft: auto. Hace push de la rama y abre el PR draft sin preguntar; nunca mergea ni fuerza."));
+	// El origen, la revisión y el autor pasan al detalle técnico; la política de cada acción queda arriba.
+	assert.ok(section(lines, "DETALLE TÉCNICO").includes(` Origen: KB · revisión ${foundationsHash(foundations()).slice(0, 8)} · perillas abcdef01 · ana@example.test`));
+	assert.ok(shown.includes(" ✓ Vigente en esta sesión."));
+	assert.ok(shown.some((line) => /^ Arranque +◆ requiere confirmación · Te pide el sí antes de crear el issue, el worktree y la sesión\.$/.test(line)), shown.join("\n"));
+	assert.ok(shown.some((line) => /^ Receta +◆ requiere confirmación · Te muestra la receta para que la apruebes antes de implementar\.$/.test(line)));
+	assert.ok(shown.some((line) => /^ Push \+ PR draft +▶ automático · Hace push de la rama y abre el PR draft sin preguntar; nunca mergea ni fuerza\.$/.test(line)));
 	assert.ok(shown.includes(" Patrones que requieren confirmación:"));
 	for (const rule of RULES) assert.ok(shown.includes(`   ${rule}`), `cada patrón en su línea: ${rule}`);
 	assert.doesNotMatch(lines.join("\n"), /y \d+ más|Todavía no se leyó/);
@@ -78,7 +80,8 @@ test("omi_view: LIFECYCLE muestra Review GHA con modelo, correcciones, Land con 
 	for (const width of [132, 80]) {
 		const lines = render(view(), { width });
 		assert.ok(lines.every((line) => visibleWidth(line) <= width), `nada se pasa de ${width} columnas`);
-		const lifecycle = prose(section(lines, "LIFECYCLE")), continuity = prose(section(lines, "CONTINUIDAD"));
+		// Workflow, modelo, destinos y presupuesto pasan al detalle técnico; el permiso de cada etapa queda en LIFECYCLE.
+		const lifecycle = prose(section(lines, "DETALLE TÉCNICO")), continuity = prose(section(lines, "CONTINUIDAD"));
 		assert.match(lifecycle, new RegExp(`Estado: configurado · revisión ${lifecycleHash(fullConfig()).slice(0, 8)} · aceptada en esta máquina`));
 		assert.match(lifecycle, /Review: auto · GitHub Actions · claude-review\.yml@main · modelo: Sonnet 5\.5 · esfuerzo: default del workflow · espera hasta 30 min/);
 		assert.ok(lifecycle.includes(`Review: auto · ${reviewerText(fullConfig().review.provider)} ·`), "el mismo texto que la puerta del bloque Review y el resumen");
@@ -88,11 +91,11 @@ test("omi_view: LIFECYCLE muestra Review GHA con modelo, correcciones, Land con 
 		assert.match(lifecycle, /Ship: configurado release · GitHub Actions · release\.yml@main · observe · release de GitHub · ask · si falla: stop/);
 		assert.match(lifecycle, /omi-api-prod · OMI · api · prod · observe · ask · si falla: stop/);
 		assert.match(lifecycle, /Presupuesto: 12 intentos · 120 min activos · 1 PR fix-forward/);
-		assert.match(continuity, /Entrada tras el PR draft: ask · pregunta antes de seguir/);
-		assert.match(continuity, /Review: auto · sigue sola si los guardrails lo permiten/);
-		assert.match(continuity, /Fix: auto · sigue sola si los guardrails lo permiten/);
-		assert.match(continuity, /Land: manual · espera tu comando: \/omi-work land/);
-		assert.match(continuity, /Ship: manual · espera tu comando: \/omi-work ship/);
+		assert.match(continuity, /Entrada\s+◆ pregunta antes de seguir/);
+		assert.match(continuity, /Review\s+▶ sigue sola si los guardrails lo permiten/);
+		assert.match(continuity, /Fix\s+▶ sigue sola si los guardrails lo permiten/);
+		assert.match(continuity, /Land\s+○ espera tu comando: \/omi-work land/);
+		assert.match(continuity, /Ship\s+○ espera tu comando: \/omi-work ship/);
 		assert.match(continuity, /Continuar no autoriza efectos: cada uno conserva su permiso\./);
 	}
 });
@@ -108,7 +111,7 @@ test("omi_view: cada destino de Ship muestra timeout, reintentos, recuperación 
 	for (const width of [132, 80]) {
 		const lines = render(view({ lifecycle: fullConfig((block) => { block.ship = { status: "configured", targets: [deploy, release, omi] }; }) }), { width });
 		assert.ok(lines.every((line) => visibleWidth(line) <= width), `nada se pasa de ${width} columnas`);
-		const lifecycle = prose(section(lines, "LIFECYCLE"));
+		const lifecycle = prose(section(lines, "DETALLE TÉCNICO"));
 		assert.match(lifecycle, /deploy · GitHub Actions · deploy\.yml@main · dispatch · recibo omi-ship-v1 · auto · si falla: rollback \(auto\) espera hasta 15 min · hasta 3 reintentos rollback: rollback\.yml@main · recibo omi-ship-v1 verifica: recibo · health \/health → 200 · versión \/version · campo build\.version · commit build\.commit/);
 		assert.match(lifecycle, /release · GitHub Actions · release\.yml@main · observe · release de GitHub · ask · si falla: fix-forward \(ask\) espera hasta 30 min · hasta 1 reintento verifica: release con tag v1\.2\.3 · assets app\.tar\.gz, app\.zip · checksums checksums\.txt/);
 		assert.match(lifecycle, /omi-api-prod · OMI · api · prod · observe · ask · si falla: stop espera hasta 30 min · sin reintentos verifica: OMI · recibo de publicación · health \/health → 204/);
@@ -118,46 +121,53 @@ test("omi_view: cada destino de Ship muestra timeout, reintentos, recuperación 
 test("omi_view: sin continuidad el trabajo para en el PR draft; Review local y de GitHub, Ship manual y sin checks también se leen", () => {
 	const legacy = fullConfig((block) => { delete block.continuity; block.review.provider = { kind: "github", reviewers: ["ada", "bob"] }; block.review.mode = "ask"; block.review.timeoutSeconds = 1200; block.land.requiredChecks = []; block.ship = { status: "manual", targets: [] }; });
 	const lines = render(view({ lifecycle: legacy }));
-	const lifecycle = prose(section(lines, "LIFECYCLE")), continuity = prose(section(lines, "CONTINUIDAD"));
+	const lifecycle = prose(section(lines, "DETALLE TÉCNICO")), continuity = prose(section(lines, "CONTINUIDAD"));
 	assert.match(lifecycle, /Review: ask · Personas en GitHub \(ada, bob\) · espera hasta 20 min/);
 	assert.match(lifecycle, /Checks requeridos: ninguno/); assert.match(lifecycle, /Ship: manual \(sin destino verificable\)/);
 	assert.match(continuity, /^Deshabilitada: el trabajo para en el PR draft\. Para seguir con un PR draft: \/omi-work adopt\. Para configurarla: \/omi-foundations\.$/);
 	const local = fullConfig((block) => { block.review.provider = { kind: "local" }; block.ship = { status: "not-applicable", targets: [] }; });
-	const other = prose(section(render(view({ lifecycle: local })), "LIFECYCLE"));
+	const other = prose(section(render(view({ lifecycle: local })), "DETALLE TÉCNICO"));
 	assert.match(other, /Review: auto · Revisor local · espera/); assert.match(other, /Ship: no aplica/);
 });
 
 // Un lifecycle aceptado con Ship sin configurar corre Review y Land: el estado no dice que termina en el PR draft.
 test("omi_view: un lifecycle aceptado sin Ship se ve configurado, con Ship sin configurar y sin «sin lifecycle»", () => {
 	const lines = render(view({ lifecycle: fullConfig((block) => { block.ship = { status: "unconfigured", targets: [] }; }) }));
-	const lifecycle = prose(section(lines, "LIFECYCLE"));
-	assert.match(lifecycle, /^Estado: configurado · revisión [0-9a-f]{8} · aceptada en esta máquina · Ship sin configurar/);
+	const lifecycle = prose(section(lines, "DETALLE TÉCNICO"));
+	assert.match(lifecycle, /Estado: configurado · revisión [0-9a-f]{8} · aceptada en esta máquina · Ship sin configurar/);
 	assert.match(lifecycle, /Ship: sin configurar/);
+	assert.match(prose(section(lines, "LIFECYCLE")), /^✓ Configurado · aceptada en esta máquina · Ship sin configurar/);
 	assert.doesNotMatch(lines.join("\n"), /el trabajo termina en el PR draft|Sin lifecycle/);
 	assert.match(lines.join("\n"), /Lifecycle aceptado sin Ship: Review y Land corren, pero la entrega no se verifica\./);
 });
 
 test("omi_view: el estado del lifecycle distingue sin configurar, pendiente, postergado, no disponible con su motivo e inválido", () => {
 	const missing = render(view({ lifecycle: null }));
-	assert.match(prose(section(missing, "LIFECYCLE")), /^Estado: sin configurar · el trabajo termina en el PR draft, sin Review, Land ni Ship$/);
+	assert.match(prose(section(missing, "LIFECYCLE")), /^· Sin configurar · el trabajo termina en el PR draft, sin Review, Land ni Ship$/);
+	assert.match(prose(section(missing, "DETALLE TÉCNICO")), /Estado: sin configurar · el trabajo termina en el PR draft, sin Review, Land ni Ship/);
 	assert.match(prose(section(missing, "CONTINUIDAD")), /^Deshabilitada: el trabajo para en el PR draft\.$/);
-	const pending = prose(section(render(view({ lifecycleLocal: { kind: "missing" } })), "LIFECYCLE"));
+	const pendingLines = render(view({ lifecycleLocal: { kind: "missing" } })), pending = prose(section(pendingLines, "DETALLE TÉCNICO"));
+	assert.match(prose(section(pendingLines, "LIFECYCLE")), /◷ Pendiente de aceptar · la KB tiene una revisión sin aceptar en esta máquina/);
 	assert.match(pending, /Estado: pendiente de aceptar · revisión [0-9a-f]{8} · la KB tiene una revisión sin aceptar en esta máquina/);
 	assert.match(pending, /Review: auto · GitHub Actions/, "lo pendiente también se ve campo por campo");
 	const config = fullConfig(), deferral = { revision: `lifecycle:${lifecycleHash(config)}`, at: "now" };
 	const local = accepted(config); assert.ok(local.kind === "valid");
-	assert.match(prose(section(render(view({ lifecycleLocal: { kind: "valid", record: { ...local.record, deferred: deferral } } })), "LIFECYCLE")), /Estado: configurado .* · postergado \(Más adelante\)/);
+	const deferredLines = render(view({ lifecycleLocal: { kind: "valid", record: { ...local.record, deferred: deferral } } }));
+	assert.match(prose(section(deferredLines, "DETALLE TÉCNICO")), /Estado: configurado .* · postergado \(Más adelante\)/);
+	assert.match(prose(section(deferredLines, "LIFECYCLE")), /✓ Configurado · aceptada en esta máquina · postergado \(Más adelante\)/);
 	const down = render(view({ reading: { kind: "unavailable", key, reason: "la KB no conectó a tiempo" } }));
-	const downText = prose(section(down, "LIFECYCLE"));
+	const downText = prose(section(down, "LIFECYCLE")) + " " + prose(section(down, "DETALLE TÉCNICO"));
+	assert.match(downText, /\? No disponible · la KB no conectó a tiempo/);
 	assert.match(downText, /Estado: no disponible · la KB no conectó a tiempo/);
 	assert.match(downText, /Última aceptada en esta máquina: sólo para observar, no inicia efectos\./);
 	assert.match(downText, /Review: auto · GitHub Actions/, "lo último aceptado sigue a la vista");
 	const unknown = prose(section(render(view({ reading: { kind: "unavailable", key, reason: "sin KB" }, lifecycleLocal: { kind: "missing" } })), "CONTINUIDAD"));
 	assert.match(unknown, /Sin datos: no se pudo leer el lifecycle\./);
-	const invalid = prose(section(render(view({ lifecycleReading: { kind: "invalid", key, perillas: doc(""), reason: "falta land.base" }, lifecycleLocal: { kind: "missing" } })), "LIFECYCLE"));
-	assert.match(invalid, /Estado: inválido · falta land\.base/);
+	const invalidLines = render(view({ lifecycleReading: { kind: "invalid", key, perillas: doc(""), reason: "falta land.base" }, lifecycleLocal: { kind: "missing" } }));
+	assert.match(prose(section(invalidLines, "LIFECYCLE")), /✗ Inválido · falta land\.base/);
+	assert.match(prose(section(invalidLines, "DETALLE TÉCNICO")), /Estado: inválido · falta land\.base/);
 	const none = render(view({ reading: { kind: "none", reason: "el repo no tiene origin en github.com" } }));
-	assert.match(prose(section(none, "LIFECYCLE")), /No aplica: hace falta un repo de GitHub con producto en la KB\./);
+	assert.match(prose(section(none, "LIFECYCLE")), /– No aplica · hace falta un repo de GitHub con producto en la KB/);
 });
 
 test("omi_view: FALTA CONFIGURAR lista el diagnóstico con cómo resolverlo; con todo en orden dice «Todo configurado»", () => {
@@ -167,24 +177,26 @@ test("omi_view: FALTA CONFIGURAR lista el diagnóstico con cómo resolverlo; con
 	assert.ok(missing.includes(" ✗ Foundations · falta: Sin Foundations para test/repo: rige el default, nada pregunta."));
 	assert.ok(missing.includes("   Con /omi-foundations configurás el proceso; sólo Guardar escribe."));
 	assert.ok(missing.some((line) => line.startsWith(" ✗ Lifecycle · falta: Sin lifecycle")));
-	assert.ok(missing.some((line) => line.startsWith(" · Proyecto OMI · opcional")));
+	assert.ok(!missing.some((line) => line.includes("Proyecto OMI")), "el vínculo OMI es opcional: lo dice la sección Proyecto, no la lista de faltantes");
+	assert.match(prose(section(lines, "PROYECTO OMI")), /Sin proyecto OMI vinculado · opcional/);
 	assert.ok(!missing.some((line) => line.includes("✓")), "lo que está bien no se lista como faltante");
-	assert.deepEqual(section(render(view()), "FALTA CONFIGURAR"), [" Todo configurado.", ""]);
+	assert.deepEqual(section(render(view()), "FALTA CONFIGURAR"), [" ✓ Todo configurado.", ""]);
 });
 
 test("omi_view: sin pin todavía muestra lo que va a regir con su origen; el formato anterior y la KB caída se avisan con el motivo", () => {
-	const kb = prose(section(render(view()), "FOUNDATIONS"));
-	assert.match(kb, /Origen: KB · revisión [0-9a-f]{8} · perillas abcdef01 · ana@example\.test Se fija en esta sesión al empezar un trabajo\./);
-	assert.match(kb, /Arranque: ask\. Te pide el sí/); assert.match(kb, /gh workflow run \*/);
-	const legacy = prose(section(render(view({ foundations: null, reading: { kind: "invalid", key, reason: "bloque con un formato anterior", perillas: doc(""), legacy: true } })), "FOUNDATIONS"));
-	assert.match(legacy, /Origen: por defecto \(sin configurar: nada pregunta\)/);
-	assert.match(legacy, /Arranque: auto\. Crea el issue, el worktree y la sesión sin preguntar, con el texto del agente\./);
+	const unpinned = render(view()), kb = prose(section(unpinned, "FOUNDATIONS"));
+	assert.match(prose(section(unpinned, "DETALLE TÉCNICO")), /Origen: KB · revisión [0-9a-f]{8} · perillas abcdef01 · ana@example\.test/);
+	assert.match(kb, /◷ Se fija en esta sesión al empezar un trabajo\./);
+	assert.match(kb, /Arranque\s+◆ requiere confirmación · Te pide el sí/); assert.match(kb, /gh workflow run \*/);
+	const legacyLines = render(view({ foundations: null, reading: { kind: "invalid", key, reason: "bloque con un formato anterior", perillas: doc(""), legacy: true } })), legacy = prose(section(legacyLines, "FOUNDATIONS"));
+	assert.match(prose(section(legacyLines, "DETALLE TÉCNICO")), /Origen: por defecto \(sin configurar: nada pregunta\)/);
+	assert.match(legacy, /Arranque\s+▶ automático · Crea el issue, el worktree y la sesión sin preguntar, con el texto del agente\./);
 	assert.match(legacy, /\(sin configurar: nada pregunta\)/);
 	assert.ok(legacy.includes(`Motivo: ${FORMATO_ANTERIOR}`)); assert.doesNotMatch(legacy, /\bv[12]\b|obsolet/i);
 	const block = foundations(["npm publish*"]);
 	const local: TrustInspection = { kind: "valid", record: { version: 2, ...key, accepted: { docId: "doc-local", blockHash: foundationsHash(block), block, author: "", date: "", acceptedAt: "now" }, deferred: null } };
-	const down = prose(section(render(view({ reading: { kind: "unavailable", key, reason: "sin KB" }, local })), "FOUNDATIONS"));
-	assert.match(down, /Origen: local \(última aceptada\) · revisión [0-9a-f]{8}/); assert.match(down, /npm publish\*/);
+	const downLines = render(view({ reading: { kind: "unavailable", key, reason: "sin KB" }, local })), down = prose(section(downLines, "FOUNDATIONS"));
+	assert.match(prose(section(downLines, "DETALLE TÉCNICO")), /Origen: local \(última aceptada\) · revisión [0-9a-f]{8}/); assert.match(down, /npm publish\*/);
 	assert.match(down, /Motivo: No se pudo leer Foundations: sin KB\./);
 });
 
@@ -226,7 +238,7 @@ test("omi_view: a 80 y 40 columnas el proyecto, cada ambiente con su estado y el
 		const environment = lines.findIndex((line) => line.includes("produccion-sudamerica-este-norte"));
 		assert.ok(lines.slice(environment, environment + 3).every((line) => line.startsWith("   ")), "un ambiente partido sigue con la sangría de la lista");
 		const unlinked = omiViewLines(theme, { ...snapshot, project: undefined, services: [], environments: [], error: undefined }, width).map((line) => stripTerminalSequences(line).trimEnd());
-		assert.ok(prose(unlinked).includes("Sin proyecto OMI vinculado. Usá omi init para vincularlo."), `sin vínculo, el aviso entero a ${width}`);
+		assert.ok(prose(unlinked).includes("Sin proyecto OMI vinculado · opcional: Ship sólo propone destinos OMI si lo vinculás. Usá omi init para vincularlo."), `sin vínculo, el aviso entero a ${width}`);
 	}
 });
 
@@ -240,4 +252,117 @@ test("omi_view: a 80 y 40 columnas nada se corta: las líneas largas se parten y
 		const rules = section(lines, "FOUNDATIONS").filter((line) => /check:|packages/.test(line));
 		assert.ok(rules.every((line) => line.startsWith("   ")), "un patrón partido sigue con la sangría de la lista");
 	}
+});
+
+// #122: un lenguaje visual común. El color guía, pero cada estado dice su nombre y tiene su propio símbolo.
+test("semantics: cada estado tiene símbolo, etiqueta y color propios, y el color nunca es la única señal", () => {
+	const kinds = Object.keys(SEMANTICS) as Semantic[];
+	for (const needed of ["ok", "running", "waiting", "attention", "blocked", "failed", "stale", "unknown", "empty", "na", "loading"] as const) assert.ok(kinds.includes(needed), needed);
+	assert.equal(new Set(kinds.map((kind) => SEMANTICS[kind].symbol)).size, kinds.length, "un símbolo por estado");
+	assert.equal(new Set(kinds.map((kind) => SEMANTICS[kind].label)).size, kinds.length, "una etiqueta por estado");
+	assert.deepEqual(["ok", "failed", "blocked", "waiting", "stale", "na"].map((kind) => SEMANTICS[kind as Semantic].color), ["success", "error", "error", "warning", "warning", "dim"]);
+	const toned = { fg: (role: string, value: string) => `<${role}>${value}</${role}>`, bold: (value: string) => value, style: (value: string) => value } as unknown as Theme;
+	for (const kind of kinds) {
+		const shown = mark(toned, kind);
+		assert.ok(shown.includes(SEMANTICS[kind].symbol) && shown.includes(SEMANTICS[kind].label), `${kind}: símbolo y texto`);
+		assert.ok(shown.startsWith(`<${SEMANTICS[kind].color}>`), `${kind}: con su color`);
+	}
+	assert.match(mark(toned, "stale", "Datos desactualizados"), /Datos desactualizados/, "la etiqueta se puede precisar sin cambiar símbolo ni color");
+	assert.deepEqual(Object.keys(PERMISSIONS), ["ask", "auto", "manual", "na"]);
+	assert.match(permission(toned, "ask"), /◆ requiere confirmación/); assert.match(permission(toned, "auto"), /▶ automático/);
+	assert.match(permission(toned, "manual"), /○ manual/); assert.match(permission(toned, "na"), /– no aplica/);
+	assert.equal(new Set(Object.values(PERMISSIONS).map((item) => item.symbol)).size, 4);
+	assert.ok(Object.values(PERMISSIONS).every((item) => !kinds.some((kind) => SEMANTICS[kind].symbol === item.symbol && SEMANTICS[kind].label !== item.label && item.symbol !== "–")), "un permiso no reutiliza el símbolo de un estado");
+});
+
+test("omi_view: primero lo que falta, después el estado de cada área y al final el detalle técnico", () => {
+	const lines = render(view(), { width: 132 });
+	const at = (title: string) => lines.findIndex((line) => line.startsWith(` ${title}`)); const order = ["FALTA CONFIGURAR", "PROYECTO OMI", "FOUNDATIONS", "LIFECYCLE", "CONTINUIDAD", "DETALLE TÉCNICO", "OPERACIONES OMI"].map(at);
+	assert.ok(order.every((index) => index >= 0), order.join()); assert.deepEqual(order, [...order].sort((a, b) => a - b));
+	assert.equal(lines[1], " r actualizar · f configurar (/omi-foundations) · p/P perfiles · Esc chat", "las teclas siguen arriba");
+});
+
+test("omi_view: FOUNDATIONS resume el permiso de cada acción; push + PR draft no se confunde con merge", () => {
+	const config = view(); assert.ok(config.status === "ready");
+	for (const width of [132, 80, 40]) {
+		const lines = render(config, { width, pin: pinOf(foundations(), config.snapshot.reading) });
+		assert.ok(lines.every((line) => visibleWidth(line) <= width), `${width} columnas`);
+		const shown = section(lines, "FOUNDATIONS"), text = prose(shown);
+		if (width >= 80) {
+			assert.ok(shown.some((line) => /^ Arranque +◆ requiere confirmación/.test(line)), shown.join("\n"));
+			assert.ok(shown.some((line) => /^ Receta +◆ requiere confirmación/.test(line)));
+			assert.ok(shown.some((line) => /^ Push \+ PR draft +▶ automático/.test(line)));
+		} else for (const label of ["Arranque", "Receta", "Push + PR draft"]) assert.ok(shown.includes(` ${label}`), `a ${width} columnas la etiqueta va arriba: ${label}`);
+		assert.match(text, /Te pide el sí antes de crear el issue, el worktree y la sesión\./);
+		assert.match(text, /Hace push de la rama y abre el PR draft sin preguntar; nunca mergea ni fuerza\./);
+		assert.match(text, /Push \+ PR draft no incluye merge: mergear es Land, con su propio permiso\./);
+		assert.match(text, /Vigente en esta sesión\./);
+		for (const rule of RULES) assert.ok(text.includes(rule), rule);
+		assert.doesNotMatch(text, /revisión [0-9a-f]{8}|perillas abcdef01|ana@example/, "origen, hash y autor pasan al detalle");
+	}
+	const origin = prose(section(render(config, { pin: pinOf(foundations(), config.snapshot.reading) }), "DETALLE TÉCNICO"));
+	assert.ok(origin.includes(`Origen: KB · revisión ${foundationsHash(foundations()).slice(0, 8)} · perillas abcdef01 · ana@example.test`), origin);
+});
+
+test("omi_view: LIFECYCLE es la tabla de permisos Review, Fix, Land y Ship y CONTINUIDAD aparte, sin conceder permisos", () => {
+	for (const width of [132, 80, 40]) {
+		const lines = render(view(), { width });
+		assert.ok(lines.every((line) => visibleWidth(line) <= width), `${width} columnas`);
+		const lifecycle = section(lines, "LIFECYCLE"), continuity = section(lines, "CONTINUIDAD");
+		const life = prose(lifecycle), cont = prose(continuity);
+		assert.match(life, /✓ Configurado · aceptada en esta máquina/);
+		if (width >= 80) for (const row of [/^ Review +▶ automático$/, /^ Fix +▶ automático · hasta 3 rondas$/, /^ Land +◆ requiere confirmación · base main · squash$/, /^ Ship +◆ requiere confirmación · 2 destinos$/]) assert.ok(lifecycle.some((line) => row.test(line)), `${row}\n${lifecycle.join("\n")}`);
+		else for (const stage of ["Review", "Fix", "Land", "Ship"]) assert.ok(lifecycle.includes(` ${stage}`), `${stage} en su propia línea a ${width}`);
+		assert.match(life, /Review[^]*▶ automático[^]*Fix[^]*▶ automático · hasta 3 rondas[^]*Land[^]*◆ requiere confirmación · base main · squash[^]*Ship[^]*◆ requiere confirmación · 2 destinos/);
+		assert.doesNotMatch(life, /claude-review\.yml|Sonnet|Presupuesto|release\.yml|revisión [0-9a-f]{8}/, "workflow, modelo, destinos y presupuesto pasan al detalle");
+		assert.match(cont, /Entrada[^]*◆ pregunta antes de seguir/); assert.match(cont, /Review[^]*▶ sigue sola si los guardrails lo permiten/);
+		assert.match(cont, /Land[^]*○ espera tu comando: \/omi-work land/); assert.match(cont, /Ship[^]*○ espera tu comando: \/omi-work ship/);
+		assert.match(cont, /Continuar no autoriza efectos: cada uno conserva su permiso\./);
+		assert.doesNotMatch(life, /autoriza|Continuar/, "la continuidad no se mezcla con los permisos");
+	}
+	const detail = prose(section(render(view()), "DETALLE TÉCNICO"));
+	assert.match(detail, /Estado: configurado · revisión [0-9a-f]{8} · aceptada en esta máquina/);
+	assert.match(detail, /Review: auto · GitHub Actions · claude-review\.yml@main · modelo: Sonnet 5\.5/); assert.match(detail, /Presupuesto: 12 intentos · 120 min activos · 1 PR fix-forward/);
+	assert.match(detail, /omi-api-prod · OMI · api · prod · observe · ask · si falla: stop/);
+});
+
+test("omi_view: Ship manual, no aplica o mixto y un lifecycle sin continuidad se distinguen sin color", () => {
+	const lines = render(view({ lifecycle: fullConfig((block) => { block.ship = { status: "not-applicable", targets: [] }; delete block.continuity; }) }), { width: 132 });
+	assert.ok(section(lines, "LIFECYCLE").some((line) => /^ Ship +– no aplica$/.test(line)));
+	assert.match(prose(section(lines, "CONTINUIDAD")), /Deshabilitada: el trabajo para en el PR draft\./);
+	const manual = render(view({ lifecycle: fullConfig((block) => { block.ship = { status: "manual", targets: [] }; }) }), { width: 132 });
+	assert.ok(section(manual, "LIFECYCLE").some((line) => /^ Ship +○ manual · sin destino verificable$/.test(line)));
+	const mixed = render(view({ lifecycle: fullConfig((block) => { block.ship = { status: "configured", targets: [
+		target({ id: "deploy", mode: "auto", timeoutSeconds: 900, maxRetries: 3, onFailure: { action: "rollback", mode: "auto" },
+			provider: { kind: "gha", workflow: "deploy.yml", ref: "main", mode: "dispatch", contract: "omi-ship-v1", rollback: { workflow: "rollback.yml", ref: "main", contract: "omi-ship-v1" } },
+			evidence: { kind: "receipt", health: { path: "/health", status: 200 }, version: { path: "/version", versionField: "build.version", commitField: "build.commit" } } }),
+		target({ id: "omi-api-prod", mode: "ask", provider: { kind: "omi", service: "api", environment: "prod", mode: "observe" }, evidence: { kind: "omi", provenance: "publication-receipt" } })] }; }) }), { width: 132 });
+	assert.ok(section(mixed, "LIFECYCLE").some((line) => /^ Ship +▶ automático en 1 de 2 destinos · deploy: automático, omi-api-prod: requiere confirmación$/.test(line)), section(mixed, "LIFECYCLE").join("\n"));
+	const states = [[view({ lifecycleLocal: { kind: "missing" } }), /◷ Pendiente de aceptar · la KB tiene una revisión sin aceptar/], [view({ lifecycle: null }), /· Sin configurar · el trabajo termina en el PR draft/],
+		[view({ reading: { kind: "unavailable", key, reason: "la KB no conectó a tiempo" } }), /\? No disponible · la KB no conectó a tiempo/],
+		[view({ lifecycleReading: { kind: "invalid", key, perillas: doc(""), reason: "falta land.base" }, lifecycleLocal: { kind: "missing" } }), /✗ Inválido · falta land\.base/]] as const;
+	for (const [config, expected] of states) assert.match(prose(section(render(config), "LIFECYCLE")), expected);
+	assert.match(prose(section(render(view({ reading: { kind: "unavailable", key, reason: "sin KB" } })), "LIFECYCLE")), /Última aceptada en esta máquina: sólo para observar, no inicia efectos\./);
+});
+
+test("omi_view: «sin proyecto OMI vinculado» se dice una sola vez y es opcional, no un fallo", () => {
+	const toned = { fg: (role: string, value: string) => `<${role}>${value}</${role}>`, bold: (value: string) => value, style: (value: string) => value, getColorMode: () => "truecolor" } as unknown as Theme;
+	for (const width of [132, 80, 40]) {
+		const snapshot: OmiSnapshot = { project: undefined, services: [], environments: [], error: undefined, at: 1, now: 3000, pin: undefined, config: view({ detection: { ...linked, omi: null } }), session: true };
+		const plain = render(snapshot.config, { width });
+		assert.equal((prose(plain).match(/Sin proyecto OMI vinculado/g) ?? []).length, 1, `una sola vez a ${width}`);
+		assert.equal((prose(plain).match(/omi init/g) ?? []).length >= 1, true);
+		assert.match(prose(plain), /Sin proyecto OMI vinculado · opcional/);
+		// Con etiquetas de color visibles ancho de sobra: la fila del vínculo no es advertencia ni error.
+		if (width === 132) {
+			const row = omiViewLines(toned, snapshot, width).find((line) => line.includes("Sin proyecto OMI vinculado"))!;
+			assert.ok(row, "la fila del vínculo"); assert.doesNotMatch(row, /<(warning|error)>/, "opcional: no es advertencia ni error");
+		}
+		assert.doesNotMatch(prose(section(plain, "FALTA CONFIGURAR")), /Proyecto OMI/, "lo opcional no figura como faltante");
+	}
+	const error = render(view({ detection: { ...linked, omi: "invalid" as never } }));
+	assert.match(prose(section(error, "FALTA CONFIGURAR")), /Proyecto OMI · inválido/, "un .omi/project.json inválido sigue a la vista");
+	const loading = omiViewLines(theme, { project: undefined, services: [], environments: [], error: undefined, at: undefined, now: 3000, pin: undefined, config: view({ detection: { ...linked, omi: null } }), session: true }, 132).map((line) => stripTerminalSequences(line).trimEnd());
+	assert.match(prose(loading), /… Consultando vínculo y ambientes OMI…/);
+	assert.match(prose(section(loading, "FALTA CONFIGURAR")), /Proyecto OMI · opcional/, "mientras no se sabe si hay vínculo, se conserva el aviso");
 });

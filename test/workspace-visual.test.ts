@@ -887,7 +887,8 @@ test("workspace_OMI muestra Foundations completo con su procedencia; f y la pale
 	await ui.command("omi-platform");
 	const screen = () => ui.frame(132, 70).lines.map((line) => stripTerminalSequences(sliceByColumn(line, 0, 91))).join("\n");
 	assert.match(screen(), new RegExp(`KB · revisión ${foundationsHash(block).slice(0, 8)} · perillas abcdef01 · ana@example\\.test`));
-	assert.match(screen(), /Arranque: ask\. Te pide el sí antes de crear el issue/); assert.match(screen(), /Push \+ PR draft: auto\. Hace push de la rama/);
+	assert.match(screen(), /Arranque +◆ requiere confirmación · Te pide el sí antes de crear el issue/); assert.match(screen(), /Push \+ PR draft +▶ automático · Hace push de la rama/);
+	assert.match(screen(), /Push \+ PR draft no incluye merge/, "push + PR draft no se confunde con merge");
 	assert.match(screen(), /Patrones que requieren confirmación:/, "la pantalla OMI muestra el detalle, no un resumen");
 	for (const rule of block.confirmar) assert.match(screen(), new RegExp(`^ {3}${rule.replace(/[*+]/g, "\\$&")}\\s*$`, "m"), `cada patrón en su línea: ${rule}`);
 	assert.doesNotMatch(screen(), /y \d+ más/);
@@ -904,8 +905,11 @@ test("workspace_OMI muestra Foundations completo con su procedencia; f y la pale
 	assert.match(screen(), /Estado: configurado · revisión [0-9a-f]{8} · aceptada en esta máquina/);
 	assert.match(screen(), /Review: ask · Revisor local/); assert.match(screen(), /Deshabilitada: el trabajo para en el PR draft/);
 	assert.match(screen(), /✗ Lifecycle · falta: Continuidad sin configurar: el trabajo para en el PR draft\./, "lo que falta se lista con su estado");
-	// A 80×24 lo largo se parte, no se corta: el final de la política sigue a la vista.
-	assert.match(ui.frame(80, 24).lines.map(stripTerminalSequences).join(" ").replace(/\s+/g, " "), /abre el PR draft sin preguntar; nunca mergea ni fuerza\./);
+	// A 80×24 lo largo se parte, no se corta: recorriendo la vista, el final de la política sigue a la vista.
+	const pages: string[] = [];
+	for (let page = 0; page < 12; page++) { pages.push(ui.frame(80, 24).lines.map(stripTerminalSequences).join(" ").replace(/\s+/g, " ")); ui.input("\x1b[6~"); }
+	assert.ok(pages.some((frame) => /abre el PR draft sin preguntar; nunca mergea ni fuerza\./.test(frame)), "el final de la política se alcanza al recorrer la vista");
+	assert.match(pages[0]!, /FALTA CONFIGURAR/, "lo que requiere atención va primero");
 	const refreshes: unknown[] = []; const off = ui.events.on(CONFIG_REFRESH_EVENT, (event: unknown) => refreshes.push(event));
 	ui.input("r"); off();
 	assert.deepEqual(refreshes, [{ sessionFile }], "r también le pide al harness releer la configuración");

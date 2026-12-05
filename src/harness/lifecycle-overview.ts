@@ -96,6 +96,48 @@ export function lifecycleOverviewLines(input: LifecycleOverview | null): string[
 	if (!view) return [statusLine(input, view)];
 	return [statusLine(input, view), ...(view.source === "local" ? ["Última aceptada en esta máquina: sólo para observar, no inicia efectos."] : []), ...configLines(view.block)];
 }
+export type LifecycleStageId = "review" | "fix" | "land" | "ship";
+/** `effect`: quién decide el efecto de la etapa (ask pide tu sí, auto sigue sin preguntar). `continuity`: cómo sigue después del PR draft; es otra cosa y no concede nada. */
+export interface LifecycleStageRow { stage: LifecycleStageId; effect: "ask" | "auto" | "manual" | "na" | "unset"; label?: string; note: string; continuity: ContinuityMode | null }
+export interface LifecycleSummary {
+	/** El estado de la configuración en una frase, sin hash ni revisión: eso queda para el detalle. */
+	headline: { kind: "ok" | "waiting" | "unknown" | "failed" | "empty" | "na"; label: string; note: string };
+	/** Viene de la última aceptación local, no de la KB: sirve para observar, no inicia efectos. */
+	observeOnly: boolean;
+	stages: LifecycleStageRow[] | null;
+	/** Entrada tras el PR draft; null si no hay bloque de continuidad. */
+	entry: ContinuityMode | null;
+}
+/** Lo mismo que lifecycleOverviewLines, pero estructurado para tabular: estado, permiso de cada etapa y continuidad aparte. */
+export function lifecycleSummary(input: LifecycleOverview | null): LifecycleSummary {
+	if (!input) return { headline: { kind: "na", label: "No aplica", note: "hace falta un repo de GitHub con producto en la KB" }, observeOnly: false, stages: null, entry: null };
+	const view = shown(input), { state, reading, local } = input;
+	const deferred = local.kind === "valid" && state.revision !== null && local.record.deferred?.revision === state.revision ? " · postergado (Más adelante)" : "";
+	let headline: LifecycleSummary["headline"];
+	switch (state.status) {
+		case "unconfigured": headline = lifecycleMissing(state) ? { kind: "empty", label: "Sin configurar", note: "el trabajo termina en el PR draft, sin Review, Land ni Ship" } : { kind: "ok", label: "Configurado", note: "aceptada en esta máquina · Ship sin configurar" }; break;
+		case "pending": headline = { kind: "waiting", label: "Pendiente de aceptar", note: "la KB tiene una revisión sin aceptar en esta máquina" }; break;
+		case "configured": case "manual": case "not-applicable": headline = { kind: "ok", label: "Configurado", note: "aceptada en esta máquina" }; break;
+		case "invalid": headline = { kind: "failed", label: "Inválido", note: reading.kind === "invalid" ? reading.reason : state.reason }; break;
+		case "unavailable": headline = { kind: "unknown", label: "No disponible", note: state.reason }; break;
+		default: { const unknown: never = state.status; throw new Error(`Estado lifecycle desconocido: ${String(unknown)}`); }
+	}
+	headline = { ...headline, note: `${headline.note}${deferred}` };
+	if (!view) return { headline, observeOnly: false, stages: null, entry: null };
+	const { review, corrections, land, ship, continuity } = view.block;
+	const modes = ship.status === "configured" ? ship.targets.map((target) => target.mode) : [];
+	const autos = modes.filter((mode) => mode === "auto").length;
+	const shipRow: Pick<LifecycleStageRow, "effect" | "label" | "note"> = ship.status === "manual" ? { effect: "manual", note: "sin destino verificable" }
+		: ship.status === "not-applicable" ? { effect: "na", note: "" } : ship.status === "unconfigured" ? { effect: "unset", note: "" }
+		: autos === 0 || autos === modes.length ? { effect: autos ? "auto" : "ask", note: count(modes.length, "destino", "destinos") }
+		: { effect: "auto", label: `automático en ${autos} de ${modes.length} destinos`, note: ship.targets.map((target) => `${target.id}: ${target.mode === "auto" ? "automático" : "requiere confirmación"}`).join(", ") };
+	return { headline, observeOnly: view.source === "local", entry: continuity?.entry ?? null, stages: [
+		{ stage: "review", effect: review.mode, note: "", continuity: continuity?.review ?? null },
+		{ stage: "fix", effect: corrections.mode, note: `hasta ${count(corrections.maxRounds, "ronda", "rondas")}`, continuity: continuity?.fix ?? null },
+		{ stage: "land", effect: land.mode, note: `base ${land.base} · ${land.method}`, continuity: continuity?.land ?? null },
+		{ stage: "ship", ...shipRow, continuity: continuity?.ship ?? null },
+	] };
+}
 /** Las cinco palancas con lo que hace cada modo, o la parada en el PR draft si no hay continuidad. */
 export function continuityOverviewLines(input: LifecycleOverview | null): string[] {
 	if (!input) return ["No aplica."];
