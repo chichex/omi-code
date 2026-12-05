@@ -26,6 +26,9 @@ import { OmiSidebarSettings } from "../src/tui/workspace/sidebar-settings.ts";
 import { FoundationsGate } from "../src/tui/development-foundations.ts";
 import type { KbDoc } from "../src/tui/kb-client.ts";
 import { omiViewLines } from "../src/tui/workspace/omi-view.ts";
+import { CHANGE_KINDS, PERMISSIONS, SEMANTICS } from "../src/tui/workspace/semantics.ts";
+import { createWorkflow } from "../src/harness/state.ts";
+import { developmentProgress } from "../src/tui/development-view.ts";
 import { foundationsHash } from "../src/harness/foundations.ts";
 import { lifecycleHash } from "../src/harness/lifecycle-config.ts";
 import { assembleConfigSnapshot, CONFIG_EVENT, CONFIG_REFRESH_EVENT, lifecycleSnapshot, storeConfigView } from "../src/tui/development-config-view.ts";
@@ -970,4 +973,75 @@ test("workspace_OMI muestra Foundations completo con su procedencia; f y la pale
 	await ui.command("omi");
 	assert.ok(ui.paletteOptions.at(-1)?.includes("Foundations"));
 	assert.equal(ui.dispatched.filter((entry) => entry.text === "/omi-foundations").length, 2, "la paleta lleva al mismo comando");
+});
+
+// #122: la validación transversal usa los renderers reales (no el HTML): cada vista, en claro y oscuro, a 132×40 y a 80×24, con y sin lateral.
+test("workspace_matriz #122: cada vista conserva su estado, el contexto y los controles en claro/oscuro, 132×40 y 80×24, con y sin lateral", async (t) => {
+	const home = await tempDir(t);
+	const git = (...args: string[]) => execFileSync("git", args, { cwd: home, stdio: "ignore" });
+	git("init", "-b", "main"); git("config", "user.email", "test@example.test"); git("config", "user.name", "Test");
+	const longName = `${"nombre-largo-".repeat(8)}.txt`;
+	await mkdir(join(home, "src")); await writeFile(join(home, "src", longName), "viejo\n"); await writeFile(join(home, "README.md"), "uno\n"); git("add", "."); git("-c", "commit.gpgsign=false", "commit", "-m", "initial");
+	await writeFile(join(home, "src", longName), "nuevo\notra\n"); await rm(join(home, "README.md")); await writeFile(join(home, "NUEVO.md"), "x\n");
+	const base = developmentProgress(createWorkflow({ number: 42, title: "Feature", body: "Details", url: "https://example.test/42", hash: "old" }, { root: home, commonDir: "/git", branch: "main", baseCommit: "base" }, "work", "now"));
+	const progress = { ...base, status: "waiting" as const, activity: "Esperando la revisión de la receta ".repeat(5), blockedReason: "Falta aprobación de la receta", dependsOn: "person" as const };
+	// Lo que cada vista muestra primero: es por lo que se abre y tiene que verse aun a 80×24.
+	const primary: Record<string, RegExp[]> = {
+		chat: [/CONVERSACIÓN REAL/],
+		issues: [/Offline/], prs: [/Offline/],
+		changes: [/raíz del repositorio · 1 archivo/, /src\/ · 1 archivo/, /E eliminado/, /N nuevo/, /M modificado/, /\+2 −1/],
+		omi: [/OMI/, /FALTA CONFIGURAR/],
+		workflow: [/Recorrido del harness/, /Issue #42/, /En espera/, /Bloqueo · Falta aprobación/, /Requiere tu intervención · depende de la persona/],
+	};
+	const visible = (lines: string[], width: number, sidebar: boolean) => {
+		const wide = sidebar && width >= 110; const body = lines.slice(3, -3);
+		return { main: body.map((line) => sliceByColumn(line, 0, wide ? width - 41 : width)), side: wide ? body.map((line) => sliceByColumn(line, width - 41, 41)) : [] };
+	};
+	try {
+		for (const appearance of ["dark", "light"] as const) {
+			const active = getThemeByName(appearance)!; setThemeInstance(active);
+			// Cada tema parte de sus propias preferencias (la lateral oculta se guarda), sobre el mismo repo.
+			const ui = await visualHarness(await tempDir(t), { cwd: home, theme: active }); t.after(ui.stop); ui.messages();
+			ui.events.emit("omi:workflow", { progress });
+			for (const sidebar of [true, false]) {
+				if (!sidebar) await ui.command("omi-sidebar");
+				for (const [width, height] of [[132, 40], [80, 24]] as const) for (const [index, view] of WORKSPACE_VIEWS.entries()) {
+					const where = `${appearance} ${width}x${height} ${sidebar ? "con" : "sin"} lateral · ${view.id}`;
+					await ui.command(view.command);
+					let lines: string[] = [];
+					const ready = () => { lines = ui.frame(width, height).lines.map(stripTerminalSequences); const main = visible(lines, width, sidebar).main.join("\n"); return (primary[view.id] ?? []).every((expected) => expected.test(main)); };
+					for (let i = 0; i < 120 && !ready(); i++) await setTimeout(25);
+					const { main, side } = visible(lines, width, sidebar); const screen = lines.join("\n");
+					assert.equal(lines.length, height, where); assert.ok(lines.every((line) => visibleWidth(line) <= width), where);
+					assert.ok(lines[1]!.includes(`[${index + 1} ${view.label}]`), `${where}: la pestaña activa\n${lines[1]}`);
+					for (const expected of primary[view.id] ?? []) assert.match(main.join("\n"), expected, `${where}: lo primero de la vista\n${screen}`);
+					assert.match(lines[height - 1]!, /Modelo: Modelo real/, `${where}: el modelo en el pie`);
+					if (view.id === "chat") assert.match(lines[height - 4]!, /Enter enviar/, `${where}: el editor`);
+					// El lateral sólo vive con ancho y si no se ocultó; sin él, el contexto pasa al pie.
+					if (sidebar && width >= 110) { assert.ok(side.some((line) => /[┌├]─ PROYECTO/.test(line)), `${where}: la lateral`); assert.match(side.join("\n"), /56k \/ 200k tokens/, `${where}: contexto en la lateral`); }
+					else { assert.doesNotMatch(screen, /[┌├]─ (PROYECTO|SESIÓN|GITHUB ACTIONS)/, `${where}: sin lateral`); assert.match(lines.slice(-3).join("\n"), /28%/, `${where}: el contexto pasa al pie`); }
+					if (view.id === "omi") assert.ok((screen.match(/sin proyecto OMI vinculado/gi) ?? []).length <= 1, `${where}: el vínculo opcional se dice una sola vez`);
+					// El mismo estado lleva el mismo color en todas las vistas y en los dos temas; el texto y el símbolo lo dicen igual.
+					if (width === 132 && sidebar) {
+						const row = (pattern: RegExp) => ui.frame(width, height).lines.find((line) => pattern.test(stripTerminalSequences(line))) ?? "";
+						if (view.id === "workflow") assert.ok(row(/Bloqueo · Falta aprobación/).includes(active.getFgAnsi(SEMANTICS.blocked.color)), `${where}: un bloqueo va en el color de error`);
+						// La fila seleccionada se resalta con el acento; para ver el color del tipo se baja un archivo.
+						if (view.id === "changes") { ui.input("\x1b[B"); assert.ok(row(/E eliminado\s+README/).includes(active.getFgAnsi(CHANGE_KINDS.deleted.color)), `${where}: un eliminado va en el color de error`); assert.ok(row(/N nuevo\s+NUEVO/).includes(active.getFgAnsi(CHANGE_KINDS.added.color)), `${where}: un nuevo va en el color de éxito`); }
+					}
+					// Las vistas de sólo lectura vuelven a Chat con Esc.
+					if (view.id !== "chat") { ui.input("\x1b"); assert.match(ui.frame(width, height).lines.map(stripTerminalSequences)[1]!, /\[1 Chat\]/, `${where}: Esc vuelve a Chat`); }
+				}
+			}
+		}
+	} finally { setThemeInstance(getThemeByName("dark")!); }
+});
+
+// #122: la referencia visual (design/README.md) es el contrato del runtime: tiene que decir lo mismo que el código.
+test("design/README.md documenta el vocabulario visual común del runtime (#122)", async () => {
+	const readme = await readFile(new URL("../design/README.md", import.meta.url), "utf8");
+	for (const [group, looks] of [["estados", SEMANTICS], ["permisos", PERMISSIONS], ["cambios", CHANGE_KINDS]] as const) {
+		for (const [name, look] of Object.entries(looks)) assert.ok(readme.includes(`${look.symbol} ${look.label}`), `el contrato visual no documenta el ${group} «${name}» (${look.symbol} ${look.label})`);
+	}
+	assert.match(readme, /Push \+ PR draft no incluye merge/); assert.match(readme, /el color nunca es la única señal/i);
+	assert.match(readme, /80 × 24/); assert.match(readme, /Requiere tu intervención/);
 });
