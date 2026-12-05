@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { test } from "node:test";
@@ -491,6 +491,29 @@ test("workspace_Cambios muestra líneas por archivo y conserva contadores al ach
 	}
 });
 
+test("workspace_Cambios agrupa por carpeta y el diff conserva a la vista el archivo y los controles al recorrerlo, a 80×24", async (t) => {
+	const home = await tempDir(t);
+	const git = (...args: string[]) => execFileSync("git", args, { cwd: home, stdio: "ignore" });
+	git("init", "-b", "main"); git("config", "user.email", "test@example.test"); git("config", "user.name", "Test");
+	await mkdir(join(home, "src")); const body = (tag: string) => Array.from({ length: 80 }, (_, i) => `${tag} línea ${i}\n`).join("");
+	await writeFile(join(home, "src/long.txt"), body("viejo")); await writeFile(join(home, "README.md"), "uno\n"); git("add", "."); git("-c", "commit.gpgsign=false", "commit", "-m", "initial");
+	await writeFile(join(home, "src/long.txt"), body("nuevo")); await rm(join(home, "README.md"));
+	const ui = await visualHarness(home); t.after(ui.stop); await ui.changes();
+	const frame = (): string[] => ui.frame(80, 24).lines.map(stripTerminalSequences).map((line) => line.trimEnd());
+	async function waitFor(expected: RegExp): Promise<void> { for (let i = 0; i < 80; i++) { if (expected.test(frame().join("\n"))) return; await setTimeout(25); } assert.match(frame().join("\n"), expected); }
+	await waitFor(/src\/ · 1 archivo/);
+	assert.match(frame().join("\n"), /raíz del repositorio · 1 archivo/); assert.match(frame().join("\n"), /E eliminado\s+README\.md/); assert.match(frame().join("\n"), /M modificado\s+long\.txt/);
+	ui.input("\x1b[B"); ui.input("\r"); await waitFor(/CAMBIOS SIN STAGE/);
+	for (let i = 0; i < 8; i++) {
+		const shown = frame();
+		assert.ok(shown.some((line) => line.includes("Cambios locales")) && shown.some((line) => line.includes("Backspace volver")), `página ${i}: título y controles\n${shown.join("\n")}`);
+		assert.ok(shown.some((line) => /M modificado\s+src\/long\.txt\s+\+80 −80/.test(line)), `página ${i}: el archivo\n${shown.join("\n")}`);
+		ui.input("\x1b[6~");
+	}
+	assert.match(frame().join("\n"), /nuevo línea \d+/); assert.doesNotMatch(frame().join("\n"), /diff --git/, "se recorrió el diff y el archivo sigue arriba");
+	ui.input("\x7f"); await waitFor(/src\/ · 1 archivo/); assert.match(frame().join("\n"), /› .*long\.txt/, "al volver, el archivo sigue seleccionado");
+});
+
 test("workspace_Enter abre archivos nuevos, confirma sensibles y vuelve a Cambios sin enviarlos al chat", async (t) => {
 	const home = await tempDir(t);
 	execFileSync("git", ["init", "-b", "main"], { cwd: home, stdio: "ignore" });
@@ -502,13 +525,13 @@ test("workspace_Enter abre archivos nuevos, confirma sensibles y vuelve a Cambio
 		for (let i = 0; i < 80; i++) { if (expected.test(screen())) return; await setTimeout(25); }
 		assert.match(screen(), expected);
 	}
-	await waitFor(/\?\? test\/new.test.ts/);
+	await waitFor(/N nuevo\s+new\.test\.ts/); assert.match(screen(), /test\/ · 1 archivo/);
 	assert.doesNotMatch(screen(), /SOURCE_PREVIEW_ONLY|SENSITIVE_PREVIEW_ONLY/);
 	// Git ordena credentials.json antes de test/new.test.ts.
 	ui.input("\x1b[B"); ui.input("\r");
 	await waitFor(/SOURCE_PREVIEW_ONLY/); assert.match(screen(), /ARCHIVO NUEVO/); assert.equal(ui.confirmations.length, 0);
 	ui.input("\x7f"); ui.input("\x1b[A"); ui.input("\r");
-	await waitFor(/\?\? credentials.json/); assert.equal(ui.confirmations.length, 1); assert.doesNotMatch(screen(), /SENSITIVE_PREVIEW_ONLY/);
+	await waitFor(/N nuevo\s+credentials\.json/); assert.equal(ui.confirmations.length, 1); assert.doesNotMatch(screen(), /SENSITIVE_PREVIEW_ONLY/);
 	ui.approve(); ui.input("\r"); await waitFor(/SENSITIVE_PREVIEW_ONLY/); assert.equal(ui.confirmations.length, 2);
 	assert.match(screen(), /Cambios locales/); assert.doesNotMatch(screen(), /¿Qué hacemos en/);
 	assert.equal(ui.chat.children.length, 0, "la previsualización nunca entra en la conversación");

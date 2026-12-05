@@ -29,6 +29,31 @@ export const PERMISSIONS: Record<Permission, Look> = {
 	na: { symbol: "–", label: "no aplica", color: "dim" },
 };
 
+export type ChangeKind = "added" | "modified" | "deleted" | "renamed" | "copied" | "typechange" | "conflict" | "unknown";
+/** Qué le pasó a un archivo en Cambios. La letra y el texto dicen lo mismo que el color: sin color se lee igual. */
+export const CHANGE_KINDS: Record<ChangeKind, Look> = {
+	added: { symbol: "N", label: "nuevo", color: "success" },
+	modified: { symbol: "M", label: "modificado", color: "accent" },
+	deleted: { symbol: "E", label: "eliminado", color: "error" },
+	renamed: { symbol: "R", label: "renombrado", color: "accent" },
+	copied: { symbol: "C", label: "copiado", color: "accent" },
+	typechange: { symbol: "T", label: "tipo", color: "accent" },
+	conflict: { symbol: "!", label: "conflicto", color: "warning" },
+	unknown: { symbol: "?", label: "desconocido", color: "muted" },
+};
+/** El código XY de `git status --porcelain` (o `??` sin seguimiento) como un solo tipo. Un conflicto gana a todo; un nuevo, a un borrado. */
+export function changeKind(status: string): ChangeKind {
+	const code = status.padEnd(2); const x = code[0]!, y = code[1]!;
+	if (code === "??") return "added";
+	if (x === "U" || y === "U" || code === "AA" || code === "DD") return "conflict";
+	if (x === "A") return "added";
+	if (x === "D" || y === "D") return "deleted";
+	if (x === "R" || y === "R") return "renamed";
+	if (x === "C" || y === "C") return "copied";
+	if (x === "T" || y === "T") return "typechange";
+	return x === "M" || y === "M" ? "modified" : "unknown";
+}
+
 const paint = (theme: Theme, look: Look, label: string | undefined): string => theme.fg(look.color, `${look.symbol} ${label ?? look.label}`);
 /** Símbolo + etiqueta con el color del estado; `label` precisa el texto sin cambiar el símbolo ni el color. */
 export function mark(theme: Theme, kind: Semantic, label?: string): string { return paint(theme, SEMANTICS[kind], label); }

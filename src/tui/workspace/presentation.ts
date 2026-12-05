@@ -47,10 +47,14 @@ export function align(left: string, right: string, width: number): string {
 	if (visibleWidth(left) + visibleWidth(right) + 2 > width) return fit(left, width);
 	return left + " ".repeat(width - visibleWidth(left) - visibleWidth(right)) + right;
 }
-export function changedFileLine(theme: Theme, file: ChangedFile, width: number, selected = false): string {
-	const counts = file.lines === "binary" ? theme.fg("dim", "binario") : file.lines
+/** Contadores de un archivo: +a −r, o lo que realmente se sabe (binario, nuevo, desconocido). Nunca un cero inventado. `untracked`: cómo decir que no tiene seguimiento. */
+export function fileCounts(theme: Theme, file: ChangedFile, untracked = "nuevo"): string {
+	return file.lines === "binary" ? theme.fg("dim", "binario") : file.lines
 		? `${theme.fg("success", `+${file.lines.added}`)} ${theme.fg("error", `−${file.lines.removed}`)}`
-		: theme.fg("dim", file.status === "??" ? "nuevo" : "—");
+		: theme.fg("dim", file.status === "??" ? untracked : "—");
+}
+export function changedFileLine(theme: Theme, file: ChangedFile, width: number, selected = false): string {
+	const counts = fileCounts(theme, file);
 	const countWidth = visibleWidth(counts);
 	if (width < countWidth + 3) return fit(counts, width);
 	const name = fit(` ${selected ? "›" : " "} ${file.status} ${text(file.path)}`, width - countWidth - 2);
