@@ -436,7 +436,7 @@ console.log(JSON.stringify(args[1] === 'view' ? {body: 'DETAIL_' + args[0] + '_'
 	await waitFor(() => !!app.prompts.at(-1)?.includes("DETAIL_issue_2"));
 	assert.match(app.prompts.at(-1)!, /Issue #2/); assert.match(screen(), /\[2 Issues\]/);
 	await app.command("omi-prs"); await waitFor(() => screen().includes("PR_OPEN"));
-	assert.match(screen(), /borrador/); assert.doesNotMatch(screen(), /ISSUE_FIRST|ISSUE_SECOND/); app.input("\r");
+	assert.match(screen(), /PR_OPEN.*◷ Borrador/); assert.doesNotMatch(screen(), /ISSUE_FIRST|ISSUE_SECOND|\[borrador\]|@ada/); app.input("\r");
 	await waitFor(() => !!app.prompts.at(-1)?.includes("DETAIL_pr_7")); assert.match(app.prompts.at(-1)!, /feature → main/); assert.match(screen(), /\[3 PRs\]/);
 	await app.command("omi-platform"); await waitFor(() => screen().includes("1.2.3"));
 	assert.match(screen(), /acme\/tienda/); assert.match(screen(), /SERVICIOS Y AMBIENTES/); assert.match(screen(), /stage.*1\.2\.3.*running/);
@@ -444,7 +444,7 @@ console.log(JSON.stringify(args[1] === 'view' ? {body: 'DETAIL_' + args[0] + '_'
 	assert.ok(linked.omi.requests.every((request) => request.method === "GET"), "la vista OMI no muta infraestructura");
 	data.issue[0]!.title = "ISSUE_REFRESHED"; data.failPr = true; data.failRuns = true; await writeFile(dataPath, JSON.stringify(data));
 	await app.command("omi-issues"); app.input("r"); await waitFor(() => screen().includes("ISSUE_REFRESHED"));
-	assert.match(screen(), /› #2 \[Sin triage\] ISSUE_SECOND/, "se conserva el issue seleccionado al refrescar");
+	assert.match(screen(), /› #2 ISSUE_SECOND.*· Sin triage/, "se conserva el issue seleccionado al refrescar");
 	await app.command("omi-prs"); await waitFor(() => screen().includes("datos desactualizados"));
 	assert.match(screen(), /PR_OPEN/); assert.doesNotMatch(screen(), /No hay prs abiertos/);
 	await waitFor(() => screen().includes("Datos desactualizados"));
@@ -639,8 +639,9 @@ test("workspace_issue preparado: badges locales, Enter siempre detalle, Esc no c
 			...(here ? { entries: SessionManager.open(sessionFile!).getBranch() } : {}) });
 		try {
 			await ui.command("omi-issues");
-			for (let i = 0; i < 100 && !ui.frame().lines.map(stripTerminalSequences).join("\n").includes("[issue-42]"); i++) await setTimeout(20);
-			assert.match(ui.frame().lines.map(stripTerminalSequences).join("\n"), /#42 \[Fix\] \[issue-42\] ISSUE_PREPARED/);
+			for (let i = 0; i < 100 && !ui.frame().lines.map(stripTerminalSequences).join("\n").includes("Listo para retomar"); i++) await setTimeout(20);
+			assert.match(ui.frame().lines.map(stripTerminalSequences).join("\n"), /#42 ISSUE_PREPARED.*✓ Listo para retomar/);
+			assert.doesNotMatch(ui.frame().lines.map(stripTerminalSequences).join("\n"), /\[Fix\]|\[issue-42\]|@ada/, "tipo, worktree y autor están en el detalle, no en la fila");
 			assert.equal(ui.dispatched.length, 0); assert.equal(ui.authChecks(), 0, "abrir la lista no consulta el clasificador");
 			ui.input("\r");
 			for (let i = 0; i < 100 && !ui.prompts.length; i++) await setTimeout(20);
@@ -666,7 +667,7 @@ test("workspace_issue preparado: badges locales, Enter siempre detalle, Esc no c
 		for (let i = 0; i < 100 && !broken.frame().lines.map(stripTerminalSequences).join("\n").includes("ISSUE_PREPARED"); i++) await setTimeout(20);
 		broken.input("\r"); for (let i = 0; i < 100 && !broken.prompts.length; i++) await setTimeout(20);
 		assert.match(broken.prompts.at(-1)!, /Recuperación pendiente/); assert.doesNotMatch(broken.prompts.at(-1)!, /retomar trabajo · Cerrar/);
-		assert.equal(broken.dispatched.length, 0); assert.match(broken.frame().lines.map(stripTerminalSequences).join("\n"), /\[Fix\] \[Revisar\]/);
+		assert.equal(broken.dispatched.length, 0); assert.match(broken.frame().lines.map(stripTerminalSequences).join("\n"), /ISSUE_PREPARED.*△ Revisar/);
 	} finally { await broken.stop(); }
 });
 
