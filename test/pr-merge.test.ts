@@ -7,6 +7,7 @@ import type { CommandOptions, CommandResult } from "../src/core/exec.ts";
 import { workflowToolAllowed } from "../src/harness/permissions.ts";
 import { createWorkflow } from "../src/harness/state.ts";
 import { PR_MERGE_TOOL, prMergeExtension } from "../src/tui/pr-merge.ts";
+import { checkLines, confirmationMessage, type ConfirmationCheck } from "../src/tui/confirmation-text.ts";
 
 const HEAD = "fdd118c0ffee1234567890abcdef1234567890ab";
 const pull = (over: Record<string, unknown> = {}) => ({
@@ -50,12 +51,45 @@ test("omi_pr_merge mergea el SHA que vio la persona, después de su sí", async 
 	const gh = github(); const { tool } = await load(gh.runner); const { ctx, dialogs } = person(true, gh.log);
 	const result = await run(tool, { pr: 79 }, ctx);
 	assert.deepEqual(gh.log, ["confirm", "PUT"], "primero el sí, después el merge");
-	assert.equal(dialogs[0]!.title, "Mergear el PR #79");
-	for (const shown of ["chichex/omi-code", "feat(tui): mostrar la versión de OMI en la cabecera", "feat/tui-omi-version → main", "squash", HEAD.slice(0, 12), "cierre ok"]) assert.ok(dialogs[0]!.message.includes(shown), `el diálogo muestra ${shown}:\n${dialogs[0]!.message}`);
+	assert.equal(dialogs[0]!.title, "Mergear PR #79 a `main`", "el título dice el efecto y el destino");
+	for (const shown of ["chichex/omi-code", "feat(tui): mostrar la versión de OMI en la cabecera", "feat/tui-omi-version → main", "squash", HEAD, "cierre ok"]) assert.ok(dialogs[0]!.message.includes(shown), `el diálogo muestra ${shown}:\n${dialogs[0]!.message}`);
 	const [put] = gh.puts(); assert.ok(put);
 	assert.deepEqual(put.args, ["api", "--hostname", "github.com", "--method", "PUT", "repos/chichex/omi-code/pulls/79/merge", "-f", `sha=${HEAD}`, "-f", "merge_method=squash"]);
 	assert.equal(put.options?.cwd, "/repo");
 	assert.match(textOf(result), /PR #79 mergeado en main/);
+});
+
+// #122: la confirmación empieza por el efecto y el destino, sigue con la identidad exacta y los checks, y deja la advertencia al final.
+const failingCheck = { __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "FAILURE" };
+const runningCheck = { __typename: "CheckRun", name: "build", status: "IN_PROGRESS", conclusion: "" };
+const okCheck = { __typename: "CheckRun", name: "cierre", status: "COMPLETED", conclusion: "SUCCESS" };
+
+test("omi_pr_merge ordena el diálogo: efecto, destino, identidad exacta, checks y advertencia", async () => {
+	const gh = github({ before: { statusCheckRollup: [okCheck, failingCheck, runningCheck] } }); const { tool } = await load(gh.runner); const { ctx, dialogs } = person(true, gh.log);
+	await run(tool, { pr: 79 }, ctx);
+	const message = dialogs[0]!.message; const at = (needle: string) => message.indexOf(needle);
+	const order = ["Integra el cambio en main con squash.", "Destino: chichex/omi-code · rama `main`", "Identidad:", `HEAD ${HEAD}`, "Checks: 1 falló · 1 corriendo · 1 ok", "△ "].map(at);
+	assert.ok(order.every((index) => index >= 0), `${order}\n${message}`); assert.deepEqual(order, [...order].sort((a, b) => a - b), message);
+	assert.equal(message.split("\n")[0], "Integra el cambio en main con squash.", "lo primero es lo que pasa");
+	const rows = message.split("\n").filter((line) => /^ {2}[✓✗◷?] /.test(line));
+	assert.deepEqual(rows, ["  ✗ lint falló", "  ◷ build corriendo", "  ✓ cierre ok"], "un check que falló va primero y se ve aunque haya otros en verde");
+	assert.match(message, /△ Si el repo publica o despliega en cada merge, eso arranca al confirmar\./);
+	assert.doesNotMatch(message, /aprob/i, "un check en verde no se presenta como una aprobación");
+});
+
+test("omi_pr_merge muestra el texto de GitHub sin controles y sin secretos que no tiene", async () => {
+	const gh = github({ before: { title: "título \x1b[31mrojo\x1b[0m‮\nlinea", headRefName: "feat/\x07ramas", statusCheckRollup: [{ ...okCheck, name: "che\x1bck" }] } });
+	const { tool } = await load(gh.runner); const { ctx, dialogs } = person(true, gh.log); await run(tool, { pr: 79 }, ctx);
+	assert.doesNotMatch(`${dialogs[0]!.title}\n${dialogs[0]!.message}`, /[\x00-\x09\x0b-\x1f\x7f-\x9f‮]/, "nada llega como control al diálogo");
+	assert.match(dialogs[0]!.message, /título \[31mrojo \[0m linea/);
+});
+
+test("confirmationMessage: cada bloque en su lugar, sin bloques vacíos, y los checks sin resultado se distinguen de los que pasaron", () => {
+	const checks: ConfirmationCheck[] = [{ name: "a", state: "ok" }, { name: "b", state: "unknown" }, { name: "c", state: "failed" }, { name: "d", state: "running" }, { name: "e", state: "ok" }];
+	assert.deepEqual(checkLines(checks), ["Checks: 1 falló · 1 corriendo · 1 sin resultado · 2 ok", "  ✗ c falló", "  ◷ d corriendo", "  ? b sin resultado", "  ✓ a ok", "  ✓ e ok"]);
+	assert.deepEqual(checkLines([]), ["Checks: ninguno informado"], "sin datos no se inventa un verde");
+	assert.equal(confirmationMessage({ effect: "Hace X.", identity: [] }), "Hace X.");
+	assert.equal(confirmationMessage({ effect: "Hace X.", destination: "main", identity: ["Y"], checks: [], warnings: ["Cuidado"] }), ["Hace X.\nDestino: main", "Identidad:\n  Y", "Checks: ninguno informado", "△ Cuidado"].join("\n\n"));
 });
 
 test("omi_pr_merge sin el sí de la persona no mergea ni insiste", async () => {

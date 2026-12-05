@@ -25,6 +25,8 @@ export class ApprovalReview implements Component {
 	private closed = false;
 	private selectedAction: number | undefined;
 	private readable = false;
+	/** Secciones cuyo final ya se mostró. Es un aviso para quien revisa: no condiciona aprobar, volver ni ningún atajo. */
+	private readonly seen = new Set<number>();
 	private options: ReviewOptions;
 	private cache: { width: number; section: number; lines: ApprovalLine[] } | undefined;
 	constructor(options: ReviewOptions) { this.options = options; }
@@ -38,14 +40,19 @@ export class ApprovalReview implements Component {
 		if (!this.cache || this.cache.width !== inner || this.cache.section !== this.section) this.cache = { width: inner, section: this.section, lines: reviewRows(section.lines, inner) };
 		const lines = this.cache.lines;
 		const actions = ["Aprobar", "Volver sin aprobar"].map((label, index) => this.selectedAction === index ? theme.style(`› ${label}`, { fg: "accent", bold: true }) : theme.fg("muted", label)).join(" · ");
-		const footer = [actions,
+		const total = document.sections.length;
+		// Con altura de sobra, una fila dice qué falta leer; si no, el subtítulo lleva el conteo y no se gasta espacio de lectura. Constante por altura: el cuerpo no salta al terminar de leer.
+		const missing = document.sections.filter((_, index) => !this.seen.has(index)).map((item) => item.title);
+		const readNotice = rows() < 18 ? [] : [missing.length ? theme.fg("warning", `△ Falta leer: ${missing.join(", ")}`) : theme.fg("success", "✓ Todo leído")];
+		const footer = [...readNotice, actions,
 			width < 70 ? modalHint(theme, "Tab/⇧Tab · Enter · Ctrl+S · Esc", "")
 				: modalHint(theme, "Ctrl+S", "aprobar") + " · " + modalHint(theme, "Esc", "volver") + " · Tab/⇧Tab elegir · Enter confirmar",
 			modalHint(theme, "←→", "secciones") + " · " + modalHint(theme, "↑↓", "scroll") + (width < 70 ? "" : " · PgUp/PgDn · Home/End · 1–9 ir")];
 		this.pageSize = modalBodyRows(rows(), footer.length); this.lastOffset = Math.max(0, lines.length - this.pageSize); this.offset = Math.min(this.offset, this.lastOffset);
+		if (this.offset >= this.lastOffset) this.seen.add(this.section);
 		const position = `${this.offset + 1}–${Math.min(lines.length, this.offset + this.pageSize)}/${lines.length}`;
 		return modalLines(theme, document.title, lines.slice(this.offset, this.offset + this.pageSize).map((l) => l.kind === "heading" ? theme.style(l.text, { fg: "accent", bold: true }) : theme.fg(l.kind === "command" ? "toolOutput" : "text", l.text)), width,
-			{ color: "accent", subtitle: `${this.section + 1}/${document.sections.length} ${section.title} · ${position}`, footer });
+			{ color: "accent", subtitle: `${this.section + 1}/${total} ${section.title} · ${position} · Leído ${this.seen.size}/${total}`, footer });
 	}
 	handleInput(data: string): void {
 		if (this.closed) return;

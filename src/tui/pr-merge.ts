@@ -6,6 +6,7 @@ import type { ExtensionAPI, ExtensionContext, ExtensionFactory, InlineExtension 
 import type { Runner } from "../core/exec.ts";
 import { boundedGitHubRunner } from "../harness/lifecycle-github-read.ts";
 import { canAsk } from "./questions/ask.ts";
+import { confirmationMessage, type CheckState, type ConfirmationCheck } from "./confirmation-text.ts";
 
 export const PR_MERGE_TOOL = "omi_pr_merge";
 const GH_ENV = { GH_HOST: "github.com", GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" };
@@ -24,11 +25,12 @@ const plain = (value: string) => value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "
 const detail = (stderr: string) => plain(stderr).slice(0, 300) || "sin detalle";
 const PENDING = new Set(["", "PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"]);
 const PASSED = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
-function checkLabel(check: Static<typeof CheckSchema>): string {
+function checkResult(check: Static<typeof CheckSchema>): ConfirmationCheck {
 	const name = plain(check.name ?? check.context ?? "check"); const result = (check.conclusion ?? check.state ?? "").toUpperCase();
-	if ((check.status !== undefined && check.status !== "COMPLETED") || PENDING.has(result)) return `${name} corriendo`;
-	return `${name} ${PASSED.has(result) ? "ok" : "falló"}`;
+	const state: CheckState = (check.status !== undefined && check.status !== "COMPLETED") || PENDING.has(result) ? "running" : PASSED.has(result) ? "ok" : "failed";
+	return { name, state };
 }
+const checkLabel = (check: Static<typeof CheckSchema>): string => { const { name, state } = checkResult(check); return `${name} ${state === "running" ? "corriendo" : state === "ok" ? "ok" : "falló"}`; };
 const checks = (pull: Pull) => pull.statusCheckRollup.map(checkLabel).join(", ") || "ninguno";
 
 const BLOCKERS: Record<string, string> = {
@@ -67,9 +69,11 @@ async function merge(runner: Runner, number: number, ctx: ExtensionContext, sign
 	const method = METHODS.find(([, setting]) => settings[setting])?.[0];
 	if (!method) throw new Error(`No mergeé el PR #${number}: ${repo[1]} no permite ningún método de merge.`);
 	const base = plain(pull.baseRefName);
-	const message = [`${repo[1]} · ${plain(pull.title)}`, `${plain(pull.headRefName)} → ${base} · ${METHOD_LABEL[method]} · HEAD ${pull.headRefOid.slice(0, 12)}`, `Checks: ${checks(pull)}`, "",
-		`Integra el cambio en ${base}. Si el repo publica o despliega en cada merge, eso arranca al confirmar.`].join("\n");
-	if (!(await ctx.ui.confirm(`Mergear el PR #${number}`, message, signal ? { signal } : undefined))) return `La persona no confirmó el merge del PR #${number}: no se mergeó. No vuelvas a llamar a omi_pr_merge salvo que te lo pida de nuevo.`;
+	// Efecto y destino en el título y la primera línea; después qué PR es exactamente (el SHA entero: es el que se mergea), sus checks y, al final, lo que puede sorprender.
+	const message = confirmationMessage({ effect: `Integra el cambio en ${base} con ${METHOD_LABEL[method]}.`, destination: `${repo[1]} · rama \`${base}\``,
+		identity: [plain(pull.title), `${plain(pull.headRefName)} → ${base} · ${METHOD_LABEL[method]}`, `HEAD ${pull.headRefOid}`], checks: pull.statusCheckRollup.map(checkResult),
+		warnings: ["Si el repo publica o despliega en cada merge, eso arranca al confirmar."] });
+	if (!(await ctx.ui.confirm(`Mergear PR #${number} a \`${base}\``, message, signal ? { signal } : undefined))) return `La persona no confirmó el merge del PR #${number}: no se mergeó. No vuelvas a llamar a omi_pr_merge salvo que te lo pida de nuevo.`;
 	// Un solo PUT atado al SHA que vio la persona: si alguien empujó mientras tanto, GitHub lo rechaza.
 	const put = await runner.run("gh", ["api", "--hostname", "github.com", "--method", "PUT", `repos/${repo[1]}/pulls/${number}/merge`, "-f", `sha=${pull.headRefOid}`, "-f", `merge_method=${method}`], { cwd: ctx.cwd, env: GH_ENV, ...(signal ? { signal } : {}) });
 	const after = await gh(runner, ctx.cwd, ["pr", "view", String(number), "--json", "state,headRefOid"], MergedSchema, `el PR #${number}`, signal).catch(() => undefined);

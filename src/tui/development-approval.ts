@@ -54,7 +54,10 @@ export function approvalDocument(state: Workflow): ApprovalDocument {
 	renderWorkflowArtifact(state);
 	const { classification: c, executor } = recipe; const stack = stackLines(state);
 	const sections: ApprovalSection[] = [
-		{ id: "summary", title: "Resumen", lines: [line(`Issue #${state.source.number} · ${state.source.title}`),
+		// Lo primero que se lee: qué autoriza el sí, a dónde va y sobre qué issue. El resto del resumen y el detalle siguen abajo.
+		{ id: "summary", title: "Resumen", lines: [line("Efecto: autoriza implementar los pasos C y sus commits locales; no hace push, merge, workflows ni deploy."),
+			line(`Destino: rama ${state.checkout.branch} en ${state.checkout.root} · sección del harness en el issue #${state.source.number}`),
+			line(`Identidad: Issue #${state.source.number} · ${state.source.title}`),
 			line(`Tipo: ${TYPES[c.type]} · Ruta: ${ROUTES[recipe.route]} · Tamaño: ${c.size === "small" ? "Chico" : "Grande"}`),
 			line(`Riesgo: ${c.risk === "high" ? "alto · requiere revisión humana" : "bajo"} · Ejecutor: ${executor.mode === "inline" ? "En esta sesión" : `Subagentes · ${executor.writers} escritores`}`),
 			line(`Objetivo: ${recipe.objective}`), line(`Qué cambia: ${recipe.scope[0] ?? "Ver enfoque"}`),
