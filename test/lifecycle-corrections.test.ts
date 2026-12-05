@@ -67,7 +67,7 @@ test("PR adoptado: edit y write se listan con la corrección en coding y su C po
  const planned = preparePostPrCorrection(reviewing(), proposal(reviewing())); same(planned, false, false, none, "corrección planned sin reserva");
  // La corrección autorizada agrega su C pendiente: a la vista, y el bloqueo nombra ese C.
  const r = coding(), step = r.steps.at(-1)!; assert.equal(r.phase, "implement"); assert.equal(step.status, "pending"); assert.equal(step.id, "C2");
- same(r, true, false, name => `Harness: ${name} necesita un C activo. Activá C2 con omi_workflow action step y repetí la llamada: no es un error ni una decisión de la persona.`, "coding con C pendiente");
+ same(r, true, false, name => `Harness: ${name} necesita un C activo. Llamá omi_workflow con action step e id C2 y repetí la llamada: no es un error ni una decisión de la persona.`, "coding con C pendiente");
  same(send(r, { type: "step_started", id: step.id }), true, true, none, "coding con C activo");
  // Sin la reserva pending vigente la corrección no ejecuta código: tampoco se listan.
  assert.equal(r.lifecycle.status, "enabled"); if (r.lifecycle.status !== "enabled") return;

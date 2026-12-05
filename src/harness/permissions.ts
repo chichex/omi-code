@@ -35,8 +35,8 @@ export function workflowToolAllowed(state: Workflow, name: string, input: Record
 	});
 }
 
-/** Lo que el harness lista en la sesión con un trabajo en curso; loadout() no agrega nada por su cuenta. Es lo permitido,
- * con dos tools que quedan a la vista aunque la llamada dependa de algo más:
+/** El filtro de loadout() con un trabajo en curso: de los nombres que loadout() junta, cuáles quedan listados. Es lo
+ * permitido, con dos tools que quedan a la vista aunque la llamada dependa de algo más:
  * - subagent, siempre: lo que decide es su input (roles y cantidad de escritores).
  * - edit y write, mientras la implementación tenga un C por hacer aunque ninguno esté activo. Entre el commit de un C y el
  *   step del siguiente la llamada se bloquea con writeWithoutStep; quitarlas y devolverlas le cambiaba las tools al modelo
@@ -47,11 +47,11 @@ export function workflowToolListed(state: Workflow, name: string): boolean {
 	return workflowToolAllowed(state, name, {});
 }
 
-/** Motivo de un edit o write al que sólo le falta el C activo: nombra el paso a activar. Vacío si el bloqueo es otro. */
+/** Motivo de un edit o write al que sólo le falta el C activo: da la llamada que lo activa, con su id. Vacío si el bloqueo es otro. */
 export function writeWithoutStep(state: Workflow, name: string): string {
 	if (!WRITERS.has(name) || !workflowToolListed(state, name) || workflowToolAllowed(state, name, {})) return "";
 	const next = state.steps.find((step) => step.status === "pending");
-	return next ? `Harness: ${name} necesita un C activo. Activá ${next.id} con omi_workflow action step y repetí la llamada: no es un error ni una decisión de la persona.` : "";
+	return next ? `Harness: ${name} necesita un C activo. Llamá omi_workflow con action step e id ${next.id} y repetí la llamada: no es un error ni una decisión de la persona.` : "";
 }
 
 // Pi expande `~` y `file://` antes de escribir (resolveToCwd): el guard no los interpreta, los rechaza.

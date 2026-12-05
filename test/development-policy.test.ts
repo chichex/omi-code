@@ -39,7 +39,7 @@ test("development_policy edit y write se listan con un C por hacer; permitirlas 
 	for (const name of ["edit", "write"]) {
 		assert.equal(workflowToolListed(state, name), true, `${name}: entre pasos se lista`);
 		assert.equal(workflowToolAllowed(state, name, {}), false, `${name}: entre pasos no corre`);
-		assert.match(writeWithoutStep(state, name), new RegExp(`^Harness: ${name} necesita un C activo\\. Activá C2 con omi_workflow action step`));
+		assert.match(writeWithoutStep(state, name), new RegExp(`^Harness: ${name} necesita un C activo\\. Llamá omi_workflow con action step e id C2 y repetí la llamada`));
 		const active = { ...state, steps: [step("C1", "done"), step("C2", "active"), step("C3", "pending")] };
 		assert.equal(workflowToolListed(active, name), true); assert.equal(workflowToolAllowed(active, name, {}), true);
 		assert.equal(writeWithoutStep(active, name), "", "permitida: no hay motivo de bloqueo");

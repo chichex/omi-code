@@ -4,7 +4,7 @@ import { developmentFixture } from "./helpers/development.ts";
 import { ASK_ALL } from "./helpers/foundations.ts";
 
 const WRITERS = ["edit", "write"] as const;
-const blocked = (name: string, step: string) => ({ block: true, reason: `Harness: ${name} necesita un C activo. Activá ${step} con omi_workflow action step y repetí la llamada: no es un error ni una decisión de la persona.` });
+const blocked = (name: string, step: string) => ({ block: true, reason: `Harness: ${name} necesita un C activo. Llamá omi_workflow con action step e id ${step} y repetí la llamada: no es un error ni una decisión de la persona.` });
 
 test("development_flow entre pasos: edit y write siguen listadas, la llamada se bloquea y dice qué C activar", async (t) => {
 	const f = await developmentFixture(t, { foundations: ASK_ALL });
