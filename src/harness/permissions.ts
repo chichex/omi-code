@@ -10,13 +10,19 @@ export const ASK_TOOL = "omi_ask";
 const READ = new Set(["read", "grep", "find", "ls"]);
 const READ_ROLES = new Set(["scout", "planner", "reviewer"]);
 
-export function workflowToolAllowed(state: Workflow, name: string, input: Record<string, unknown>): boolean {
-	if (READ.has(name) || WORKFLOW_TOOLS.includes(name) || name === ASK_TOOL) return true;
+/** Todo lo que pide editar salvo el C activo: la etapa, el trabajo activo, la receta aprobada y, con el PR adoptado, la corrección en curso. */
+function implementationOpen(state: Workflow): boolean {
 	const correction = currentCorrection(state);
 	const ownedPostPr = state.version === 2 && state.pullRequest?.ownership === "adopted";
-	const implementing = state.phase === "implement" && state.status === "active" && isApproved(state) && state.steps.some((step) => step.status === "active")
+	return state.phase === "implement" && state.status === "active" && isApproved(state)
 		&& !correctionExecutionBlock(state) && (!ownedPostPr || correction?.status === "coding" && state.version === 2 && state.lifecycle.status === "enabled" && state.lifecycle.operations.some(o => o.id === correction.operationId && o.kind === "correction" && o.status === "pending"));
-	if (name === "write" || name === "edit") return implementing;
+}
+const WRITERS = new Set(["write", "edit"]);
+
+export function workflowToolAllowed(state: Workflow, name: string, input: Record<string, unknown>): boolean {
+	if (READ.has(name) || WORKFLOW_TOOLS.includes(name) || name === ASK_TOOL) return true;
+	const implementing = implementationOpen(state) && state.steps.some((step) => step.status === "active");
+	if (WRITERS.has(name)) return implementing;
 	if (name !== "subagent") return false;
 	if (input.action === "status" || input.action === "result" || input.action === "cancel") return true;
 	const tasks = Array.isArray(input.tasks) ? input.tasks : Array.isArray(input.chain) ? input.chain : [{ agent: input.agent }];
@@ -27,6 +33,21 @@ export function workflowToolAllowed(state: Workflow, name: string, input: Record
 		if (!task || typeof task !== "object" || !("agent" in task) || typeof task.agent !== "string") return false;
 		return READ_ROLES.has(task.agent) || task.agent === "worker" && implementing && state.recipe?.executor.mode === "subagents";
 	});
+}
+
+/** Lo que el harness lista en la sesión. Es lo permitido, salvo edit y write: quedan a la vista mientras la implementación
+ * tenga un C por hacer, aunque ninguno esté activo. Entre el commit de un C y el step del siguiente la llamada se bloquea
+ * con writeWithoutStep; quitarlas y devolverlas le cambiaba las tools al modelo dos veces por paso. */
+export function workflowToolListed(state: Workflow, name: string): boolean {
+	if (WRITERS.has(name)) return implementationOpen(state) && state.steps.some((step) => step.status !== "done");
+	return workflowToolAllowed(state, name, {});
+}
+
+/** Motivo de un edit o write al que sólo le falta el C activo: nombra el paso a activar. Vacío si el bloqueo es otro. */
+export function writeWithoutStep(state: Workflow, name: string): string {
+	if (!WRITERS.has(name) || !workflowToolListed(state, name) || workflowToolAllowed(state, name, {})) return "";
+	const next = state.steps.find((step) => step.status === "pending");
+	return next ? `Harness: ${name} necesita un C activo. Activá ${next.id} con omi_workflow action step y repetí la llamada: no es un error ni una decisión de la persona.` : "";
 }
 
 // Pi expande `~` y `file://` antes de escribir (resolveToCwd): el guard no los interpreta, los rechaza.
