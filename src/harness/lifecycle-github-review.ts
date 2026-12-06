@@ -45,7 +45,7 @@ async function readReviewerPermissions(client: GitHubReadClient, reviews: Static
  }
  return permissions;
 }
-function stateOfChecks(checks: ObservedGitHubCheck[], protection: GitHubProtection): GitHubReviewObservation["checkState"] {
+export function stateOfChecks(checks: ObservedGitHubCheck[], protection: GitHubProtection): GitHubReviewObservation["checkState"] {
  if (protection.requiredChecks === null) return "unknown";
  const required: RequiredGitHubCheck[] = protection.requiredChecks;
  const selected: (ObservedGitHubCheck | undefined)[] = [...checks, ...required.flatMap(required => {
@@ -57,7 +57,7 @@ function stateOfChecks(checks: ObservedGitHubCheck[], protection: GitHubProtecti
  if (selected.some(c => !c || c.state === "unknown")) return "unknown";
  return selected.length ? "success" : "not-required";
 }
-function observedChecks(statuses: Static<typeof StatusSchema>[], runs: Static<typeof CheckRunSchema>[], head: string): ObservedGitHubCheck[] {
+export function observedChecks(statuses: Static<typeof StatusSchema>[], runs: Static<typeof CheckRunSchema>[], head: string): ObservedGitHubCheck[] {
  const checks: ObservedGitHubCheck[] = statuses.map(status => ({ id: status.id, context: status.context, appId: null, source: "status", state: status.state === "success" ? "success" : ["failure", "error"].includes(status.state) ? "failure" : status.state === "pending" ? "pending" : "unknown" }));
  for (const run of runs) {
   if (run.head_sha !== head) throw new GitHubReadError("Check de otro SHA");

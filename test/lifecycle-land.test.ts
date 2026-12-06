@@ -4,7 +4,7 @@ import { createWorkflow, recipeApprovalHash } from "../src/harness/state.ts";
 import { sourceHash, type WorkflowV2, type Plan, type Review } from "../src/harness/model.ts";
 import { defaultLifecycleConfig, lifecycleHash } from "../src/harness/lifecycle-config.ts";
 import * as life from "../src/harness/lifecycle-state.ts";
-import { landReadiness, prepareLand, landPullRequest, acceptObservedMerge, landAuthorityHash } from "../src/harness/lifecycle-land.ts";
+import { landReadiness, prepareLand, landPullRequest, acceptObservedMerge, landAuthorityHash, landWaitVerdict } from "../src/harness/lifecycle-land.ts";
 import { SECURITY_ACCEPTED_REPEAT, SECURITY_DOWNGRADED } from "../src/harness/security-convergence.ts";
 import { fakeRunner } from "./helpers/runner.ts";
 import { markDraftReady } from "../src/harness/draft-ready.ts";
@@ -14,6 +14,8 @@ import { tmpdir } from "node:os";
 import { readWorkflow, updateWorkflow } from "../src/harness/store.ts";
 import { readGitHubLand } from "../src/harness/lifecycle-github-land.ts";
 import { GitHubReadClient } from "../src/harness/lifecycle-github-read.ts";
+import { Value } from "typebox/value";
+import { LandFactsSchema, type LandFacts } from "../src/harness/land-schema.ts";
 const at = "2026-01-01T00:00:00Z", repo = "acme/app", head = "b".repeat(40), base = "a".repeat(40), merge = "f".repeat(40), fp = "c".repeat(64);
 function workflow(mode: "ask" | "auto" = "ask", repository = repo): WorkflowV2 {
  const block = defaultLifecycleConfig(repository, "main"); block.land.mode = mode;
@@ -59,6 +61,109 @@ for (const problem of ["unknown-rules", "missing-review", "dismissed", "changes-
  if (problem === "local-not-verified") f.localVerified = false;
  if (problem === "missing-local-review" && r.lifecycle.status === "enabled") r.lifecycle.approvals = [];
  assert.equal(landReadiness(r, f, risk(r)).ready, false); assert.throws(() => prepareLand(r, f, risk(r), at));
+});
+
+// Land espera el CI (#119, #122): cada lectura de GitHub es lista, pendiente (vale esperar) o fallo (esperar no lo
+// arregla). Ej.: `cierre` en curso → pendiente; `cierre` en rojo → fallo enseguida, sin esperar los 30 min.
+type Facts = LandFacts;
+const typedFacts = (): LandFacts => { const f = facts(); if (!Value.Check(LandFactsSchema, f)) throw new Error("fixture Land inválida"); return f; };
+const verdictTable: [string, (f: Facts) => void, "listo" | "pendiente" | "fallo", RegExp | null, boolean?][] = [
+ ["todo en verde", () => {}, "listo", null],
+ ["PR en draft", f => { f.pull.draft = true; }, "fallo", /^El PR sigue en draft$/],
+ ["PR cerrado", f => { f.pull.state = "closed"; }, "fallo", /^El PR está cerrado$/],
+ ["PR mergeado", f => { f.pull.state = "closed"; f.pull.merged = true; }, "fallo", /^El PR ya se mergeó$/],
+ ["check en failure", f => { f.checks[0]!.state = "failure"; f.checkState = "failure"; }, "fallo", /^Falló el check `cierre`$/],
+ ["dos checks en failure", f => { f.checks = [{ ...f.checks[0]!, state: "failure" }, { id: 102, context: "lint", appId: 1, source: "check-run", state: "failure" }]; f.checkState = "failure"; }, "fallo", /^Fallaron los checks `cierre`, `lint`$/],
+ ["mergeable false", f => { f.pull.mergeable = false; }, "fallo", /^El PR tiene conflictos con main$/],
+ ["dirty", f => { f.pull.mergeable_state = "dirty"; }, "fallo", /^El PR tiene conflictos con main$/],
+ ["behind", f => { f.pull.mergeable_state = "behind"; }, "fallo", /^El PR está atrás de main/],
+ ["check skipped/neutral", f => { f.checks[0]!.state = "unknown"; f.checkState = "unknown"; }, "fallo", /^El check `cierre` terminó sin resultado/],
+ ["comentario nuevo sin disposición", f => { f.findings = [{ externalId: "c1", source: "comment", reviewer: "ada", body: "Falta el caso 3", commitSha: null, binding: "unbound", path: null, line: null, resolved: null, outdated: false }]; }, "fallo", /comentario o hallazgo nuevo sin atender/],
+ ["check en failure y otro pendiente: manda el fallo", f => { f.checks = [{ ...f.checks[0]!, state: "failure" }, { id: 102, context: "lint", appId: 1, source: "check-run", state: "pending" }]; f.checkState = "failure"; }, "fallo", /^Falló el check `cierre`$/],
+ ["conflictos con un check pendiente: manda el fallo", f => { f.pull.mergeable_state = "dirty"; f.checks[0]!.state = "pending"; f.checkState = "pending"; }, "fallo", /conflictos/],
+ ["mergeable null", f => { f.pull.mergeable = null; }, "pendiente", /^GitHub todavía no calculó si se puede mergear$/],
+ ["mergeable_state unknown", f => { f.pull.mergeable_state = "unknown"; }, "pendiente", /^GitHub todavía no calculó si se puede mergear$/],
+ ["check pending", f => { f.checks[0]!.state = "pending"; f.checkState = "pending"; f.pull.mergeable_state = "blocked"; }, "pendiente", /^GitHub todavía no terminó `cierre`$/],
+ ["checkState pending", f => { f.checkState = "pending"; }, "pendiente", /^GitHub todavía tiene checks en curso$/],
+ ["check requerido ausente", f => { f.checks = []; f.checkState = "unknown"; }, "pendiente", /^GitHub todavía no empezó el check requerido `cierre`$/],
+ ["check requerido ausente y unstable", f => { f.checks = []; f.checkState = "unknown"; f.pull.mergeable_state = "unstable"; }, "pendiente", /no empezó el check requerido `cierre`/],
+ ["blocked con todo en verde: un sondeo de gracia", f => { f.pull.mergeable_state = "blocked"; }, "pendiente", /bloquea el merge/, true],
+ ["blocked con todo en verde, ya sin gracia", f => { f.pull.mergeable_state = "blocked"; }, "fallo", /^GitHub bloquea el merge con todo en verde \(estado `blocked`\)/, false],
+ ["unstable con todo en verde, ya sin gracia", f => { f.pull.mergeable_state = "unstable"; }, "fallo", /estado `unstable`/, false],
+ ["otro estado de GitHub", f => { f.pull.mergeable_state = "has_hooks"; }, "fallo", /estado `has_hooks`/],
+];
+for (const [label, change, status, reason, grace = true] of verdictTable) test(`clasificación de Land: ${label} → ${status}`, () => {
+ const r = workflow(), f = typedFacts(); change(f);
+ const verdict = landWaitVerdict(r, f, { blockedGrace: grace });
+ assert.equal(verdict.status, status, verdict.status === "listo" ? "" : verdict.reason);
+ if (reason) { assert.ok(verdict.status !== "listo"); assert.match(verdict.reason, reason); }
+ if (verdict.status === "pendiente") assert.ok(verdict.waiting.trim(), "dice qué espera, para el avance en la TUI");
+ // La espera nunca relaja Land: lo que no es «listo» tampoco lo acepta landReadiness.
+ if (status !== "listo") assert.equal(landReadiness(r, f, risk(r)).ready, false);
+});
+test("clasificación de Land: un hallazgo ya registrado en el ledger no es nuevo", () => {
+ const r = workflow(); assert.ok(r.lifecycle.status === "enabled");
+ r.lifecycle = life.ingestLifecycleFinding(r.lifecycle, { id: "F1", provider: "github", externalId: "c1", operationId: "review1", subjectId: "subject", text: "Falta el caso 3", severity: "unknown", resolved: false, outdated: false, at });
+ const f = typedFacts(); f.findings = [{ externalId: "c1", source: "comment", reviewer: "ada", body: "Falta el caso 3", commitSha: null, binding: "unbound", path: null, line: null, resolved: null, outdated: false }];
+ assert.equal(landWaitVerdict(r, f, { blockedGrace: true }).status, "listo");
+});
+test("clasificación de Land: los nombres de los checks no rompen el texto", () => {
+ const r = workflow(), f = typedFacts();
+ f.checks = ["a`b", "c\nd", "e", "f", "g"].map((context, i) => ({ id: 200 + i, context, appId: 1, source: "check-run" as const, state: "failure" as const })); f.checkState = "failure";
+ const verdict = landWaitVerdict(r, f, { blockedGrace: true }); assert.ok(verdict.status === "fallo");
+ assert.equal(verdict.reason, "Fallaron los checks `ab`, `cd`, `e` y 2 más");
+});
+
+// Un motivo por condición, en vez del genérico «PR draft/cerrado, mergeability desconocida o no limpio».
+for (const [label, change, reason] of [
+ ["draft", (f: Facts) => { f.pull.draft = true; }, "El PR sigue en draft"],
+ ["conflictos", (f: Facts) => { f.pull.mergeable_state = "dirty"; f.pull.mergeable = false; }, "El PR tiene conflictos con main"],
+ ["mergeability sin calcular", (f: Facts) => { f.pull.mergeable = null; f.pull.mergeable_state = "unknown"; }, "GitHub todavía no calculó si se puede mergear"],
+ // GitHub marca blocked mientras un check requerido corre: el motivo es el check, no el estado.
+ ["check en curso", (f: Facts) => { f.checks[0]!.state = "pending"; f.checkState = "pending"; f.pull.mergeable_state = "blocked"; }, "GitHub todavía no terminó `cierre`"],
+ ["check en rojo", (f: Facts) => { f.checks[0]!.state = "failure"; f.checkState = "failure"; f.pull.mergeable_state = "blocked"; }, "Falló el check `cierre`"],
+ ["check requerido ausente", (f: Facts) => { f.checks = []; f.checkState = "unknown"; }, "GitHub todavía no empezó el check requerido `cierre`"],
+ ["check de otra app", (f: Facts) => { f.checks[0]!.appId = 2; f.checkState = "unknown"; }, "GitHub todavía no empezó el check requerido `cierre`"],
+ ["blocked con todo en verde", (f: Facts) => { f.pull.mergeable_state = "blocked"; }, "GitHub bloquea el merge con todo en verde (estado `blocked`): revisá las reglas de la rama main"],
+] as const) test(`landReadiness dice qué falta: ${label}`, () => {
+ const r = workflow(), f = typedFacts(); change(f);
+ assert.deepEqual(landReadiness(r, f, risk(r)).reasons, [reason]);
+});
+
+// #119/#122: un comentario de OMI entre preparar Land y mergear cambiaba `updated_at` y `comments` del PR crudo guardado en
+// los hechos: el hash no coincidía y el merge quedaba incierto. Los hechos guardan sólo lo que Land usa del PR.
+test("el hash de los hechos Land no cambia si entre dos lecturas cambian updated_at, comments o el cuerpo del PR", async () => {
+ let read = 0;
+ const raw = () => ({ ...pull(), id: 9, title: "Feature", body: read > 1 ? "Cuerpo editado" : "Cuerpo", updated_at: `2026-01-0${read}T00:00:00Z`, comments: read, review_comments: read, pushed_at: at, labels: [], merged_at: null, merge_commit_sha: "e".repeat(40) });
+ const runner = fakeRunner((_command, args) => {
+  const endpoint = args.find(a => a.startsWith("repos/")); assert.ok(endpoint); const path = new URL(`https://api.github.com/${endpoint}`).pathname;
+  let body: unknown;
+  if (path === `/repos/${repo}`) body = { full_name: repo, default_branch: "main", allow_squash_merge: true, allow_merge_commit: true, allow_rebase_merge: true, permissions: { push: true, admin: false } };
+  else if (path.endsWith("/pulls/42")) { read++; body = raw(); }
+  else if (path.endsWith("/reviews")) body = facts().reviews;
+  else if (path.endsWith("/comments") || path.endsWith("/statuses") || path.includes("/rules/branches/")) body = [];
+  else if (path.endsWith("/check-runs")) body = { total_count: 1, check_runs: [{ id: 101, name: "cierre", head_sha: head, status: "completed", conclusion: "success", app: { id: 1 } }] };
+  else if (path.endsWith("/branches/main/protection")) body = { url: `https://api.github.com/repos/${repo}/branches/main/protection`, required_status_checks: { strict: false, checks: [{ context: "cierre", app_id: 1 }], contexts: ["cierre"] }, required_pull_request_reviews: { required_approving_review_count: 1 } };
+  else if (path.endsWith("/branches/main")) body = { name: "main", protected: true, commit: { sha: base } };
+  else if (path.endsWith("/collaborators/ada/permission")) body = { user: { login: "ada" }, permission: "write" };
+  else if (path.includes("/compare/")) body = { status: "ahead", ahead_by: 1, behind_by: 0 };
+  else throw new Error(`Unknown fixture ${path}`);
+  return { code: 0, stdout: `HTTP/2.0 200 Status\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(body)}` };
+ });
+ const client = new GitHubReadClient({ repo, cwd: "/fixture", runner, delay: async () => {} }), r = workflow();
+ const options = { signal: AbortSignal.timeout(5000), snapshot: async () => ({ root: "/fixture", branch: "feat/work", head, fingerprint: fp, clean: true }) };
+ const first = await readGitHubLand(client, r, options), second = await readGitHubLand(client, r, options);
+ assert.ok(first.status === "observed" && second.status === "observed");
+ const a = landReadiness(r, first.facts, risk(r)), b = landReadiness(r, second.facts, risk(r));
+ assert.equal(a.ready, true, a.reasons.join("; ")); assert.equal(a.hash, b.hash);
+ assert.deepEqual(Object.keys(first.facts.pull).sort(), ["base", "draft", "head", "merge_commit_sha", "mergeable", "mergeable_state", "merged", "number", "state", "user"]);
+ // El commit de prueba de GitHub se recalcula solo: no decide nada y no entra al hash.
+ assert.equal(first.facts.pull.merge_commit_sha, null);
+});
+test("un estado guardado con el PR crudo en los hechos Land sigue parseando y valida su hash", () => {
+ const r = workflow(), f = facts(); Object.assign(f.pull, { updated_at: at, comments: 3, body: "Cuerpo", pushed_at: at });
+ const ready = prepareLand(r, f, risk(r), at); assert.ok(ready.lifecycle.status === "enabled");
+ assert.equal(Reflect.get(ready.lifecycle.ready?.facts.pull ?? {}, "comments"), 3);
 });
 
 // #122: el arrastre lleva un diferido a cada HEAD nuevo. El atajo por diferidos reemplaza la aprobación de la review

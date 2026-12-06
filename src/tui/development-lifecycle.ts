@@ -11,7 +11,9 @@ import { lifecycleTrustDir, readLifecycleTrust, type LifecycleKey } from "../har
 import { GitHubReadClient } from "../harness/lifecycle-github-read.ts";
 import { PullSchema, githubChecked } from "../harness/lifecycle-github-schema.ts";
 import { readGitHubReview } from "../harness/lifecycle-github-review.ts";
-import { readGitHubLand } from "../harness/lifecycle-github-land.ts";
+import { readGitHubLand, readGitHubLandProgress } from "../harness/lifecycle-github-land.ts";
+import { awaitLandFacts, landWaitExpired, LAND_WAIT_POLICY, type LandWaitPolicy } from "../harness/land-wait.ts";
+import type { LandFacts } from "../harness/land-schema.ts";
 import { adoptPostPrWorkflow } from "../harness/lifecycle-corrections.ts";
 import { applyLifecyclePin, type EnabledLifecycle, type LifecycleDecision, type LifecycleIntent } from "../harness/lifecycle-state.ts";
 import type { LifecyclePin, OperationKind } from "../harness/lifecycle-state-schema.ts";
@@ -20,7 +22,7 @@ import { subjectIdentity } from "../harness/lifecycle-invariants.ts";
 import { performLifecycleOperation, type LifecycleActivityControls } from "../harness/lifecycle-operations.ts";
 import { recordLifecycleReview, type ReviewFacts } from "../harness/lifecycle-review-facts.ts";
 import { reviewLocalChange } from "../harness/lifecycle-local-review.ts";
-import { landReadiness, prepareLand, landPullRequest, acceptObservedMerge, landAuthorityHash } from "../harness/lifecycle-land.ts";
+import { landReadiness, prepareLand, landPullRequest, acceptObservedMerge, landAuthorityHash, landWaitVerdict } from "../harness/lifecycle-land.ts";
 import { markDraftReady } from "../harness/draft-ready.ts";
 import { operationRetries } from "../harness/process-rules.ts";
 import { lifecycleBlocks } from "../harness/lifecycle-progress.ts";
@@ -50,6 +52,8 @@ export interface LifecyclePorts {
 	/** Request y puertos de la Review GHA (sin red). Sin ellos, los reales: resolución del workflow y GETs de GitHub. */
 	ghaReview?: (state: WorkflowV2, operationId: string) => { request: GhaReviewRequest; ports: GhaReviewPorts } | undefined;
 	omi?: (ctx: ExtensionContext) => { runtime: ToolRuntime; fetch?: typeof fetch };
+	/** Espera de Land a que GitHub termine los checks y calcule la mergeability. Sin ella, `LAND_WAIT_POLICY` (20 s, 30 min). */
+	landWait?: LandWaitPolicy;
 }
 export const LIFECYCLE_COMMANDS = ["adopt", "review", "fix", "land", "ship"] as const;
 /** Un no de la persona: se informa, no es un error ni deja efectos. */
@@ -260,6 +264,24 @@ export async function reviewLifecycle(session: DevelopmentSession, ctx: Extensio
 	return { operationId: intent.id, subjectId: subject.id };
 }
 
+/** Tras el push corren a la vez la Review y el CI requerido: Land suele llegar antes de que GitHub termine (#119, #122).
+ * Mientras la lectura sea «pendiente», espera y relee, con plazo. Va fuera de operate(): mirar GitHub no reserva nada ni
+ * gasta el presupuesto del lifecycle. Al vencer el plazo, la misma pausa «Land no listo» con lo que faltó. */
+async function waitForLand(session: DevelopmentSession, ctx: ExtensionContext, client: GitHubReadClient, state: WorkflowV2): Promise<LandFacts> {
+	const policy = session.lifecyclePorts.landWait ?? LAND_WAIT_POLICY, guard = session.continuationGuard(ctx);
+	const signal = AbortSignal.any([session.lifecycle.signal, ...(ctx.signal ? [ctx.signal] : [])]), runner = session.githubRunner ? { runner: session.githubRunner } : {};
+	let shown = "";
+	try {
+		const outcome = await awaitLandFacts(policy, { signal, guard,
+			readFull: () => readGitHubLand(client, state, { signal, ...runner }),
+			readLight: facts => readGitHubLandProgress(client, facts, signal),
+			classify: (facts, blockedGrace) => landWaitVerdict(state, facts, { blockedGrace }),
+			// Espera a GitHub, no a la persona. Ej.: «Land espera a GitHub: `cierre` en curso (3 min de 30)».
+			progress: text => { if (text !== shown) { shown = text; session.emit(text, true); } } });
+		if (outcome.expired) throw new LandNotReady(`Land no está listo: ${landWaitExpired(outcome, policy)}`, "land-not-ready");
+		return outcome.facts;
+	} finally { if (shown) session.emit(); }
+}
 export async function landLifecycle(session: DevelopmentSession, ctx: ExtensionContext, chain?: ChainConsent): Promise<boolean> {
 	await freshPin(session, ctx);
 	let { state, s } = enabledWork(session, ctx); const config = currentLifecyclePin(s).accepted.block, signal = session.lifecycle.signal, client = githubClient(session, state);
@@ -290,13 +312,12 @@ export async function landLifecycle(session: DevelopmentSession, ctx: ExtensionC
 			});
 		({ state, s } = enabledWork(session, ctx));
 	}
-	const observed = await readGitHubLand(client, state, { signal, ...(session.githubRunner ? { runner: session.githubRunner } : {}) });
-	if (observed.status !== "observed") throw new Error(observed.reason);
+	const facts = await waitForLand(session, ctx, client, state);
 	// Firmado con la política vigente, como Fix: sin firma, land.mode auto nunca mergeaba solo (#115).
 	const risk = { risk: state.recipe?.classification.risk ?? "unknown", source: state.approval?.by === "foundations" ? "policy" as const : "person" as const, scopeHash: recipeApprovalHash(state), authorityHash: landAuthorityHash(state) };
-	const readiness = landReadiness(state, observed.facts, risk);
+	const readiness = landReadiness(state, facts, risk);
 	if (!readiness.ready) throw new LandNotReady(`Land no está listo: ${readiness.reasons.join("; ")}`, readiness.riskExceeded ? "land-risk-exceeded" : "land-not-ready");
-	await session.update(ctx, saved => prepareLand(saved, observed.facts, risk, session.now()));
+	await session.update(ctx, saved => prepareLand(saved, facts, risk, session.now()));
 	({ state, s } = enabledWork(session, ctx));
 	const intent = newIntent(s, "land"); let merged: unknown;
 	// Con reintentos de operaciones (#115: Intentos, o Acción incierta = repetir), repetir un merge que GitHub rechazó no pide otro sí; sin ellos, como siempre.
@@ -308,8 +329,8 @@ export async function landLifecycle(session: DevelopmentSession, ctx: ExtensionC
 	const base = plain(subject.base);
 	const description = confirmationMessage({
 		effect: `Integra el PR #${subject.number} en ${base} con ${config.land.method}. No lo entrega: Ship se verifica después.`, destination: `${client.repo} · rama \`${base}\``,
-		identity: [`${plain(subject.branch)} → ${base} · ${config.land.method}`, `HEAD ${subject.headSha}`], checks: observed.facts.checks.map(landCheck),
-		reviews: observed.facts.reviews.map(r => plain(`${r.user?.login ?? "?"} ${r.state}`)).join(", ") || "ninguna",
+		identity: [`${plain(subject.branch)} → ${base} · ${config.land.method}`, `HEAD ${subject.headSha}`], checks: facts.checks.map(landCheck),
+		reviews: facts.reviews.map(r => plain(`${r.user?.login ?? "?"} ${r.state}`)).join(", ") || "ninguna",
 		warnings: readiness.attention.map(reason => plain(`${reason}.`)),
 	});
 	try {
