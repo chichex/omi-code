@@ -6,7 +6,7 @@ import { transition } from "../harness/state.ts";
 import { currentCorrection } from "../harness/execution-scope.ts";
 import { declaredFindings, type DeclaredInput } from "../harness/correction-findings.ts";
 import { closeRefutedPostPrCorrection, declarePostPrCorrection } from "../harness/lifecycle-corrections.ts";
-import { noteRefutedFindings } from "./development-refuted-note.ts";
+import { noteRefutedFindings, REFUTED_NOTE_RETRY } from "./development-refuted-note.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 
 const DIRTY = "Verificar requiere el cambio commiteado y limpio";
@@ -28,7 +28,7 @@ export async function registerVerified(session: DevelopmentSession, ctx: Extensi
 		const giveUp = (await session.foundations.rules(ctx, state).catch(() => undefined))?.rendirse;
 		await session.update(ctx, (saved) => closeRefutedPostPrCorrection(declarePostPrCorrection(saved, round.operationId, declared), round.operationId, { head: snapshot.head, fingerprint: snapshot.fingerprint, clean: snapshot.clean }, session.now(), giveUp));
 		ctx.ui.notify(`Ronda cerrada sin commit: el corrector refutó ${declared.length === 1 ? "el hallazgo" : `los ${declared.length} hallazgos`}. No hay push; lo que sigue depende de cómo quedó cada uno.`, "info");
-		await noteRefutedFindings(session, ctx, round.operationId);
+		await noteRefutedFindings(session, ctx, { operationId: round.operationId, retry: REFUTED_NOTE_RETRY });
 		return;
 	}
 	if (!snapshot.clean) throw new Error(DIRTY);

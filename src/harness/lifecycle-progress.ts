@@ -5,6 +5,8 @@ import { lifecycleFindingBlocks } from "./lifecycle-state.ts";
 import { roundSettled } from "./correction-round.ts";
 import { currentContinuityPause } from "./continuity-pause.ts";
 import { continuityPauseLine, continuityPauseText, stackUnsupportedText } from "./continuity-pause-text.ts";
+import { refutedRows } from "./refuted-note.ts";
+import { shorten } from "./words.ts";
 
 const STAGES = { review: "Review", corrections: "Correcciones", ready: "Listo para merge (no es permiso)", land: "Land", ship: "Ship", paused: "Pausado", delivered: "Entregado", complete: "Terminado" } as const;
 const OUTCOMES = { verified: "entrega verificada", "externally-attested": "entrega atestiguada por una persona, sin origen demostrado", "not-applicable": "Ship no aplica (elegido explícitamente)", "manual-attested": "entrega declarada a mano, sin verificar" } as const;
@@ -29,6 +31,15 @@ export function lifecycleBlocks(state: Workflow): string[] {
  const open = s.segments.filter(x => x.mode !== "closed").map(x => `Actividad ${x.id} sin cerrar: reconciliar antes de otro efecto`);
  return [...findingBlocks(s), ...uncertain, ...open];
 }
+const REFUTED_STATES = { "human-required": "espera a una persona", deferred: "diferido" } as const, MAX_REFUTED = 20;
+const oneLine = (value: string, max: number) => shorten(value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim(), max);
+/** Lo refutado de cada ronda con su motivo, en una línea por hallazgo: es donde lo ve la persona si la nota no llegó al PR.
+ * Ej.: «Refutado en la ronda 1: review:…:F1 · high · espera a una persona · motivo: value.cjs ya devuelve 2». */
+function refutedLines(s: Enabled): string[] {
+ const rows = (s.corrections ?? []).flatMap((round, index) => refutedRows(s, round).map(r =>
+  `Refutado en la ronda ${index + 1}: ${oneLine(r.id, 256)} · ${r.severity} · ${r.status ? REFUTED_STATES[r.status] : "sin disposición"} · motivo: ${oneLine(r.reason, 300)}`));
+ return rows.length > MAX_REFUTED ? [...rows.slice(0, MAX_REFUTED), `Refutados: ${rows.length - MAX_REFUTED} más`] : rows;
+}
 export function lifecycleLines(state: Workflow): string[] {
  if (state.version !== 2 || state.lifecycle.status !== "enabled") {
   if (state.publication.status !== "opened") return [];
@@ -51,6 +62,7 @@ export function lifecycleLines(state: Workflow): string[] {
   `Review ${pin.review.provider.kind}: ${lastReview ? lastReview.status === "confirmed" ? lastReview.receipt.outcome === "succeeded" ? "observada" : "falló" : lastReview.status === "unknown" ? "incierta" : "en curso" : "sin correr"}${approval ? ` · opinión ${approval.state}` : ""}`,
   `Checks del SHA actual: ${checks.length ? `${passed}/${checks.length} OK` : "sin checks observados"}`,
   `Hallazgos: ${blocks.length} pendiente(s) · ${corrected} con disposición vigente`,
+  ...refutedLines(s),
   ...(active ? [`Corrección en curso: ronda ${rounds.indexOf(active) + 1} · ${active.status}`] : []),
   ...(merge ? [`Merge observado ${merge.mergeSha.slice(0, 12)}: integrado, no entregado por sí solo`] : []),
   ...(pin.ship.status === "configured" ? pin.ship.targets.map(t => { const d = s.deliveries?.findLast(x => x.targetId === t.id && x.subjectId === s.currentSubject); return `Ship ${t.id}: ${d ? d.result.state : merge ? "sin verificar" : "espera el merge"}`; }) : [`Ship: ${pin.ship.status === "unconfigured" ? "sin configurar (/omi-foundations)" : pin.ship.status}`]),

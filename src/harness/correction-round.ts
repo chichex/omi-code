@@ -18,7 +18,7 @@ export const closedWithoutCommit = (round: CorrectionRound): boolean =>
  * quedó confirmado: no se abre, y se dice qué hacer en vez de fallar como un efecto incierto. */
 export const sameHeadClosed = (round: CorrectionRound | undefined, currentSubject: string | null | undefined): boolean =>
  !!round && closedWithoutCommit(round) && round.subjectId === currentSubject;
-export const SAME_HEAD_CLOSED = "La última ronda de corrección cerró sin commit sobre este mismo HEAD: el corrector refutó sus hallazgos. OMI no abre otra ronda sobre el mismo HEAD. Lo que espera a una persona lo decidís vos: el motivo de cada uno está en el comentario «Hallazgos refutados» del PR y en el estado del trabajo. Para seguir a mano (corregirlo o mergear vos), salí con /omi-work stop.";
+export const SAME_HEAD_CLOSED = "La última ronda de corrección cerró sin commit sobre este mismo HEAD: el corrector refutó sus hallazgos. OMI no abre otra ronda sobre el mismo HEAD. Lo que espera a una persona lo decidís vos: el motivo de cada uno está en el comentario «Hallazgos refutados» del PR y en /omi-progress. Para seguir a mano (corregirlo o mergear vos), salí con /omi-work stop.";
 /** Algo de lo que refutó la última ronda espera a una persona sobre el mismo HEAD en que cerró sin commit. Es el único
  * estado en que ni /omi-work fix (SAME_HEAD_CLOSED) ni /omi-work review (relee el mismo HEAD) destraban Land. */
 export function heldOnClosedHead(s: Pick<EnabledLifecycle, "corrections" | "currentSubject" | "ledger">): boolean {

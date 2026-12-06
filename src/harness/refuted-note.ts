@@ -20,6 +20,18 @@ export interface RefutedNote { number: number; body: string }
 const SAFE_ID = /^[A-Za-z0-9:._-]{1,256}$/;
 const idLabel = (id: string) => SAFE_ID.test(id) ? code(id) : text(shorten(id, 256));
 const STATES = { "human-required": "**espera a una persona**", deferred: "diferido" } as const;
+type Round = NonNullable<EnabledLifecycle["corrections"]>[number];
+/** Un hallazgo refutado en la ronda, con cómo quedó en el ledger (`status`: null sin disposición). Texto y motivo crudos:
+ * quien los muestra los escapa (la nota) o los deja en una línea (/omi-progress). */
+export interface RefutedRow { id: string; severity: string; status: "human-required" | "deferred" | null; text: string; reason: string }
+export function refutedRows(s: EnabledLifecycle, round: Round): RefutedRow[] {
+ const disposedOn = "newSubjectId" in round ? round.newSubjectId : undefined;
+ return (round.declared ?? []).filter(d => d.disposition === "refuted").map(d => {
+  const ref = round.findings.find(f => f.id === d.id), finding = s.ledger.find(f => f.id === d.id), observation = ref && finding?.observations[ref.sequence - 1];
+  const status = finding?.dispositions.findLast(x => x.subjectId === disposedOn)?.status;
+  return { id: d.id, severity: observation?.severity ?? "unknown", status: status === "human-required" || status === "deferred" ? status : null, text: observation?.text ?? "", reason: d.reason ?? "" };
+ });
+}
 
 /** La nota de la ronda `operationId`, o null si no refutó nada. Cada refutado dice cómo quedó en el ledger (diferido o
  * espera a una persona), nunca más que eso. Ej.:
@@ -28,15 +40,10 @@ const STATES = { "human-required": "**espera a una persona**", deferred: "diferi
  *   **Motivo del corrector:** `app.ts:3` ya valida». */
 export function refutedNote(s: EnabledLifecycle, operationId: string): RefutedNote | null {
  const round = s.corrections?.find(r => r.operationId === operationId), subject = s.subjects.find(x => x.id === round?.subjectId);
- const refuted = round?.declared?.filter(d => d.disposition === "refuted") ?? [];
+ const refuted = round ? refutedRows(s, round) : [];
  if (!round || !subject || !refuted.length) return null;
- const disposedOn = "newSubjectId" in round ? round.newSubjectId : undefined;
- const rows = refuted.map(d => {
-  const ref = round.findings.find(f => f.id === d.id), finding = s.ledger.find(f => f.id === d.id), observation = ref && finding?.observations[ref.sequence - 1];
-  const status = finding?.dispositions.findLast(x => x.subjectId === disposedOn)?.status;
-  const state = status === "human-required" || status === "deferred" ? STATES[status] : "sin disposición";
-  return { held: status === "human-required", line: `- ${idLabel(d.id)} · ${observation?.severity ?? "unknown"} · ${state}: ${prose(shorten(observation?.text ?? "", MAX_FINDING))}\n  **Motivo del corrector:** ${prose(shorten(d.reason ?? "", MAX_REASON))}` };
- });
+ const rows = refuted.map(r => ({ held: r.status === "human-required",
+  line: `- ${idLabel(r.id)} · ${r.severity} · ${r.status ? STATES[r.status] : "sin disposición"}: ${prose(shorten(r.text, MAX_FINDING))}\n  **Motivo del corrector:** ${prose(shorten(r.reason, MAX_REASON))}` }));
  const held = rows.filter(r => r.held).length, which = refuted.length === 1 ? "este hallazgo: dice que no aplica" : `estos ${refuted.length} hallazgos: dice que no aplican`;
  const heldLine = !held ? "" : held === 1 ? " Uno espera a una persona." : ` ${held} esperan a una persona.`;
  const head = [`<!-- omi-development:refuted id=${operationId} -->`, `**Hallazgos refutados · ronda ${roundNumber(s, round)}** · El corrector de OMI no corrigió ${which}. No cuentan como corregidos.${heldLine}`, ""];

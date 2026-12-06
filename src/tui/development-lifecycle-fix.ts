@@ -26,7 +26,7 @@ import { decideAlone } from "./development-autonomy.ts";
 import { findingItem, itemizedDetail } from "../harness/autonomy.ts";
 import { decidesAlone } from "../harness/process-rules.ts";
 import { closedWithoutCommit, SAME_HEAD_CLOSED, sameHeadClosed } from "../harness/correction-round.ts";
-import { noteRefutedFindings } from "./development-refuted-note.ts";
+import { noteRefutedFindings, REFUTED_NOTE_RETRY } from "./development-refuted-note.ts";
 export { reconcilePendingPush };
 
 /** Los hallazgos que /omi-work fix agrupa: sin una disposición del HEAD actual que los cierre. */
@@ -190,7 +190,7 @@ export async function pushLifecycleCorrection(session: DevelopmentSession, ctx: 
 		const giveUp = (await session.foundations.rules(ctx, state).catch(() => undefined))?.rendirse;
 		await session.update(ctx, saved => verifyPostPrCorrection(saved, round.operationId, input, observedGit, session.now(), giveUp));
 		// Lo que el corrector refutó queda anotado en el PR antes del push: es cierto con o sin push.
-		await noteRefutedFindings(session, ctx, round.operationId);
+		await noteRefutedFindings(session, ctx, { operationId: round.operationId, retry: REFUTED_NOTE_RETRY });
 	} else if (round?.status !== "verified") throw new Error("No hay una corrección verificada para publicar");
 	await push(session, ctx, options);
 }
