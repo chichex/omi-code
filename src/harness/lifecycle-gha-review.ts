@@ -7,6 +7,7 @@ import { lifecycleAssert } from "./lifecycle-invariants.ts";
 import type { LifecycleReviewProvider } from "./lifecycle-schema.ts";
 import { MAX_REVIEW_MATERIAL_BYTES } from "./review-material.ts";
 import { boundedGitHubRunner } from "./lifecycle-github-read.ts";
+import { prBaseSha } from "./pr-base.ts";
 import { GhaReviewArtifactSchema, GhaRunSchema, MAX_REVIEW_ARTIFACT_BYTES, checkedGhaRequest, reviewRunName, uniqueReviewFindings, type GhaReviewRequest, type GhaReviewArtifact, type GhaRun } from "./gha-review-contract.ts";
 export { parseReviewDispatchInputs, buildReviewArtifact, reviewRunName } from "./gha-review-contract.ts";
 /** failed: resultado conocido y determinista del mismo run/HEAD (material demasiado grande, error del reviewer). No es incierto: se puede reintentar. */
@@ -136,7 +137,7 @@ export async function startGhaReview(original: unknown, input: unknown, ports: G
  const current = await scoped.currentSubject(scoped.signal); scoped.signal.throwIfAborted();
  lifecycleAssert(Value.Check(CurrentSubjectSchema, current) && current.repo === request.repo && current.pr === request.pr && current.headSha === request.headSha && current.baseSha === request.baseSha, "cambió el PR antes de dispatch");
  const subject = lifecycle.subjects.find(s => s.id === op.subjectId);
- lifecycleAssert(subject?.number === request.pr && subject.headSha === request.headSha && subject.baseSha === request.baseSha, "sujeto ajeno al dispatch");
+ lifecycleAssert(subject?.number === request.pr && subject.headSha === request.headSha && prBaseSha(lifecycle, subject) === request.baseSha, "sujeto ajeno al dispatch");
  lifecycleAssert(typeof ports.recordRequest === "function", "falta persistencia host del request antes de dispatch");
  await ports.recordRequest(request); scoped.signal.throwIfAborted();
  try {

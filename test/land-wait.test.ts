@@ -1,7 +1,7 @@
 // Land espera a GitHub con plazo (#119, #122): el bucle con reloj falso, sin red ni sesión.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { awaitLandFacts, landWaitExpired, LAND_WAIT_POLICY, type LandRead, type LandWaitPolicy, type LandWaitPorts } from "../src/harness/land-wait.ts";
+import { awaitLandFacts, landWaitExpired, LandUnreadable, LAND_WAIT_POLICY, type LandRead, type LandWaitPolicy, type LandWaitPorts } from "../src/harness/land-wait.ts";
 import type { LandFacts } from "../src/harness/land-schema.ts";
 import type { LandWaitVerdict } from "../src/harness/lifecycle-land.ts";
 
@@ -100,6 +100,20 @@ test("durante la espera tolera hasta 2 lecturas sin resultado seguidas", async (
  // Una lectura buena en el medio reinicia la cuenta.
  const mixed = harness([seen("pendiente"), unknown, unknown, seen("pendiente"), unknown, unknown, seen("listo")], [undefined]);
  assert.equal((await awaitLandFacts(mixed.wait, mixed.ports)).verdict.status, "listo");
+});
+
+// Land sólo leyó: quien llama distingue «no se pudo leer» (pausa «Land no listo», sin efecto incierto) de un corte de la
+// sesión o una cancelación, que no son lecturas fallidas.
+test("una lectura que no se pudo hacer corta con LandUnreadable y su motivo; cancelar no", async () => {
+ const unknown: LandRead = { status: "unknown", reason: "Lectura Land incompleta: GitHub respondió HTTP 403" };
+ const first = harness([unknown]), during = harness([seen("pendiente"), unknown, unknown, unknown], [undefined]);
+ for (const h of [first, during]) await assert.rejects(awaitLandFacts(h.wait, h.ports), (error: unknown) => error instanceof LandUnreadable && error.message === unknown.reason);
+ // Cancelar durante la lectura: la lectura vuelve sin resultado, pero corta la cancelación, no «no se pudo leer».
+ for (const reads of [[unknown], [seen("pendiente"), unknown]]) {
+  const cancelled = harness(reads, [undefined]), read = cancelled.ports.readFull;
+  cancelled.ports.readFull = async () => { const out = await read(); if (out.status === "unknown") cancelled.controller.abort(); return out; };
+  await assert.rejects(awaitLandFacts(cancelled.wait, cancelled.ports), (error: unknown) => !(error instanceof LandUnreadable));
+ }
 });
 
 test("PR mergeado afuera durante la espera: el sondeo muestra el fallo aunque la lectura completa ya no pueda releerlo", async () => {

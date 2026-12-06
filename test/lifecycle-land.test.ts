@@ -322,6 +322,76 @@ test("lecturas reales Land por transporte fake verifican autor/permisos/base/loc
  assert.ok(runner.commands.every(c => c.args[c.args.indexOf("--method") + 1] === "GET"));
 });
 
+// Main avanza: GitHub mueve la punta de main con cada merge ajeno y no toca `pull.base.sha` del PR. Land ata sus hechos a la
+// base del PR y usa la punta real sólo para saber si el PR está atrás (strict). Ej.: base del PR `aaa…`, main en `999…`.
+const tip = "9".repeat(40);
+/** GitHub falso de Land. `main`: punta de la rama base; `pullBase`: lo que el PR dice de su base; `fail`: HTTP por endpoint. */
+function landGitHub(options: { main?: string; pullBase?: string; strict?: boolean; fail?: (path: string) => number | undefined } = {}) {
+ const compared: string[] = [];
+ const runner = fakeRunner((_command, args) => {
+  const endpoint = args.find(a => a.startsWith("repos/")); assert.ok(endpoint); const path = new URL(`https://api.github.com/${endpoint}`).pathname;
+  const failed = options.fail?.(path); if (failed) return { code: 1, stdout: `HTTP/2.0 ${failed} Status\r\nContent-Type: application/json\r\n\r\n{"message":"API rate limit exceeded"}` };
+  let body: unknown;
+  if (path === `/repos/${repo}`) body = { full_name: repo, default_branch: "main", allow_squash_merge: true, allow_merge_commit: true, allow_rebase_merge: true, permissions: { push: true, admin: false } };
+  else if (path.endsWith("/pulls/42")) body = { ...pull(), base: { ...pull().base, sha: options.pullBase ?? base } };
+  else if (path.endsWith("/reviews")) body = facts().reviews;
+  else if (path.endsWith("/comments") || path.endsWith("/statuses") || path.includes("/rules/branches/")) body = [];
+  else if (path.endsWith("/check-runs")) body = { total_count: 1, check_runs: [{ id: 101, name: "cierre", head_sha: head, status: "completed", conclusion: "success", app: { id: 1 } }] };
+  else if (path.endsWith("/branches/main/protection")) body = { url: `https://api.github.com/repos/${repo}/branches/main/protection`, required_status_checks: { strict: options.strict ?? false, checks: [{ context: "cierre", app_id: 1 }], contexts: ["cierre"] }, required_pull_request_reviews: { required_approving_review_count: 1 } };
+  else if (path.endsWith("/branches/main")) body = { name: "main", protected: true, commit: { sha: options.main ?? base } };
+  else if (path.endsWith("/collaborators/ada/permission")) body = { user: { login: "ada" }, permission: "write" };
+  // El PR sale de `base`: comparado con otra punta de main, está atrás.
+  else if (path.includes("/compare/")) { compared.push(path.split("/compare/")[1]!); body = path.includes(`/compare/${base}...`) ? { status: "ahead", ahead_by: 1, behind_by: 0 } : { status: "diverged", ahead_by: 1, behind_by: 2 }; }
+  else throw new Error(`Unknown fixture ${path}`);
+  return { code: 0, stdout: `HTTP/2.0 200 Status\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(body)}` };
+ });
+ return { client: new GitHubReadClient({ repo, cwd: "/fixture", runner, delay: async () => {} }), compared };
+}
+const clean = { root: "/fixture", branch: "feat/work", head, fingerprint: fp, clean: true };
+const landOptions = (snapshot: () => Promise<typeof clean> = async () => clean) => ({ signal: AbortSignal.timeout(5000), snapshot });
+
+test("main sin mover: los hechos Land son los de antes, campo por campo, y la comparación es contra la base del PR", async () => {
+ const { client, compared } = landGitHub(), r = workflow();
+ const result = await readGitHubLand(client, r, landOptions()); assert.ok(result.status === "observed");
+ assert.deepEqual(compared, [`${base}...${head}`]);
+ const expected = { ...facts(), reviews: facts().reviews.map(review => ({ ...review })), checks: [{ id: 101, context: "cierre", appId: 1, source: "check-run", state: "success" }],
+  protection: { status: "known", requiredChecks: [{ context: "cierre", appId: 1 }], requiredReviewCount: 1, constraints: [], allowedMethods: ["squash", "merge", "rebase"], actorCanPush: true } };
+ assert.deepEqual(result.facts, expected);
+ assert.equal(landReadiness(r, result.facts, risk(r)).ready, true);
+});
+
+for (const strict of [false, true]) test(`main avanzó y strict=${strict}: los hechos siguen atados a la base del PR; la punta real sólo decide si está atrás`, async () => {
+ const { client, compared } = landGitHub({ main: tip, strict }), r = workflow();
+ const result = await readGitHubLand(client, r, landOptions()); assert.ok(result.status === "observed", result.status === "unknown" ? result.reason : "");
+ assert.deepEqual(compared, [`${tip}...${head}`], "compara con la punta real de main");
+ assert.equal(result.facts.baseSha, base); assert.equal(result.facts.pull.base.sha, base); assert.equal(result.facts.baseUpToDate, false);
+ const readiness = landReadiness(r, result.facts, risk(r)), verdict = landWaitVerdict(r, result.facts, { blockedGrace: true });
+ if (!strict) { assert.equal(readiness.ready, true, readiness.reasons.join("; ")); assert.equal(verdict.status, "listo"); return; }
+ assert.equal(readiness.ready, false); assert.deepEqual(readiness.reasons, ["El PR está atrás de main: actualizá la rama con main"]);
+ assert.deepEqual(verdict, { status: "fallo", reason: "El PR está atrás de main: actualizá la rama con main" }, "esperar no lo arregla");
+});
+
+// Lo que la persona lee cuando Land no pudo leer: la causa, corta, sin rutas absolutas ni tokens.
+for (const [label, setup, cause] of [
+ ["la base del PR cambió sin un push de OMI", () => ({ github: landGitHub({ main: tip, pullBase: tip }) }), /Cambió la identidad\/HEAD\/base del PR/],
+ ["GitHub limita la API", () => ({ github: landGitHub({ fail: path => path.includes("/compare/") ? 403 : undefined }) }), /GitHub respondió HTTP 403/],
+ ["GitHub falla al leer las reviews", () => ({ github: landGitHub({ fail: path => path.endsWith("/reviews") ? 404 : undefined }) }), /HTTP 404/],
+ ["el checkout tiene cambios sin commitear", () => ({ github: landGitHub(), snapshot: async () => ({ ...clean, clean: false }) }), /el checkout tiene cambios sin commitear/],
+ ["el checkout está en otro HEAD", () => ({ github: landGitHub(), snapshot: async () => ({ ...clean, head: "d".repeat(40) }) }), /el checkout no está en el HEAD adoptado del PR/],
+] as const) test(`Lectura Land incompleta dice la causa: ${label}`, async () => {
+ const { github, snapshot } = setup() as { github: ReturnType<typeof landGitHub>; snapshot?: () => Promise<typeof clean> };
+ const result = await readGitHubLand(github.client, workflow(), landOptions(snapshot)); assert.ok(result.status === "unknown");
+ assert.match(result.reason, /^Lectura Land incompleta: /); assert.match(result.reason, cause);
+});
+test("Lectura Land incompleta: la causa no lleva rutas absolutas, tokens ni controles, y es corta", async () => {
+ const secret = `ENOENT: no such file or directory, realpath '/home/ada/proyecto/.git' ghp_${"x".repeat(36)} github_pat_${"y".repeat(40)} C:\\Users\\ada\\repo\u001b[31m ${"palabra ".repeat(80)}`;
+ const result = await readGitHubLand(landGitHub().client, workflow(), landOptions(async () => { throw new Error(secret); }));
+ assert.ok(result.status === "unknown");
+ assert.match(result.reason, /^Lectura Land incompleta: ENOENT: no such file or directory, realpath/);
+ for (const leak of ["/home/ada", "ghp_", "github_pat_", "C:\\Users", "\u001b"]) assert.ok(!result.reason.includes(leak), `sin ${JSON.stringify(leak)}: ${result.reason}`);
+ assert.ok(result.reason.length < 400, `corta: ${result.reason.length}`);
+});
+
 test("claim Land bajo CAS es exclusivo y reload no reemite el PUT ni cambia cuerpo del PR", async t => {
  const directory = await realpath(await mkdtemp(join(tmpdir(), "omi-land-claim-"))); t.after(() => rm(directory, { recursive: true, force: true })); await mkdir(join(directory, ".git"));
  const r = reserved(); r.checkout = { ...r.checkout, root: directory, commonDir: join(directory, ".git") }; r.revision = 0; await updateWorkflow(r.checkout, 42, undefined, () => r);

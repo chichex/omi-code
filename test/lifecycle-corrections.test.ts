@@ -15,6 +15,8 @@ import { Value } from "typebox/value";
 import { CorrectionPushRequestSchema, type DeclaredFinding } from "../src/harness/correction-schema.ts";
 import { pushPostPrCorrection, acceptCorrectionPush, reconcileCorrectionPush, closeUnclaimedPush } from "../src/harness/correction-push.ts";
 import { reconcilePushByRemote } from "../src/harness/push-reconcile.ts";
+import { prBaseSha } from "../src/harness/pr-base.ts";
+import { markDraftReady } from "../src/harness/draft-ready.ts";
 import { adoptPostPrWorkflow, preparePostPrCorrection, activatePostPrCorrection, verifyPostPrCorrection, retryPostPrCorrection, declarePostPrCorrection, closeRefutedPostPrCorrection } from "../src/harness/lifecycle-corrections.ts";
 import { currentCorrection } from "../src/harness/execution-scope.ts";
 import { SECURITY_ACCEPTED_REPEAT } from "../src/harness/security-convergence.ts";
@@ -150,6 +152,33 @@ for (const lost of [false, true]) test(`push normal fija SHA/ref del mismo PR; r
  const command = p.runner.commands.find(c => c.args.includes("push")); assert.ok(command); assert.equal(command.command, "git"); assert.ok(command.args.includes(`${nextHead}:refs/heads/feat/work`)); assert.ok(command.args.includes("--no-follow-tags")); assert.ok(command.args.includes("--no-mirror")); assert.ok(command.args.includes(`https://github.com/${repo}.git`)); assert.ok(!command.args.includes("origin"), "el efecto no vuelve a resolver un alias mutable"); assert.ok(!command.args.some(a => a.includes("--force") || a.startsWith("+") || a.endsWith(":refs/heads/main")));
  const done = acceptCorrectionPush(r, "push1", await p.currentPr(), at); assert.equal(done.phase, "review"); assert.equal(done.pullRequest?.number, 42); assert.equal(done.pullRequest?.head, nextHead); assert.deepEqual(done.publication, r.publication); assert.equal(done.lifecycle.status, "enabled"); if (done.lifecycle.status === "enabled") { assert.equal(done.lifecycle.budget.roundsUsed, 1); assert.equal(done.lifecycle.budget.attemptsUsed, 3); }
  await assert.rejects(pushPostPrCorrection(r, "push1", p)); assert.equal(p.runner.commands.filter(c => c.args.includes("push")).length, 1);
+});
+
+// Main avanza: GitHub fija `pull.base.sha` en la punta de main con cada push al PR. El recibo del push guarda la base que
+// GitHub informó al confirmarlo, si cambió; el sujeto no se reescribe. Review, ready y Land del HEAD nuevo esperan esa base.
+for (const moved of [false, true]) test(`push confirmado con la base del PR ${moved ? "movida por GitHub" : "igual"}: recibo y base esperada del HEAD nuevo`, async () => {
+ const r = pushing(), p = pushPorts(r), observedBase = moved ? "9".repeat(40) : base;
+ assert.equal((await pushPostPrCorrection(r, "push1", p)).status, "confirmed");
+ const observed = { ...(await p.currentPr()), base: { sha: observedBase, ref: "main", repo: { full_name: repo } } };
+ const done = parseWorkflow(JSON.stringify(acceptCorrectionPush(r, "push1", observed, at))); assert.ok(done.lifecycle.status === "enabled");
+ const s = done.lifecycle, push = s.operations.find(o => o.id === "push1"), subject = s.subjects.find(x => x.id === "subject2")!;
+ assert.equal(push?.status === "confirmed" && push.receipt.externalId, moved ? `pull:42:${nextHead}:base:${observedBase}` : `pull:42:${nextHead}`, "sin cambio de base, el recibo de siempre");
+ assert.equal(subject.baseSha, base, "el sujeto no se reescribe"); assert.equal(prBaseSha(s, subject), observedBase);
+ assert.equal(prBaseSha(s, s.subjects.find(x => x.id === "subject")!), base, "el sujeto anterior sigue con su base");
+ // Ready del HEAD nuevo: exige la base que GitHub informó, no la del sujeto ni otra.
+ const lifecycle = life.reserveLifecycleOperation(s, { id: "ready1", key: "ready1", kind: "ready", subjectId: "subject2", targetId: null, correlationId: "ready1", retryOf: null }, { id: "ready-decision", kind: "ready", subjectId: "subject2", targetId: null, configHash: s.pinHash, source: "person", at }, "process", at);
+ const reserved = { ...done, lifecycle }, claimed: unknown[] = [];
+ const ready = (sha: string) => markDraftReady(reserved, "ready1", { runner: fakeRunner(), signal: AbortSignal.timeout(5000), beforeReady: async () => {}, recordRequest: async request => { claimed.push(request); }, readPull: async () => ({ ...observed, draft: false, base: { ...observed.base, sha } }) });
+ await assert.rejects(ready(moved ? base : "8".repeat(40)), /PR\/HEAD ajeno antes de ready/);
+ assert.equal((await ready(observedBase)).status, "ready");
+});
+test("un recibo de push con otra forma, de otro HEAD o de un push fallido no cambia la base esperada", () => {
+ const s = pushing().lifecycle; assert.ok(s.status === "enabled"); const subject = s.subjects.find(x => x.id === "subject2")!;
+ const op = s.operations.find(o => o.id === "push1")!;
+ const confirmed = (externalId: string, outcome: "succeeded" | "failed" = "succeeded") => ({ ...s, operations: s.operations.map(o => o.id !== op.id ? o : { ...o, pushRequest: { repo, pr: 42, branch: "feat/work", base: "main", beforeHead: head, head: nextHead, fingerprint: nextFingerprint, correctionId: "correction1", correlationId: o.correlationId }, status: "confirmed" as const, receipt: { operationId: o.id, correlationId: o.correlationId, subjectId: o.subjectId, targetId: null, externalId, outcome, verifiedSubjectId: o.subjectId, at } }) });
+ assert.equal(prBaseSha(confirmed(`pull:42:${nextHead}:base:${"9".repeat(40)}`), subject), "9".repeat(40));
+ for (const externalId of [`pull:42:${head}:base:${"9".repeat(40)}`, `pull:43:${nextHead}:base:${"9".repeat(40)}`, `pull:42:${nextHead}:base:main`, `pull:42:${nextHead}`]) assert.equal(prBaseSha(confirmed(externalId), subject), base, externalId);
+ assert.equal(prBaseSha(confirmed(`pull:42:${nextHead}:base:${"9".repeat(40)}`, "failed"), subject), base, "un push fallido no fija nada");
 });
 
 test("cambiar origin durante el claim no desvía el efecto del destino literal validado", async () => {

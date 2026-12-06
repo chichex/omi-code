@@ -8,13 +8,14 @@ import { sameData } from "./lifecycle-value.ts";
 import { PullSchema } from "./lifecycle-github-schema.ts";
 import { DraftReadyRequestSchema, type DraftReadyRequest } from "./land-schema.ts";
 import { boundedGitHubRunner } from "./lifecycle-github-read.ts";
+import { prBaseSha } from "./pr-base.ts";
 export interface DraftReadyDeps { runner?: Runner; signal: AbortSignal; beforeReady: (request: DraftReadyRequest) => Promise<void>; readPull: (signal: AbortSignal) => Promise<unknown>; recordRequest?: (request: DraftReadyRequest) => Promise<void>;
  workflowStore?: { checkout: WorkflowV2["checkout"]; issue: number; operationId: string; persist?: typeof updateWorkflow } }
 function requestFor(original: unknown, operationId: string) {
  const state = parseWorkflow(JSON.stringify(original)); lifecycleAssert(state.lifecycle.status === "enabled" && state.pullRequest?.ownership === "adopted" && state.status === "active", "PR no adoptado/activo");
  const s = state.lifecycle, op = s.operations.find(o => o.id === operationId), sub = s.subjects.find(x => x.id === op?.subjectId);
  lifecycleAssert(op?.kind === "ready" && op.status === "pending" && !op.readyRequest && op.configHash === s.pinHash && sub && !sub.mergedSha && sub.id === s.currentSubject, "falta reserva ready exclusiva vigente");
- const request: DraftReadyRequest = { repo: sub.repo, pr: sub.number, subjectId: sub.id, headSha: sub.headSha, baseSha: sub.baseSha, branch: sub.branch, base: sub.base, configHash: s.pinHash, correlationId: op.correlationId };
+ const request: DraftReadyRequest = { repo: sub.repo, pr: sub.number, subjectId: sub.id, headSha: sub.headSha, baseSha: prBaseSha(s, sub), branch: sub.branch, base: sub.base, configHash: s.pinHash, correlationId: op.correlationId };
  lifecycleAssert(Value.Check(DraftReadyRequestSchema, request), "request ready inválido"); return { state, op, request };
 }
 function matches(input: unknown, r: DraftReadyRequest): boolean { return Value.Check(PullSchema, input) && input.state === "open" && !input.merged && input.number === r.pr && input.head.sha === r.headSha && input.base.sha === r.baseSha && input.head.ref === r.branch && input.base.ref === r.base && input.head.repo?.full_name.toLowerCase() === r.repo && input.base.repo.full_name.toLowerCase() === r.repo; }

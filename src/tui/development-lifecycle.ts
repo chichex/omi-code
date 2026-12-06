@@ -12,7 +12,8 @@ import { GitHubReadClient } from "../harness/lifecycle-github-read.ts";
 import { PullSchema, githubChecked } from "../harness/lifecycle-github-schema.ts";
 import { readGitHubReview } from "../harness/lifecycle-github-review.ts";
 import { readGitHubLand, readGitHubLandProgress } from "../harness/lifecycle-github-land.ts";
-import { awaitLandFacts, landWaitExpired, LAND_WAIT_POLICY, type LandWaitPolicy } from "../harness/land-wait.ts";
+import { awaitLandFacts, landWaitExpired, LandUnreadable, LAND_WAIT_POLICY, type LandWaitPolicy } from "../harness/land-wait.ts";
+import { prBaseSha } from "../harness/pr-base.ts";
 import type { LandFacts } from "../harness/land-schema.ts";
 import { adoptPostPrWorkflow } from "../harness/lifecycle-corrections.ts";
 import { applyLifecyclePin, type EnabledLifecycle, type LifecycleDecision, type LifecycleIntent } from "../harness/lifecycle-state.ts";
@@ -197,7 +198,8 @@ async function reviewFacts(session: DevelopmentSession, ctx: ExtensionContext, r
 	const config = currentLifecyclePin(s).accepted.block, provider = config.review.provider, subject = currentSubject(s), signal = session.lifecycle.signal, client = githubClient(session, reserved);
 	const store = { checkout: reserved.checkout, issue: reserved.source.number, operationId: intent.id };
 	if (provider.kind === "github") {
-		const observed = await readGitHubReview(client, { repo: subject.repo, number: subject.number, headSha: subject.headSha, baseSha: subject.baseSha, branch: subject.branch, base: subject.base, contentHash: subject.contentHash }, provider.reviewers, config.land.requiredChecks, signal);
+		// La base que GitHub informa del PR: la del sujeto, o la que fijó el push de OMI si main había avanzado.
+		const observed = await readGitHubReview(client, { repo: subject.repo, number: subject.number, headSha: subject.headSha, baseSha: prBaseSha(s, subject), branch: subject.branch, base: subject.base, contentHash: subject.contentHash }, provider.reviewers, config.land.requiredChecks, signal);
 		if (!observed.complete) throw new Error(observed.problems.join("; ") || "Review GitHub incompleta");
 		return { externalId: `github:${subject.number}:${subject.headSha}`, facts: { provider: "github",
 			findings: observed.findings.map(f => ({ externalId: f.externalId, text: f.body, severity: "unknown", resolved: f.resolved === true, outdated: f.outdated })),
@@ -283,6 +285,10 @@ async function waitForLand(session: DevelopmentSession, ctx: ExtensionContext, c
 			progress: text => { if (text !== shown) { shown = text; session.emit(text, true); } } });
 		if (outcome.expired) throw new LandNotReady(`Land no está listo: ${landWaitExpired(outcome, policy)}`, "land-not-ready");
 		return outcome.facts;
+	} catch (error) {
+		// Land sólo leyó: no hay efecto incierto. La misma pausa «Land no listo», con la causa, y volver a correr land alcanza.
+		if (error instanceof LandUnreadable) throw new LandNotReady(`Land no está listo: ${error.message}`, "land-not-ready");
+		throw error;
 	} finally { if (shown) session.emit(); }
 }
 export async function landLifecycle(session: DevelopmentSession, ctx: ExtensionContext, chain?: ChainConsent): Promise<boolean> {

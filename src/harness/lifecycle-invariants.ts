@@ -9,6 +9,7 @@ import { validateCorrectionFacts, assertCorrectionContinuity } from "./correctio
 import { validateLandFacts, assertLandContinuity } from "./land-invariants.ts";
 import { validateShipFacts, assertShipContinuity } from "./ship-invariants.ts";
 import { validateRecoveryFacts, assertRecoveryContinuity } from "./recovery-invariants.ts";
+import { prBaseSha } from "./pr-base.ts";
 export function lifecycleAssert(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(`Lifecycle: ${message}`); }
 export const subjectIdentity = (s: EnabledLifecycle["subjects"][number]): string => JSON.stringify([s.repo, s.number, s.headSha, s.baseSha, s.contentHash, s.mergedSha]);
 export function sourceKey(provider: string, externalId: string, operationId: string, subject: EnabledLifecycle["subjects"][number]): string {
@@ -43,7 +44,8 @@ export function validateLifecycleState(value: unknown, root?: { workflowId: stri
   if (op.targetId !== null) lifecycleAssert(pin.accepted.block.ship.targets.some(t => t.id === op.targetId), "destino de operación inexistente");
   if (op.providerRequest) {
    const req = op.providerRequest, sub = subject(op.subjectId), provider = pin.accepted.block.review.provider;
-   lifecycleAssert(op.kind === "review" && req.repo === s.root.repo && req.pr === sub.number && req.headSha === sub.headSha && req.baseSha === sub.baseSha && req.correlationId === op.correlationId, "request de otra operación/sujeto");
+   // La Review local arma su diff con la base del sujeto, en el checkout; la GHA, con la que GitHub informa del PR.
+   lifecycleAssert(op.kind === "review" && req.repo === s.root.repo && req.pr === sub.number && req.headSha === sub.headSha && req.baseSha === ("provider" in req ? sub.baseSha : prBaseSha(s, sub)) && req.correlationId === op.correlationId, "request de otra operación/sujeto");
    if ("provider" in req) lifecycleAssert(req.provider === "local" && provider.kind === "local" && req.contentHash === sub.contentHash, "request local de otra config/contenido");
    else lifecycleAssert(provider.kind === "gha" && req.workflow.ref === provider.ref && req.workflow.path === `.github/workflows/${provider.workflow.replace(/^\.github\/workflows\//, "")}` && Number.isFinite(Date.parse(req.createdAfter)), "request GHA de otra configuración");
   }

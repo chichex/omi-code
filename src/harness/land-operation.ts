@@ -12,6 +12,7 @@ import { landLedgerHash } from "./land-invariants.ts";
 import { LandRequestSchema, type LandRequest } from "./land-schema.ts";
 import { PullSchema } from "./lifecycle-github-schema.ts";
 import { boundedGitHubRunner } from "./lifecycle-github-read.ts";
+import { prBaseSha } from "./pr-base.ts";
 export interface LandOperationStore { checkout: WorkflowV2["checkout"]; issue: number; operationId: string; persist?: typeof updateWorkflow }
 export interface LandOperationDeps {
  runner?: Runner; signal: AbortSignal; beforeLand: (request: LandRequest) => Promise<void>;
@@ -28,7 +29,7 @@ function pending(original: unknown, operationId: string) {
  lifecycleAssert(subject.base === config.land.base && state.pullRequest.base === config.land.base, "land.base cambió: renovar identidad/decisión");
  if (decision.source === "policy") lifecycleAssert(landReadiness(state, ready.facts, ready.risk).auto, "auto-Land no habilitado por condiciones verificables/Ship/riesgo");
  else lifecycleAssert(decision.source === "person", "falta permiso específico de Land");
- const request: LandRequest = { repo: s.root.repo, pr: subject.number, subjectId: subject.id, headSha: subject.headSha, baseSha: subject.baseSha, branch: subject.branch, base: subject.base, method: config.land.method, snapshotHash: ready.hash, configHash: s.pinHash, correlationId: op.correlationId };
+ const request: LandRequest = { repo: s.root.repo, pr: subject.number, subjectId: subject.id, headSha: subject.headSha, baseSha: prBaseSha(s, subject), branch: subject.branch, base: subject.base, method: config.land.method, snapshotHash: ready.hash, configHash: s.pinHash, correlationId: op.correlationId };
  lifecycleAssert(Value.Check(LandRequestSchema, request), "request Land inválido"); return { state, s, ready, op, request };
 }
 async function claim(store: LandOperationStore, request: LandRequest): Promise<void> {

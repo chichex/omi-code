@@ -5,7 +5,8 @@ import { execFileSync } from "node:child_process";
 import type { Workflow, WorkflowV2 } from "../src/harness/model.ts";
 import { autoContinuity, continuityFixture, correctedAll } from "./helpers/lifecycle-continuity.ts";
 import { continuityPauseLine } from "../src/harness/continuity-pause-text.ts";
-import { persistGhaReviewRequest } from "../src/harness/gha-review-io.ts";
+import { persistGhaReviewRequest, resolveGhaReviewRequest } from "../src/harness/gha-review-io.ts";
+import { GitHubReadClient } from "../src/harness/lifecycle-github-read.ts";
 import type { LifecyclePorts } from "../src/tui/development-lifecycle.ts";
 import { fakeRunner } from "./helpers/runner.ts";
 import type { FakeGitHub } from "./helpers/lifecycle.ts";
@@ -526,5 +527,165 @@ test("una decisión previa al PR va en su cuerpo y no se repite en comentarios; 
  assert.match(f.remote.prBody, /## Decisiones que tomó OMI[\s\S]*El agente quería pausar/, "la decisión previa va en el cuerpo del PR");
  assert.deepEqual(state.version === 2 && state.autonomy?.map(e => [e.brake, e.noted]), [["pause", true], ["rounds-exhausted", true]]);
  assert.equal(gh.notes.length, 1, "un solo comentario: el de la decisión posterior al PR"); assert.match(gh.notes[0]!, /Intentos agotados/);
+ assert.equal(gh.pull.merged, true);
+});
+
+// Main avanza: otro PR entra a main después de adoptar. GitHub no mueve `pull.base.sha` por eso; sí la fija en la punta de
+// main con cada push al PR. Antes, Land exigía que la punta de main fuera la base guardada y no mergeaba nunca más
+// («Lectura Land incompleta»), y tras un push la Review del HEAD nuevo pausaba con error. Ej.: adoptado sobre X, main en A.
+const MAIN = "a".repeat(40);
+const puts = (gh: FakeGitHub) => gh.mutations.filter(args => args.includes("PUT"));
+test("main avanza antes de Land, con el CI en verde y sin strict: Land compara con la punta real y mergea", async t => {
+ const { f, gh, head, polls } = await landWaitFixture(t, () => {});
+ gh.main = MAIN;
+ await f.command("adopt");
+ assert.equal(pauseOf(await f.state()), undefined, "no pausa");
+ assert.equal(gh.pull.merged, true); assert.equal(polls(), 0);
+ assert.deepEqual(puts(gh).map(args => args.find(a => a.startsWith("sha="))), [`sha=${head}`], "un solo PUT, con el SHA exacto");
+ assert.ok(gh.reads.some(r => r.endsWith(`/compare/${MAIN}...${head}`)), "el PR se compara con la punta real de main");
+});
+
+test("main avanza durante la espera de Land: mergea cuando el CI termina, sin pausar", async t => {
+ const { f, gh, polls } = await landWaitFixture(t, (gh, poll) => {
+  if (poll === 1) gh.main = MAIN;
+  if (poll === 2) { gh.checks[0]!.status = "completed"; gh.checks[0]!.conclusion = "success"; gh.mergeableState = "clean"; }
+ });
+ gh.checks[0]!.status = "in_progress"; gh.checks[0]!.conclusion = null; gh.mergeableState = "blocked";
+ await f.command("adopt");
+ assert.equal(pauseOf(await f.state()), undefined, "no pausa");
+ assert.equal(gh.pull.merged, true); assert.equal(polls(), 2); assert.equal(puts(gh).length, 1);
+});
+
+// Con strict, GitHub exige que el PR incluya la punta de main: Land no mergea y lo dice, lo informe GitHub (behind) o
+// todavía no (clean viejo, pero la comparación con la punta dice que está atrás).
+for (const state of ["behind", "clean"] as const) test(`strict y el PR atrás de main (GitHub informa ${state}): no mergea y pausa «Land no listo» con «atrás de main»`, async t => {
+ const { f, gh, polls } = await landWaitFixture(t, () => {});
+ gh.strict = true; gh.main = MAIN; gh.mergeableState = state;
+ await f.command("adopt");
+ const pause = pauseOf(await f.state());
+ assert.equal(gh.pull.merged, false); assert.equal(puts(gh).length, 0); assert.equal(polls(), 0, "esperar no lo arregla");
+ assert.deepEqual(pause && { reason: pause.reason, stage: pause.stage, detail: pause.detail }, { reason: "land-not-ready", stage: "land", detail: "Land no está listo: El PR está atrás de main: actualizá la rama con main" });
+});
+
+test("la base del PR cambia sin un push de OMI (alguien la re-apuntó): no mergea y pausa «Land no listo» con la causa", async t => {
+ const { f, gh, polls } = await landWaitFixture(t, (gh, poll) => {
+  if (poll === 1) { gh.main = MAIN; gh.pull.base = MAIN; gh.checks[0]!.status = "completed"; gh.checks[0]!.conclusion = "success"; gh.mergeableState = "clean"; }
+ });
+ gh.checks[0]!.status = "in_progress"; gh.checks[0]!.conclusion = null; gh.mergeableState = "blocked";
+ await f.command("adopt");
+ const pause = pauseOf(await f.state());
+ assert.equal(gh.pull.merged, false); assert.equal(puts(gh).length, 0); assert.equal(polls(), 3, "tolera dos lecturas fallidas y corta en la tercera");
+ assert.equal(pause?.reason, "land-not-ready");
+ assert.match(pause?.detail ?? "", /^Land no está listo: Lectura Land incompleta: Cambió la identidad\/HEAD\/base del PR/);
+});
+
+// Land sólo leyó: una lectura que falla no deja ningún efecto incierto. Pausa «Land no listo» con la causa, no «error».
+for (const when of ["durante la espera", "en la primera lectura"] as const) test(`una lectura de Land que falla ${when}: pausa «Land no listo» con la causa y volver a correr land alcanza`, async t => {
+ let failing = when === "en la primera lectura";
+ const { f, gh, polls } = await landWaitFixture(t, (gh, poll) => { if (poll === 1) { failing = true; gh.checks[0]!.status = "completed"; gh.checks[0]!.conclusion = "success"; gh.mergeableState = "clean"; } });
+ if (when === "durante la espera") { gh.checks[0]!.status = "in_progress"; gh.checks[0]!.conclusion = null; gh.mergeableState = "blocked"; }
+ const handle = gh.handle;
+ gh.handle = (args, input) => failing && args.some(a => a.includes("/compare/")) ? { code: 1, stdout: "HTTP/2.0 403 Forbidden\r\nContent-Type: application/json\r\n\r\n{\"message\":\"API rate limit exceeded\"}" } : handle(args, input);
+ await f.command("adopt");
+ const pause = pauseOf(await f.state());
+ assert.equal(gh.pull.merged, false); assert.equal(polls(), when === "durante la espera" ? 3 : 0);
+ assert.deepEqual(pause && { reason: pause.reason, stage: pause.stage }, { reason: "land-not-ready", stage: "land" });
+ assert.equal(pause?.detail, "Land no está listo: Lectura Land incompleta: GitHub respondió HTTP 403; no se suponen permisos, aprobaciones ni protecciones que no se leyeron");
+ const line = continuityPauseLine(pause!);
+ assert.doesNotMatch(line, /efecto incierto/); assert.match(line, /alcanza con volver a correr \/omi-work land/);
+ failing = false;
+ await f.command("land");
+ assert.equal(gh.pull.merged, true, "con GitHub de vuelta, /omi-work land mergea");
+});
+
+/** La ronda del hallazgo 501: rojo, verde, commit y todos los D. Devuelve el HEAD nuevo. */
+async function correctValue(f: Awaited<ReturnType<typeof continuityFixture>>["f"]): Promise<string> {
+ const step = (await f.state()).steps.at(-1)!;
+ await f.action({ action: "step", id: step.id });
+ await f.write("test.cjs", 'require("node:assert/strict").equal(require("./value.cjs"), 3);\n');
+ await f.invoke("omi_workflow_check", { kind: "red", command: "node test.cjs", stepId: step.id });
+ await f.write("value.cjs", "module.exports = 3;\n");
+ await f.invoke("omi_workflow_check", { kind: "green", command: "node test.cjs", stepId: step.id });
+ await f.invoke("omi_workflow_commit", { stepId: step.id, message: "fix: cubrir el valor 3", paths: ["value.cjs", "test.cjs"] });
+ await f.invoke("omi_workflow_check", { kind: "verification", command: "node test.cjs", caseId: "D1" });
+ return execFileSync("git", ["rev-parse", "HEAD"], { cwd: f.checkout.root, encoding: "utf8" }).trim();
+}
+const pushedSubject = (state: Workflow, head: string) => enabled(state).subjects.find(x => x.headSha === head && !x.mergedSha);
+test("main avanza y después hay un push de corrección: la base que GitHub informa queda en el recibo, la Review del HEAD nuevo corre y Land mergea", async t => {
+ const { f, gh, head } = await continuityFixture(t, { historical: true, foundations: { arranque: "auto", receta: "auto", push_pr: "auto" },
+  change: block => { block.continuity = { ...autoContinuity }; block.review.mode = "auto"; block.corrections.mode = "ask"; block.land.mode = "auto"; } });
+ gh.inline.push({ id: 501, body: "Falta cubrir el valor 3", commit_id: head, path: "value.cjs", line: 1 });
+ await f.command("adopt");
+ const adopted = gh.pull.base;
+ gh.main = MAIN;
+ const newHead = await correctValue(f);
+ gh.inline.length = 0; gh.reviews.push({ id: 602, login: "ada", state: "APPROVED", commit_id: newHead, body: "" });
+ await f.action(correctedAll(await f.state()));
+ const state = await f.state(), s = enabled(state), subject = pushedSubject(state, newHead);
+ assert.equal(f.remote.pushed.get(f.checkout.branch), newHead); assert.equal(gh.pull.base, MAIN, "el push fijó la base del PR en la punta de main");
+ assert.equal(subject?.baseSha, adopted, "el sujeto no se reescribe");
+ const push = s.operations.find(o => o.kind === "push");
+ assert.equal(push?.status === "confirmed" && push.receipt.externalId, `pull:42:${newHead}:base:${MAIN}`, "el recibo del push guarda la base observada");
+ assert.ok(s.operations.some(o => o.kind === "review" && o.subjectId === subject?.id && o.status === "confirmed" && o.receipt.outcome === "succeeded"), "la Review del HEAD nuevo corrió");
+ assert.equal(pauseOf(state), undefined, "no pausa");
+ assert.equal(gh.pull.merged, true); assert.deepEqual(puts(gh).map(args => args.find(a => a.startsWith("sha="))), [`sha=${newHead}`]);
+});
+
+// La Review GHA del HEAD nuevo: el workflow lee `pull.base.sha` de GitHub al correr, y OMI exige esa misma base antes de
+// despachar (lifecycle-gha-review) y al leer el recibo. Los puertos leen el PR falso en vivo, como el runtime real.
+function liveGhaReview(checkout: Parameters<typeof persistGhaReviewRequest>[0], gh: FakeGitHub, first: string): NonNullable<LifecyclePorts["ghaReview"]> {
+ return (state: WorkflowV2, id: string) => {
+  const s = enabled(state), op = s.operations.find(o => o.id === id)!, subject = s.subjects.find(x => x.id === op.subjectId)!, workflowSha = "e".repeat(40);
+  const request = { repo: s.root.repo, pr: subject.number, headSha: subject.headSha, baseSha: gh.pull.base, correlationId: op.correlationId, createdAfter: new Date(Date.parse(op.history[0]!.at) - 300000).toISOString(), workflow: { id: 7, path: ".github/workflows/claude-review.yml", ref: "main", sha: workflowSha } };
+  const run = { id: 1001, workflow_id: 7, path: request.workflow.path, head_sha: workflowSha, head_branch: "main", event: "workflow_dispatch", display_title: `omi-review-v1 PR #${subject.number} ${op.correlationId}`, run_attempt: 1, status: "completed", conclusion: "success", created_at: new Date().toISOString(), repository: { full_name: s.root.repo } };
+  const findings = subject.headSha === first ? [{ id: "M1", severity: "medium", message: "Falta cubrir el valor 3", path: "value.cjs", line: 1 }] : [];
+  let clock = 0;
+  return { request, ports: { runner: fakeRunner(), timeoutSeconds: 60, now: () => clock, wait: async () => { clock += 10000; }, signal: AbortSignal.timeout(10000), beforeDispatch: async () => {},
+   recordRequest: input => persistGhaReviewRequest(checkout, 42, id, input), listRuns: async () => [run],
+   loadArtifact: async () => JSON.stringify({ version: 1, contract: "omi-review-v1", repo: request.repo, pr: request.pr, headSha: request.headSha, baseSha: gh.pull.base, diffBaseSha: request.baseSha, workflowSha, materialHash: "f".repeat(64), correlationId: request.correlationId, runId: 1001, runAttempt: 1, fileCount: 1, materialComplete: true, state: "complete", verdict: findings.length ? "findings" : "pass", findings }),
+   currentSubject: async () => ({ repo: request.repo, pr: request.pr, headSha: gh.pull.head(), baseSha: gh.pull.base }) } };
+ };
+}
+test("main avanza y después hay un push de corrección, con Review GHA: el HEAD nuevo se revisa con la base que informa GitHub y Land mergea", async t => {
+ let ports: LifecyclePorts["ghaReview"]; const seen: { state: WorkflowV2; id: string }[] = [];
+ const { f, gh, head } = await continuityFixture(t, { historical: true, foundations: { arranque: "auto", receta: "auto", push_pr: "auto" }, lifecycle: { ghaReview: (state, id) => { seen.push({ state, id }); return ports?.(state, id); } },
+  change: block => { block.continuity = { ...autoContinuity }; block.review = { mode: "auto", provider: { kind: "gha", workflow: "claude-review.yml", ref: "main", contract: "omi-review-v1" }, timeoutSeconds: 60 }; block.corrections.mode = "ask"; block.land.mode = "auto"; } });
+ ports = liveGhaReview(f.checkout, gh, head);
+ gh.reviews.push({ id: 601, login: "ada", state: "APPROVED", commit_id: head, body: "" });
+ await f.command("adopt");
+ assert.equal((await f.state()).phase, "implement", "la Review GHA abrió la ronda");
+ gh.main = MAIN;
+ const newHead = await correctValue(f);
+ gh.reviews.push({ id: 602, login: "ada", state: "APPROVED", commit_id: newHead, body: "" });
+ await f.action(correctedAll(await f.state()));
+ const state = await f.state(), s = enabled(state), subject = pushedSubject(state, newHead);
+ const review = s.operations.find(o => o.kind === "review" && o.subjectId === subject?.id);
+ assert.equal(review?.status === "confirmed" && review.receipt.outcome, "succeeded", "la Review GHA del HEAD nuevo corrió, sin pausar con error");
+ assert.equal(review?.providerRequest?.baseSha, MAIN, "despachada con la base que informa GitHub tras el push");
+ assert.equal(pauseOf(state), undefined); assert.equal(gh.pull.merged, true);
+ // El request real (sin los puertos del test) sale del estado con la misma base.
+ const reserved = seen.find(x => enabled(x.state).operations.find(o => o.id === x.id)?.subjectId === subject?.id);
+ assert.ok(reserved, "la Review del HEAD nuevo pidió sus puertos");
+ const client = new GitHubReadClient({ repo: "acme/app", cwd: f.checkout.root, delay: async () => {}, runner: fakeRunner((_command, args) => {
+  const endpoint = args.find(a => a.startsWith("repos/")) ?? "";
+  const body = endpoint.endsWith("/actions/workflows/claude-review.yml") ? { id: 7, path: ".github/workflows/claude-review.yml", state: "active" } : endpoint.endsWith("/git/ref/heads/main") ? { object: { type: "commit", sha: "e".repeat(40) } } : undefined;
+  return body ? { stdout: `HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(body)}` } : gh.handle(args, undefined) ?? { code: 1, stdout: "" };
+ }) });
+ assert.equal((await resolveGhaReviewRequest(reserved.state, reserved.id, client, AbortSignal.timeout(5000))).baseSha, MAIN);
+});
+
+// Un estado guardado por la versión anterior: sin main movido, el recibo del push es el de siempre y Land aterriza igual.
+test("sin main movido, el push guarda el recibo de siempre y /omi-work land aterriza", async t => {
+ const { f, gh, head } = await continuityFixture(t, { historical: true, foundations: { arranque: "auto", receta: "auto", push_pr: "auto" },
+  change: block => { block.continuity = { ...autoContinuity, land: "manual" }; block.review.mode = "auto"; block.corrections.mode = "ask"; block.land.mode = "auto"; } });
+ gh.inline.push({ id: 501, body: "Falta cubrir el valor 3", commit_id: head, path: "value.cjs", line: 1 });
+ await f.command("adopt");
+ const newHead = await correctValue(f);
+ gh.inline.length = 0; gh.reviews.push({ id: 602, login: "ada", state: "APPROVED", commit_id: newHead, body: "" });
+ await f.action(correctedAll(await f.state()));
+ const push = enabled(await f.state()).operations.find(o => o.kind === "push");
+ assert.equal(push?.status === "confirmed" && push.receipt.externalId, `pull:42:${newHead}`, "el formato de antes, byte a byte");
+ assert.equal(gh.pull.merged, false, "Land manual espera el comando");
+ await f.command("land");
  assert.equal(gh.pull.merged, true);
 });

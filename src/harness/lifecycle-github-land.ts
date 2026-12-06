@@ -6,10 +6,12 @@ import { parseWorkflow } from "./model.ts";
 import { inspectCheckout, type CheckoutSnapshot } from "./git.ts";
 import { currentLifecyclePin } from "./lifecycle-budget.ts";
 import { lifecycleAssert } from "./lifecycle-invariants.ts";
-import { GitHubReadClient, boundedGitHubRunner } from "./lifecycle-github-read.ts";
+import { GitHubReadClient, GitHubReadError, boundedGitHubRunner } from "./lifecycle-github-read.ts";
 import { observedChecks, readGitHubMergeReview, stateOfChecks } from "./lifecycle-github-review.ts";
 import { LandFactsSchema, LandPullSchema, type LandFacts } from "./land-schema.ts";
 import { sha, text, githubChecked, StatusSchema, CheckRunSchema } from "./lifecycle-github-schema.ts";
+import { prBaseSha } from "./pr-base.ts";
+import { shorten } from "./words.ts";
 const Branch = Type.Object({ name: text(128), commit: Type.Object({ sha }) });
 const Compare = Type.Object({ status: Type.Enum(["ahead", "behind", "diverged", "identical"]), ahead_by: Type.Integer({ minimum: 0 }), behind_by: Type.Integer({ minimum: 0 }) });
 type LandPull = LandFacts["pull"];
@@ -34,24 +36,37 @@ export async function readGitHubLandProgress(client: GitHubReadClient, previous:
   return { ...previous, pull, checks, checkState: stateOfChecks(checks, previous.protection) };
  } catch { return undefined; }
 }
+/** Por qué no se pudo leer, para la persona: corto, en una línea, sin rutas absolutas, tokens ni controles. Los errores de
+ * `gh` y de Git pueden traer rutas o credenciales; acá sólo llegan textos propios, pero se sanea igual. Ej.: «GitHub
+ * respondió HTTP 403», «el checkout tiene cambios sin commitear». */
+function readCause(error: unknown): string {
+ const raw = error instanceof GitHubReadError && error.status !== null ? `GitHub respondió HTTP ${error.status}` : error instanceof Error ? error.message : "";
+ const clean = raw.replace(/^Lifecycle: /, "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")
+  .replace(/(?:gh[opsur]_|github_pat_)\w+/g, "<token>").replace(/(^|[\s"'(=:])(?:[A-Za-z]:\\|\/)[^\s"')]*/g, "$1<ruta>");
+ return shorten(clean, 200) || "error desconocido";
+}
 export async function readGitHubLand(client: GitHubReadClient, original: unknown, options: { signal: AbortSignal; runner?: Runner; snapshot?: () => Promise<CheckoutSnapshot> }): Promise<{ status: "observed"; facts: LandFacts } | { status: "unknown"; reason: string }> {
  try {
   const state = parseWorkflow(JSON.stringify(original)); lifecycleAssert(state.lifecycle.status === "enabled", "lifecycle no habilitado");
   const s = state.lifecycle, sub = s.subjects.find(x => x.id === s.currentSubject), config = currentLifecyclePin(s).accepted.block;
   lifecycleAssert(sub && !sub.mergedSha && sub.repo === client.repo, "falta sujeto/repo actual");
   const inspect = options.snapshot ?? (() => inspectCheckout(state.checkout, options.runner ?? boundedGitHubRunner, options.signal));
-  const local = await inspect(); lifecycleAssert(local.clean && local.head === sub.headSha && local.fingerprint === sub.contentHash && local.branch === sub.branch, "checkout no coincide con contenido adoptado");
-  const provider = config.review.provider;
-  const review = await readGitHubMergeReview(client, { repo: sub.repo, number: sub.number, headSha: sub.headSha, baseSha: sub.baseSha, branch: sub.branch, base: sub.base, contentHash: sub.contentHash }, provider.kind === "github" ? provider.reviewers : [], config.land.requiredChecks, options.signal);
-  lifecycleAssert(review.complete && review.protection.status === "known", "reviews/checks/reglas incompletos");
+  const local = await inspect(); lifecycleAssert(local.clean, "el checkout tiene cambios sin commitear");
+  lifecycleAssert(local.head === sub.headSha && local.fingerprint === sub.contentHash && local.branch === sub.branch, "el checkout no está en el HEAD adoptado del PR");
+  // La base del PR (`pull.base.sha`) sigue atada al sujeto: si cambia sin un push de OMI, la lectura falla.
+  const provider = config.review.provider, prBase = prBaseSha(s, sub);
+  const review = await readGitHubMergeReview(client, { repo: sub.repo, number: sub.number, headSha: sub.headSha, baseSha: prBase, branch: sub.branch, base: sub.base, contentHash: sub.contentHash }, provider.kind === "github" ? provider.reviewers : [], config.land.requiredChecks, options.signal);
+  lifecycleAssert(review.complete && review.protection.status === "known", review.problems.join("; ") || "reviews/checks/reglas incompletos");
+  // La punta de main avanza con cada merge ajeno y GitHub no mueve por eso la base del PR. Sólo dice si el PR está atrás
+  // (strict lo exige al día): se compara con la punta real. Ej.: base del PR X, main en A → behind_by > 0.
   const branch = githubChecked(Branch, await client.json(`repos/${client.repo}/branches/${encodeURIComponent(sub.base)}`, options.signal));
-  lifecycleAssert(branch.name === sub.base && branch.commit.sha === sub.baseSha, "base cambió durante la lectura");
-  const compared = githubChecked(Compare, await client.json(`repos/${client.repo}/compare/${sub.baseSha}...${sub.headSha}`, options.signal));
+  lifecycleAssert(branch.name === sub.base, "la rama base cambió durante la lectura");
+  const compared = githubChecked(Compare, await client.json(`repos/${client.repo}/compare/${branch.commit.sha}...${sub.headSha}`, options.signal));
   const pull = landPull(githubChecked(LandPullSchema, await client.json(`repos/${client.repo}/pulls/${sub.number}`, options.signal)));
-  lifecycleAssert(pull.head.sha === sub.headSha && pull.base.sha === sub.baseSha && pull.head.ref === sub.branch && pull.base.ref === sub.base && pull.base.repo.full_name.toLowerCase() === client.repo, "HEAD/base cambiaron al finalizar");
+  lifecycleAssert(pull.head.sha === sub.headSha && pull.base.sha === prBase && pull.head.ref === sub.branch && pull.base.ref === sub.base && pull.base.repo.full_name.toLowerCase() === client.repo, "HEAD/base cambiaron al finalizar");
   const after = await inspect(); lifecycleAssert(after.clean && after.head === local.head && after.fingerprint === local.fingerprint && after.branch === local.branch, "checkout cambió durante lectura Land");
   const facts: LandFacts = { complete: true, localVerified: true, baseUpToDate: compared.behind_by === 0 && ["ahead", "identical"].includes(compared.status), reviewerPermissions: review.reviewerPermissions,
    repo: review.repo, number: review.number, headSha: review.headSha, baseSha: review.baseSha, contentHash: local.fingerprint, pull, protection: review.protection, checkState: review.checkState, checks: review.checks, reviews: review.reviews, findings: review.findings, problems: review.problems };
   lifecycleAssert(Value.Check(LandFactsSchema, facts), "facts Land no verificables"); options.signal.throwIfAborted(); return { status: "observed", facts };
- } catch { return { status: "unknown", reason: "Lectura Land incompleta: no inventar permisos, aprobaciones ni protecciones vacías" }; }
+ } catch (error) { return { status: "unknown", reason: `Lectura Land incompleta: ${readCause(error)}; no se suponen permisos, aprobaciones ni protecciones que no se leyeron` }; }
 }

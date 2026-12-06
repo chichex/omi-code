@@ -106,7 +106,8 @@ async function collectGitHubReview(client: GitHubReadClient, input: unknown, con
   return result;
  } catch (error) {
   result.complete = false; result.approval = "unknown"; result.checkState = "unknown";
-  result.problems.push(error instanceof GitHubReadError ? error.message : "No se completó la lectura GitHub; no acredita avance"); return result;
+  // El código HTTP dice la causa sin el cuerpo remoto. Ej.: «… (HTTP 403)» es un límite de la API o un token sin permiso.
+  result.problems.push(error instanceof GitHubReadError ? `${error.message}${error.status !== null ? ` (HTTP ${error.status})` : ""}` : "No se completó la lectura GitHub; no acredita avance"); return result;
  }
 }
 export function readGitHubReview(client: GitHubReadClient, input: unknown, configuredReviewers: unknown, extraChecks: unknown, signal: AbortSignal): Promise<GitHubReviewObservation> {
