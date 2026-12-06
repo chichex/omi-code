@@ -40,6 +40,7 @@ import { reconcileLandOrReady } from "./development-lifecycle-land-reconcile.ts"
 import { assertReviewMaterialReady, ghaReviewOutcome, reconcileGhaReview } from "./development-lifecycle-review-gha.ts";
 import type { GhaReviewPorts } from "../harness/lifecycle-gha-review.ts";
 import type { GhaReviewRequest } from "../harness/gha-review-contract.ts";
+import { noteReviewInPr, REVIEW_NOTE_RETRY } from "./development-review-comment.ts";
 
 /** Puertos de prueba. Sin ellos se usan los transportes acotados de src/harness. */
 export interface LifecyclePorts {
@@ -259,6 +260,8 @@ export async function reviewLifecycle(session: DevelopmentSession, ctx: Extensio
 	if (!observed) throw new Error("Review sin hechos observados");
 	const facts = observed;
 	const next = await session.update(ctx, saved => ({ ...saved, lifecycle: recordLifecycleReview(saved.lifecycle, { ...facts, operationId: intent.id, at: session.now() }) }));
+	// GHA o local: la Review queda legible en el PR, con lo que abre ronda y lo anotado. Con GitHub no hace nada.
+	await noteReviewInPr(session, ctx, { operationId: intent.id, retry: REVIEW_NOTE_RETRY });
 	const blocks = lifecycleBlocks(next);
 	ctx.ui.notify(`${session.status()}\n${blocks.length ? "Con hallazgos pendientes: /omi-work fix." : "Sin hallazgos pendientes: /omi-work land cuando checks y reviews estén listos."}`, blocks.length ? "warning" : "info");
 	return { operationId: intent.id, subjectId: subject.id };
@@ -300,6 +303,10 @@ export async function landLifecycle(session: DevelopmentSession, ctx: ExtensionC
 		await session.update(ctx, saved => acceptObservedMerge(saved, pull, { source: "external", at: session.now() }));
 		ctx.ui.notify(`Merge externo observado: Land hecho, la entrega todavía no está verificada. /omi-work ship.\n${session.status()}`, "info"); return true;
 	}
+	// Si el comentario de la Review no llegó al PR (GitHub falló al publicarlo), se reintenta antes del merge: lo anotado
+	// tiene que verse en el PR. El marcador evita duplicarlo y un fallo no frena Land. Va antes de esperar el CI: nunca se
+	// mete entre la última lectura de GitHub (waitForLand) y el merge, ni suma tiempo a esa espera.
+	await noteReviewInPr(session, ctx, { retry: "el próximo /omi-work land lo vuelve a intentar." });
 	const blocks = lifecycleBlocks(state);
 	if (blocks.length) throw new Error(`Land bloqueado por hallazgos u operaciones pendientes: ${blocks.join("; ")}. Usá /omi-work fix o /omi-work review.`);
 	if (pull.draft) {
