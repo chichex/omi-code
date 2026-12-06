@@ -92,6 +92,7 @@ test("confirmationMessage: cada bloque en su lugar, sin bloques vacíos, y los c
 	assert.deepEqual(checkLines([]), ["Checks: ninguno informado"], "sin datos no se inventa un verde");
 	assert.equal(confirmationMessage({ effect: "Hace X.", identity: [] }), "Hace X.");
 	assert.equal(confirmationMessage({ effect: "Hace X.", destination: "main", identity: ["Y"], checks: [], warnings: ["Cuidado"] }), ["Hace X.\nDestino: main", "Identidad:\n  Y", "Checks: ninguno informado", "△ Cuidado"].join("\n\n"));
+	assert.equal(confirmationMessage({ effect: "Hace X.", identity: [], checks: [], reviews: "ada APPROVED", warnings: ["Cuidado"] }), ["Hace X.", "Checks: ninguno informado\nReviews: ada APPROVED", "△ Cuidado"].join("\n\n"), "las reviews van debajo de los checks y antes de las advertencias");
 });
 
 test("checkLines: el nombre de un check viene de GitHub y nunca forja otra fila ni deja controles, venga de donde venga (también Land)", () => {

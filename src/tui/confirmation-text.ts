@@ -39,6 +39,8 @@ export interface ConfirmationFacts {
 	identity: readonly string[];
 	/** Sin esta clave no hay bloque; con una lista vacía dice que no se informó ninguno. */
 	checks?: readonly ConfirmationCheck[];
+	/** Las reviews observadas, en una línea debajo de los checks: van aparte porque un check en verde no es una aprobación. */
+	reviews?: string;
 	/** Lo que puede sorprender después del sí. Va al final, con su marca. */
 	warnings?: readonly string[];
 }
@@ -47,7 +49,7 @@ export function confirmationMessage(facts: ConfirmationFacts): string {
 	const blocks: string[][] = [
 		[facts.effect, ...(facts.destination ? [`Destino: ${facts.destination}`] : [])],
 		facts.identity.length ? ["Identidad:", ...facts.identity.map((line) => `  ${line}`)] : [],
-		facts.checks ? checkLines(facts.checks) : [],
+		[...(facts.checks ? checkLines(facts.checks) : []), ...(facts.reviews !== undefined ? [`Reviews: ${facts.reviews}`] : [])],
 		(facts.warnings ?? []).map((warning) => `${SEMANTICS.attention.symbol} ${warning}`),
 	];
 	return blocks.filter((block) => block.length).map((block) => block.join("\n")).join("\n\n");
