@@ -96,7 +96,7 @@ function github(comments: () => Reply, account: () => Reply = () => ({ status: 2
 }
 async function note(state: WorkflowV2, runner: Runner, commentTimeoutMs?: number) {
 	const notices: string[] = [];
-	const session = { current: () => state, offline: false, githubRunner: runner, runner, lifecycle: { signal: AbortSignal.timeout(5000) }, ...(commentTimeoutMs ? { commentTimeoutMs } : {}), update: async (_ctx: unknown, change: (s: WorkflowV2) => WorkflowV2) => (state = change(state)) } as unknown as DevelopmentSession;
+	const session = { current: () => state, offline: false, githubRunner: runner, runner, lifecycle: { signal: AbortSignal.timeout(5000) }, ...(commentTimeoutMs === undefined ? {} : { commentTimeoutMs }), update: async (_ctx: unknown, change: (s: WorkflowV2) => WorkflowV2) => (state = change(state)) } as unknown as DevelopmentSession;
 	await notePendingAutonomy(session, { ui: { notify: (message: string) => { notices.push(message); } } } as unknown as ExtensionContext);
 	return { state, notices };
 }
@@ -142,6 +142,14 @@ test("notePendingAutonomy: un POST que nunca responde vence el plazo, avisa y de
 	assert.equal(post?.aborted, true, "el plazo aborta el POST: processRunner mata el gh colgado");
 	assert.equal(kept.state.autonomy?.[0]?.noted, undefined, "queda pendiente para la próxima decisión");
 	assert.match(kept.notices.join("\n"), /No se pudo anotar en el PR #8 lo que decidió OMI/);
+});
+// postComment nunca lanza: un plazo inválido (negativo, NaN) vale como el de siempre, 15 s. Antes AbortSignal.timeout tiraba
+// RangeError y cortaba la cadena. Ej.: con -1 el comentario se publica igual y la decisión queda anotada.
+for (const invalid of [-1, Number.NaN]) test(`notePendingAutonomy: con un plazo de comentario inválido (${invalid}) no lanza, publica y anota`, async () => {
+	const ok = github(() => ({ status: 200, body: [] }));
+	const done = await note(prWith("rounds-exhausted"), ok.runner, invalid);
+	assert.equal(ok.posts.length, 1, "publicó con el plazo de siempre");
+	assert.equal(done.state.autonomy?.[0]?.noted, true); assert.deepEqual(done.notices, []);
 });
 // Review #118: con una cuenta de Enterprise Managed Users el login trae «_». Antes no se aceptaba y OMI no anotaba nada.
 test("notePendingAutonomy: con la cuenta «Ada_Acme» de gh reconoce su comentario de «ada_acme» y anota la decisión nueva", async () => {

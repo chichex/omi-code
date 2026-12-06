@@ -24,10 +24,15 @@ export async function markedByOmi(session: CommentSession, cwd: string, repo: st
 		return new Set(comments.flatMap((comment) => comment.user?.login.toLowerCase() === login ? marker.exec(comment.body)?.[1] ?? [] : []));
 	} catch { return undefined; }
 }
+/** El plazo inyectado, si es un entero de 0 al tope de un timer; si no (negativo, NaN, enorme), el de siempre.
+ * Ej.: -1 o NaN → 15 000 ms. Sin esto, AbortSignal.timeout tiraba RangeError y cortaba la cadena. */
+const postTimeout = (ms: number | undefined): number => ms !== undefined && Number.isInteger(ms) && ms >= 0 && ms <= 2_147_483_647 ? ms : COMMENT_POST_TIMEOUT_MS;
 /** Publica `body` en el PR. true sólo si GitHub lo confirmó; un error o el plazo vencido dan false. Nunca lanza. */
 export async function postComment(session: CommentSession, cwd: string, repo: string, number: number, body: string): Promise<boolean> {
-	const signal = AbortSignal.any([session.lifecycle.signal, AbortSignal.timeout(session.commentTimeoutMs ?? COMMENT_POST_TIMEOUT_MS)]);
-	const result = await (session.githubRunner ?? session.runner).run("gh", ["api", "--hostname", "github.com", "--method", "POST", `repos/${repo}/issues/${number}/comments`, "--input", "-"],
-		{ cwd, input: JSON.stringify({ body }), env: GH_ENV, signal }).catch(() => undefined);
-	return result?.code === 0;
+	try {
+		const signal = AbortSignal.any([session.lifecycle.signal, AbortSignal.timeout(postTimeout(session.commentTimeoutMs))]);
+		const result = await (session.githubRunner ?? session.runner).run("gh", ["api", "--hostname", "github.com", "--method", "POST", `repos/${repo}/issues/${number}/comments`, "--input", "-"],
+			{ cwd, input: JSON.stringify({ body }), env: GH_ENV, signal });
+		return result.code === 0;
+	} catch { return false; }
 }
