@@ -8,7 +8,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { executeCheck } from "../src/tui/development-execution.ts";
 import { DevelopmentSession } from "../src/tui/development-session.ts";
 import { testIo } from "./helpers/io.ts";
-import { autoContinuity, continuityFixture } from "./helpers/lifecycle-continuity.ts";
+import { autoContinuity, continuityFixture, correctedAll } from "./helpers/lifecycle-continuity.ts";
 
 const DISPATCH = "gh workflow run claude-review.yml -f pr=42";
 type Fixture = Awaited<ReturnType<typeof continuityFixture>>;
@@ -78,7 +78,7 @@ test("setup corre durante una corrección en curso y deja de correr con la corre
  await f.invoke("omi_workflow_commit", { stepId: step.id, message: "fix: cubrir el valor 3", paths: ["value.cjs", "test.cjs"] });
  await f.invoke("omi_workflow_check", { kind: "verification", command: "node test.cjs", caseId: "D1" });
  f.remote.confirmations = false; // No al push: la corrección queda verificada, sin publicar.
- await f.action({ action: "verified" });
+ await f.action(correctedAll(await f.state()));
  const state = await f.state();
  const newHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: f.checkout.root, encoding: "utf8" }).trim();
  assert.notEqual(f.remote.pushed.get(f.checkout.branch), newHead, "sin push");

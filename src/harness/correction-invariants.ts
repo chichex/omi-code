@@ -2,14 +2,19 @@
 import type { WorkflowV2 } from "./model.ts";
 import type { EnabledLifecycle } from "./lifecycle-state-schema.ts";
 import { sameData } from "./lifecycle-value.ts";
+import { closedWithoutCommit, declarationMatches, roundSettled } from "./correction-round.ts";
 function requireFact(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(`Corrección: ${message}`); }
 export function validateCorrectionFacts(s: EnabledLifecycle): void {
  const rounds = s.corrections ?? [];
- requireFact(new Set(rounds.map(r => r.operationId)).size === rounds.length && rounds.filter(r => r.status !== "pushed" && r.status !== "failed").length <= 1, "rondas duplicadas/simultáneas");
+ requireFact(new Set(rounds.map(r => r.operationId)).size === rounds.length && rounds.filter(r => !roundSettled(r)).length <= 1, "rondas duplicadas/simultáneas");
  for (const round of rounds) {
   const before = s.subjects.find(x => x.id === round.subjectId), op = s.operations.find(o => o.id === round.operationId);
   requireFact(before && (!op ? round.status === "planned" : op.kind === "correction" && op.subjectId === before.id), "ronda sin operación/sujeto coherente");
   requireFact(round.scopeSource === "person" || round.authorityHash, "scope policy sin autoridad host");
+  // Lo que declaró el corrector cubre la ronda entera: un hallazgo no declarado nunca queda resuelto por omisión.
+  requireFact(!round.declared || declarationMatches(round, round.declared), "declaración del corrector que no cubre la ronda o refuted sin motivo");
+  // Sin HEAD nuevo sólo se cierra si el corrector refutó todo: nada quedó corregido sin un commit que lo pruebe.
+  requireFact(!closedWithoutCommit(round) || round.declared?.every(d => d.disposition === "refuted") && round.startHead === before.headSha && round.startFingerprint === before.contentHash, "ronda cerrada sin commit sin declarar todo refutado");
   for (const ref of round.findings) { const f = s.ledger.find(f => f.id === ref.id), observation = f?.observations[ref.sequence - 1]; requireFact(observation && observation.hash === ref.hash && observation.subjectId === before.id, "ronda con hallazgo/observación ajenos"); }
   if (round.status === "failed") requireFact(op?.status === "confirmed" && op.receipt.outcome === "failed", "ronda fallida sin resultado confirmado");
   if (round.status === "verified" || round.status === "pushed") {
@@ -33,7 +38,7 @@ export function assertCorrectionContinuity(before: EnabledLifecycle, after: Enab
   requireFact(sameData(input(old), input(next)), "input/ámbito de ronda reescrito");
   const order = { planned: 0, coding: 1, verified: 2, failed: 2, pushed: 3 };
   requireFact(order[next.status] >= order[old.status] && (old.status === "planned" || "stepId" in next && old.stepId === next.stepId), "ronda retrocedió o cambió C");
-  if (old.status === "verified" || old.status === "pushed") requireFact((next.status === "verified" || next.status === "pushed") && old.newSubjectId === next.newSubjectId && old.head === next.head && old.fingerprint === next.fingerprint, "snapshot verificado reescrito");
+  if (old.status === "verified" || old.status === "pushed") requireFact((next.status === "verified" || next.status === "pushed") && old.newSubjectId === next.newSubjectId && old.head === next.head && old.fingerprint === next.fingerprint && sameData(old.declared, next.declared), "snapshot verificado reescrito");
   if (old.status === "pushed" || old.status === "failed") requireFact(sameData(old, next), "push confirmado reescrito");
  }
 }

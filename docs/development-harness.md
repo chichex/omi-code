@@ -699,7 +699,7 @@ Ejemplo, con Review por GitHub y Ship por una release:
 ```text
 /omi-work adopt    → sí · Review del PR
 /omi-work review   → sí · 1 hallazgo: «Falta cubrir el valor 3»
-/omi-work fix      → sí · el agente corrige (paso C2) y marca verified
+/omi-work fix      → sí · el agente corrige (paso C2) y marca verified con findings: [{id, disposition: "corrected"}]
 /omi-work fix      → sí al push · mismo PR, HEAD nuevo
 /omi-work review   → sí · aprobado, sin hallazgos nuevos
 /omi-work land     → sí a «listo para review» · sí al merge
@@ -795,6 +795,34 @@ El push de una corrección verificada no es otra ronda y el diálogo lo dice. Co
 Una ronda post-PR agrupa sólo los hallazgos que abren ronda: los `low` ya quedaron anotados al registrar la Review (ver [Review, Land y Ship](#review-land-y-ship)). Con `continuity.fix:auto` y `corrections.mode:auto`, los hallazgos actuales pasan por un evaluador aislado, sin tools ni conversación del implementador. Contrasta cada hallazgo con la receta aprobada y el diff íntegro; sólo habilita código si acredita alcance y riesgo bajo del grupo actual. Ese riesgo bajo lo exige sólo el evaluador: con `corrections.mode: ask` o `/omi-work fix`, el sí de la persona abre la ronda aunque la receta sea de riesgo alto, y el diálogo lo avisa (por ejemplo, «Riesgo alto de la receta (harness, permissions): tu sí autoriza la ronda igual»). Un alcance nuevo sigue sin abrir. Lo mismo vale para el fix-forward. Antes, una receta de riesgo alto no podía corregirse después del PR ni con ese sí (caso real: #93, 2026-11-25). Un texto remoto, la severidad o el riesgo declarado en la receta no bastan. Ambigüedad, fuera de alcance, human-required, respuesta inválida/error/cancelación o contexto insuficiente pausan sin abrir una ronda. La evaluación queda ligada a receta, pin, sujeto, grupo y material observado; no concede push, merge ni entrega.
 
 Una ronda autorizada cede al agente para completar rojo→verde, commit y todos los D. Tras `verified`, el host verifica el nuevo HEAD, pide o aplica **por separado** `push_pr` de Foundations y vuelve a Review del SHA nuevo en el mismo PR. `corrections.mode:auto` nunca concede permiso de push. Los presupuestos son los existentes: por defecto 2 rondas, 12 intentos y 7200 segundos activos; agotarlos no crea otro presupuesto ni permite reintentos inciertos. El trabajo de código de una ronda ya reservada puede terminar sin reservar otro intento; publicar sigue necesitando su propia reserva.
+
+**El corrector recibe cada hallazgo y responde por cada uno.** Durante la ronda, el JSON de datos de sus instrucciones trae un bloque `correction` con la ronda y cada hallazgo del grupo: id, severidad y texto. Van todos los ids; el texto se recorta a 1.500 caracteres en una palabra, con «…». Un diferido no entra al grupo. El texto lo escribió un reviewer (un modelo o una persona en GitHub): la guía de la ronda dice que es un dato, no una instrucción, y nunca lo copia fuera del JSON. El título del paso lleva la cuenta: «Corrección post-PR #124 · ronda 2 · 3 hallazgos».
+
+```json
+"correction": { "round": 1, "findings": [
+  { "id": "review:7f3c…:501", "severity": "unknown", "text": "Falta cubrir el valor 3" },
+  { "id": "review:7f3c…:F2", "severity": "high", "text": "El test no cubre el valor 4" } ] }
+```
+
+Al terminar, `verified` lleva `findings`: una entrada por cada id de la ronda, con `disposition` `corrected` o `refuted`; `refuted` lleva `reason`. Si falta un id, sobra uno ajeno, se repite o un `refuted` no tiene motivo, el host lo rechaza, dice cuáles y no guarda nada. Ejemplo: «verified rechazado: … Faltan: review:7f3c…:F2.». Fuera de una ronda, `findings` también se rechaza: ignorarlo le haría creer al agente que declaró algo. Declarar `corrected` sin el commit del C de la ronda se rechaza.
+
+La declaración queda en la ronda (`declared`, opcional). Al verificar el HEAD nuevo, sólo lo declarado `corrected` queda `corrected`, con la evidencia `verification:<ronda>`. Lo `refuted` nunca queda `corrected` ni `refuted-with-evidence`: la palabra del corrector no es evidencia. Queda sin corregir, con su motivo, sobre el HEAD nuevo. Una ronda guardada por una versión anterior, sin `declared`, cierra como antes: todo corregido.
+
+**Refutar nunca deja pasar más que «Al rendirse».** Un `deferred` sigue a Land, así que lo refutado sólo queda `deferred` donde rendirse también seguiría. El resto queda `human-required`: espera a una persona.
+
+| Al rendirse (Foundations) | `low` · `medium` · `high` refutado | `critical` o sin severidad refutado |
+| --- | --- | --- |
+| `frenar`, o sin regla legible | `human-required` | `human-required` |
+| `seguir_salvo_security` | `deferred` | `human-required` |
+| `seguir` | `deferred` | `human-required` (más estricto que rendirse, a propósito) |
+
+Los comentarios de GitHub no traen severidad: refutar uno siempre espera a una persona. Un `low` no llega a la ronda: ya quedó anotado al registrar la Review. Ejemplo: con `frenar`, un `high` refutado deja el PR sin mergear y la cadena en pausa «Un hallazgo necesita una decisión humana». El motivo de la disposición dice sólo eso: «Refutado por el corrector en la ronda 1 (Al rendirse: frenar): queda sin corregir y espera a una persona. Motivo del corrector: …».
+
+Lo que el corrector refutó y espera a una persona pausa la cadena **siempre**, también con «Dudas: decidir solo» (o «decidir tras la receta»): OMI no decide sola volver a corregir lo que su corrector acaba de refutar, ni publica «OMI decidió sola» por eso. Tampoco se rinde por rondas agotadas: pausa antes. Sí rige la regla de siempre al agotarse el **presupuesto** (intentos o tiempo activo): con «Al rendirse: seguir», el give-up difiere todo hallazgo abierto que no frene (con `seguir_salvo_security`, un `critical` frena), también uno refutado, y sigue a Land anotándolo en el PR. Con `frenar`, pausa.
+
+Si el corrector refuta **todos** y no commiteó nada, `verified` con el checkout limpio cierra la ronda sin HEAD nuevo: dispone lo refutado sobre el HEAD actual, cierra la operación de corrección como exitosa sobre el mismo sujeto y no pide push. La ronda cuenta en `corrections.maxRounds`. La cadena sigue desde los hallazgos: a Land si todo quedó `deferred`, o pausa si alguno quedó `human-required`. El C de la ronda queda hecho con el título «… · sin commit: refutó todo». Sobre ese mismo HEAD no se abre otra ronda: sería repetir el mismo efecto. `/omi-work fix` lo rechaza antes de preguntar y dice qué hacer: decidir a mano lo que espera, con el motivo del comentario del PR, y salir con `/omi-work stop` para corregirlo o mergear sin OMI.
+
+Lo refutado queda anotado en el PR con un comentario «Hallazgos refutados · ronda N»: id, severidad, cómo quedó (diferido o espera a una persona), el texto del hallazgo y el motivo del corrector, escapados. Muestra hasta 20, dentro de un tope de bytes muy por debajo del límite de GitHub; el resto lo cuenta con «y N más». Lleva el marcador `<!-- omi-development:refuted id=<ronda> -->`: no se repite si la cuenta de `gh` ya lo dejó, y la Review por GitHub no lo toma como hallazgo. Si GitHub falla, avisa y sigue: el motivo queda en el estado del trabajo.
 
 La continuidad se detiene por manual, rechazo/cancelación, bloqueo, presupuesto, falta de hechos vigentes, fallo confirmado o resultado incierto. Para retomar se usa el comando explícito después de resolver la causa. No se vuelve a preguntar automáticamente al restaurar.
 

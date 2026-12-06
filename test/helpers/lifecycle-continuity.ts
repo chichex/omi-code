@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import type { TestContext } from "node:test";
 import { processRunner } from "../../src/core/exec.ts";
 import { inspectCheckout } from "../../src/harness/git.ts";
-import { sourceHash, type Evidence, type Plan, type WorkflowV2 } from "../../src/harness/model.ts";
+import { sourceHash, type Evidence, type Plan, type Workflow, type WorkflowV2 } from "../../src/harness/model.ts";
 import { createWorkflow, transition } from "../../src/harness/state.ts";
 import { updateWorkflow } from "../../src/harness/store.ts";
 import { DEVELOPMENT_ANCHOR } from "../../src/tui/development-session.ts";
@@ -18,6 +18,14 @@ import type { FoundationsBlock } from "../../src/harness/foundations.ts";
 import type { LifecyclePorts } from "../../src/tui/development-lifecycle.ts";
 
 export const autoContinuity = { entry: "auto", review: "auto", fix: "auto", land: "auto", ship: "auto" } as const;
+/** Los ids de la ronda post-PR en curso, en el orden en que la agrupó el host. */
+export function roundFindingIds(state: Workflow): string[] {
+ const round = state.version === 2 && state.lifecycle.status === "enabled" ? state.lifecycle.corrections?.at(-1) : undefined;
+ if (!round) throw new Error("No hay ronda post-PR");
+ return round.findings.map(f => f.id);
+}
+/** verified de una ronda post-PR en la que el corrector corrigió cada hallazgo, como lo declara ante el host. */
+export const correctedAll = (state: Workflow) => ({ action: "verified", findings: roundFindingIds(state).map(id => ({ id, disposition: "corrected" })) });
 export async function continuityFixture(t: TestContext, options: {
  repo?: string; historical?: boolean; change?: (block: LifecycleConfig) => void; background?: (work: Promise<void>) => void;
  /** Riesgo de la receta aprobada; por defecto bajo. */

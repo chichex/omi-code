@@ -22,12 +22,15 @@ import { decidesAlone, type ProcessRules } from "../harness/process-rules.ts";
 import { assumable } from "../harness/state.ts";
 import { effectiveRules } from "./development-foundations.ts";
 import { SINGLE_PR_REJECTED, singlePrPlanning, singlePrRequired } from "./development-single-pr.ts";
+import { registerVerified } from "./development-correction-verified.ts";
 
 const ActionSchema = Type.Object({
 	action: Type.Union([Type.Literal("status"), Type.Literal("explored"), Type.Literal("inferences"), Type.Literal("ask"), Type.Literal("planned"), Type.Literal("diagnosed"), Type.Literal("specified"), Type.Literal("approve"), Type.Literal("step"), Type.Literal("verified"), Type.Literal("retry"), Type.Literal("amend"), Type.Literal("pause"), Type.Literal("refresh"), Type.Literal("publish"), Type.Literal("stack"), Type.Literal("agreed")]),
 	exploration: Type.Optional(ExplorationSchema), inferences: Type.Optional(Type.Array(InferenceInputSchema, { maxItems: 100 })), plan: Type.Optional(PlanSchema), spec: Type.Optional(SpecSchema),
 	id: Type.Optional(text(100)), cause: Type.Optional(text()), reproduction: Type.Optional(text(100)), size: Type.Optional(Type.Union([Type.Literal("small"), Type.Literal("large")])), reason: Type.Optional(text()),
 	quote: Type.Optional(text(2000)), agreement: Type.Optional(text(2000)), replan: Type.Optional(Type.Boolean()),
+	// verified de una ronda post-PR: cada hallazgo de la ronda, corregido o refutado con su motivo. El host lo valida.
+	findings: Type.Optional(Type.Array(Type.Object({ id: text(256), disposition: Type.Union([Type.Literal("corrected"), Type.Literal("refuted")]), reason: Type.Optional(Type.String({ maxLength: 2000 })) }, { additionalProperties: false }), { maxItems: 1000 })),
 }, { additionalProperties: false });
 const CheckSchema = Type.Object({ kind: Type.Union([Type.Literal("setup"), Type.Literal("reproduction"), Type.Literal("red"), Type.Literal("green"), Type.Literal("verification"), Type.Literal("gate")]), command: text(8192), stepId: Type.Optional(text(32)), caseId: Type.Optional(text(32)), timeoutSeconds: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_CHECK_TIMEOUT_SECONDS })) }, { additionalProperties: false });
 const CommitSchema = Type.Object({ stepId: text(32), message: text(300), paths: Type.Array(text(8192), { maxItems: 100 }) }, { additionalProperties: false });
@@ -75,7 +78,7 @@ async function currentExploration(session: DevelopmentSession, ctx: ExtensionCon
 export function registerDevelopmentTools(pi: ExtensionAPI, session: DevelopmentSession): void {
 	pi.registerTool({
 		name: "omi_workflow", label: "Desarrollo: flujo", defaultActive: false, exposure: "model-only", executionMode: "sequential", parameters: ActionSchema,
-		description: `Avanza el harness de desarrollo activo. Explorar, resolver inferencias, receta, diagnóstico/spec, aprobación (humana o de Foundations), pasos, verificar y PR draft. amend corrige sin gastar vuelta un D o un gate rojo, o un aviso de un lente (hasta ${MAX_AMENDS} por vuelta); retry abre otra vuelta y es para un blocker de security, o para un rojo cuando ya no quedan amend; el host frena solo al agotar los retry. No acepta evidencia ni aprobaciones declaradas por el modelo. status consulta y dice la vuelta, los retry que quedan y los amends. pause frena hasta una persona: es sólo para lo que nadie puede decidir ahora mismo o para una salida que la persona toma con un comando, nombrado en reason; una decisión se pregunta en la TUI, y nunca se pausa por contar vueltas. stack actualiza un stack de PRs publicado (merge y push normal; pide el sí sólo con push_pr: ask). agreed registra un acuerdo de alcance: sin quote, OMI le pide el sí a la persona en la TUI; con quote, la cita textual de su mensaje del chat (OMI la verifica). start/resume son comandos humanos /omi-work.`,
+		description: `Avanza el harness de desarrollo activo. Explorar, resolver inferencias, receta, diagnóstico/spec, aprobación (humana o de Foundations), pasos, verificar y PR draft. amend corrige sin gastar vuelta un D o un gate rojo, o un aviso de un lente (hasta ${MAX_AMENDS} por vuelta); retry abre otra vuelta y es para un blocker de security, o para un rojo cuando ya no quedan amend; el host frena solo al agotar los retry. No acepta evidencia ni aprobaciones declaradas por el modelo. En una ronda de corrección post-PR, verified lleva findings: cada id de la ronda una vez, corrected o refuted con reason; refutar todo sin commit cierra la ronda sin push. status consulta y dice la vuelta, los retry que quedan y los amends. pause frena hasta una persona: es sólo para lo que nadie puede decidir ahora mismo o para una salida que la persona toma con un comando, nombrado en reason; una decisión se pregunta en la TUI, y nunca se pausa por contar vueltas. stack actualiza un stack de PRs publicado (merge y push normal; pide el sí sólo con push_pr: ask). agreed registra un acuerdo de alcance: sin quote, OMI le pide el sí a la persona en la TUI; con quote, la cita textual de su mensaje del chat (OMI la verifica). start/resume son comandos humanos /omi-work.`,
 		promptSnippet: "Registrar el trabajo de desarrollo y su receta; pedir decisiones y permisos humanos",
 		async execute(_id, input, signal, _onUpdate, ctx) {
 			if (input.action === "status") return result(session, ctx);
@@ -122,9 +125,7 @@ export function registerDevelopmentTools(pi: ExtensionAPI, session: DevelopmentS
 				case "approve": await currentExploration(session, ctx); await session.approve(ctx, signal); terminate = session.state?.phase === "approve"; break;
 				case "step": await session.apply({ type: "step_started", id: checked(text(100), input.id) }, ctx); break;
 				case "verified": {
-					const snapshot = await inspectCheckout(session.current(ctx).checkout, session.runner, signal);
-					if (!snapshot.clean) throw new Error("Verificar requiere el cambio commiteado y limpio");
-					await session.apply({ type: "verified", fingerprint: snapshot.fingerprint }, ctx);
+					await registerVerified(session, ctx, input.findings, signal);
 					const verified = session.current(ctx);
 					if (verified.version === 2 && verified.lifecycle.status === "enabled") {
 						await session.continuity.advance(ctx);

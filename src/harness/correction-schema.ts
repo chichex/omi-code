@@ -7,8 +7,14 @@ const hash = Type.String({ pattern: "^[a-f0-9]{64}$" });
 export const CorrectionProposalSchema = Type.Object({ operationId: text, findingIds: Type.Array(text, { minItems: 1, maxItems: 1000, uniqueItems: true }),
  // decided: OMI decidió corregir sola porque Foundations dice Dudas = decidir solo (#115); exige su autoridad host.
  scope: Type.Object({ source: Type.Enum(["person", "policy", "decided"]), scopeHash: hash, withinScope: Type.Boolean(), risk: Type.Enum(["low", "high", "unknown"]), authorityHash: Type.Optional(hash) }, closed), at: text }, closed);
+/** Lo que el corrector declaró de cada hallazgo de la ronda al marcar verified. refuted lleva su motivo. Es su palabra, no
+ * evidencia: el host nunca lo convierte en refuted-with-evidence. */
+export const DeclaredFindingSchema = Type.Object({ id: text, disposition: Type.Enum(["corrected", "refuted"]), reason: Type.Optional(Type.String({ minLength: 1, maxLength: 2000, pattern: "\\S" })) }, closed);
+export type DeclaredFinding = Static<typeof DeclaredFindingSchema>;
 const fields = { operationId: text, subjectId: text, findings: Type.Array(Type.Object({ id: text, hash, sequence: Type.Integer({ minimum: 1 }), dispositionSequence: Type.Integer({ minimum: 1 }) }, closed), { minItems: 1, maxItems: 1000 }),
- startHead: sha, startFingerprint: hash, scopeHash: hash, scopeSource: Type.Enum(["person", "policy", "decided"]), authorityHash: Type.Optional(hash), evidenceOffset: Type.Integer({ minimum: 0, maximum: 1000 }), reviewOffset: Type.Integer({ minimum: 0, maximum: 100 }), at: text };
+ startHead: sha, startFingerprint: hash, scopeHash: hash, scopeSource: Type.Enum(["person", "policy", "decided"]), authorityHash: Type.Optional(hash), evidenceOffset: Type.Integer({ minimum: 0, maximum: 1000 }), reviewOffset: Type.Integer({ minimum: 0, maximum: 100 }), at: text,
+ // Opcional: una ronda guardada por una versión anterior no lo tiene y se cierra como antes, con todo corregido.
+ declared: Type.Optional(Type.Array(DeclaredFindingSchema, { minItems: 1, maxItems: 1000 })) };
 const verified = { stepId: text, newSubjectId: text, head: sha, fingerprint: hash };
 export const CorrectionRoundSchema = Type.Union([
  Type.Object({ ...fields, status: Type.Literal("planned") }, closed),

@@ -2,6 +2,7 @@
 // No ejecuta ni acredita nada; un legacy en done sigue siendo «PR draft abierto», nunca una entrega.
 import type { Workflow } from "./model.ts";
 import { lifecycleFindingBlocks } from "./lifecycle-state.ts";
+import { roundSettled } from "./correction-round.ts";
 import { currentContinuityPause } from "./continuity-pause.ts";
 import { continuityPauseLine, continuityPauseText, stackUnsupportedText } from "./continuity-pause-text.ts";
 
@@ -39,7 +40,7 @@ export function lifecycleLines(state: Workflow): string[] {
  if (!pin) return ["Lifecycle sin configuración vigente: no se inician efectos."];
  const reviewed = reviewedSubject(s), checks = [...new Map(s.checks.filter(c => c.subjectId === reviewed).map(c => [c.externalId, c])).values()], passed = checks.filter(c => c.state === "success").length;
  const blocks = findingBlocks(s), corrected = s.ledger.length - blocks.length;
- const rounds = s.corrections ?? [], active = rounds.findLast(r => r.status !== "pushed" && r.status !== "failed");
+ const rounds = s.corrections ?? [], active = rounds.findLast(r => !roundSettled(r));
  const reviews = s.operations.filter(o => o.kind === "review"), lastReview = reviews.at(-1);
  const approval = s.approvals.findLast(a => a.subjectId === reviewed);
  const merge = s.merges?.at(-1);

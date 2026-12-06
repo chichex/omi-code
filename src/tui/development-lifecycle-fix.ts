@@ -22,6 +22,8 @@ import type { ChainConsent } from "./development-lifecycle-chain.ts";
 import { decideAlone } from "./development-autonomy.ts";
 import { findingItem, itemizedDetail } from "../harness/autonomy.ts";
 import { decidesAlone } from "../harness/process-rules.ts";
+import { closedWithoutCommit, SAME_HEAD_CLOSED, sameHeadClosed } from "../harness/correction-round.ts";
+import { noteRefutedFindings } from "./development-refuted-note.ts";
 export { reconcilePendingPush };
 
 /** Los hallazgos que /omi-work fix agrupa: sin una disposición del HEAD actual que los cierre. */
@@ -113,7 +115,7 @@ function riskNotice(state: WorkflowV2): string {
 export interface PushOptions { source: "manual" | "chain"; chain?: ChainConsent | undefined }
 async function push(session: DevelopmentSession, ctx: ExtensionContext, options: PushOptions): Promise<void> {
 	const { state, s } = enabledWork(session, ctx), subject = currentSubject(s), client = githubClient(session, state), signal = session.lifecycle.signal, chain = options.chain;
-	const round = s.corrections?.findLast(r => r.status === "verified"); if (!round || round.status !== "verified") throw new Error("No hay una corrección verificada para publicar");
+	const round = s.corrections?.findLast(r => r.status === "verified" && !closedWithoutCommit(r)); if (!round || round.status !== "verified") throw new Error("No hay una corrección verificada para publicar");
 	await assertNoForeignHead(client, subject, s, round, signal);
 	const intent = newIntent(s, "push");
 	// Continuidad no concede push. Consultar Foundations por separado y ligar la decisión a su autoridad.
@@ -177,7 +179,11 @@ export async function pushLifecycleCorrection(session: DevelopmentSession, ctx: 
 		const snap = await inspectCheckout(state.checkout, session.runner, session.lifecycle.signal), subject = currentSubject(s);
 		const input = { id: `pr:${subject.number}:${snap.head}`, repo: subject.repo, number: subject.number, branch: subject.branch, base: subject.base, headSha: snap.head, baseSha: subject.baseSha, contentHash: snap.fingerprint, mergedSha: null };
 		const observedGit = { clean: snap.clean, ancestor: await ancestor(session, state, round.startHead, snap.head) };
-		await session.update(ctx, saved => verifyPostPrCorrection(saved, round.operationId, input, observedGit, session.now()));
+		// Lo refutado no deja pasar más que Al rendirse; sin poder leer la regla, espera a una persona.
+		const giveUp = (await session.foundations.rules(ctx, state).catch(() => undefined))?.rendirse;
+		await session.update(ctx, saved => verifyPostPrCorrection(saved, round.operationId, input, observedGit, session.now(), giveUp));
+		// Lo que el corrector refutó queda anotado en el PR antes del push: es cierto con o sin push.
+		await noteRefutedFindings(session, ctx, round.operationId);
 	} else if (round?.status !== "verified") throw new Error("No hay una corrección verificada para publicar");
 	await push(session, ctx, options);
 }
@@ -189,6 +195,8 @@ export async function fixLifecycle(session: DevelopmentSession, ctx: ExtensionCo
 	if (round?.status === "coding" || round?.status === "verified") { await pushLifecycleCorrection(session, ctx, options); return false; }
 	if (round) throw new Error(`Ronda de corrección ${round.status} sin reserva vigente: reconciliar antes de otra.`);
 	if (s.stage !== "review") throw new Error(`Las correcciones parten de Review; ahora: ${s.stage}.`);
+	// Antes de preguntar «Corregir»: sobre el HEAD de una ronda cerrada sin commit no se puede abrir otra.
+	if (sameHeadClosed(s.corrections?.at(-1), s.currentSubject)) throw new Error(SAME_HEAD_CLOSED);
 	const found = pending(s);
 	if (!found.length) { ctx.ui.notify("No hay hallazgos pendientes para corregir.", "info"); return false; }
 	// Auto no transforma hallazgos repetidos en un permiso humano implícito ni abre un diálogo de disposición.

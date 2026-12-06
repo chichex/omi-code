@@ -5,10 +5,13 @@ import { parseWorkflow, MAX_STEPS, MAX_HISTORY, type WorkflowV2 } from "./model.
 import { isApproved, recipeApprovalHash, successful } from "./state.ts";
 import { lifecycleAssert } from "./lifecycle-invariants.ts";
 import { acceptedRisksFor, unacceptedBlockers } from "./security-blockers.ts";
-import { initializeLifecycle, bindLifecycleSubject, confirmLifecycleOperation, registerLifecycleEvidence, disposeLifecycleFinding } from "./lifecycle-state.ts";
+import { initializeLifecycle, bindLifecycleSubject, confirmLifecycleOperation, registerLifecycleEvidence, disposeLifecycleFinding, disposeLifecycleFindings } from "./lifecycle-state.ts";
 import { SubjectSchema, AdoptionSchema, type EnabledLifecycle } from "./lifecycle-state-schema.ts";
-import { CorrectionProposalSchema, type CorrectionRound } from "./correction-schema.ts";
+import { CorrectionProposalSchema, DeclaredFindingSchema, type CorrectionRound, type DeclaredFinding } from "./correction-schema.ts";
 import { lifecycleRef } from "./lifecycle-config.ts";
+import { declarationMatches, roundSettled, SAME_HEAD_CLOSED, sameHeadClosed } from "./correction-round.ts";
+import { refutedDisposition, roundNumber } from "./correction-findings.ts";
+import type { GiveUpRule } from "./process-rules.ts";
 function requireCurrentGroup(s: EnabledLifecycle, round: CorrectionRound): void {
  for (const ref of round.findings) {
   const f = s.ledger.find(f => f.id === ref.id), o = f?.observations.at(-1), d = f?.dispositions.at(-1);
@@ -44,7 +47,8 @@ function current(original: unknown) {
 }
 export function preparePostPrCorrection(original: unknown, input: unknown): WorkflowV2 {
  const { state, lifecycle, subject } = current(original); lifecycleAssert(Value.Check(CorrectionProposalSchema, input), "propuesta host inválida");
- lifecycleAssert(state.phase === "review" && lifecycle.stage === "review" && state.steps.every(s => s.status === "done") && !(lifecycle.corrections ?? []).some(r => r.status !== "pushed" && r.status !== "failed"), "hay una corrección pendiente o no corresponde");
+ lifecycleAssert(state.phase === "review" && lifecycle.stage === "review" && state.steps.every(s => s.status === "done") && !(lifecycle.corrections ?? []).some(r => !roundSettled(r)), "hay una corrección pendiente o no corresponde");
+ lifecycleAssert(!sameHeadClosed(lifecycle.corrections?.at(-1), lifecycle.currentSubject), SAME_HEAD_CLOSED);
  // El riesgo bajo lo exige la política (el evaluador aislado). El sí de una persona acepta el riesgo de la receta, pero no
  // un alcance nuevo (2026-11-25: una receta de riesgo alto no podía corregirse ni con el sí de la persona).
  // Con Dudas = decidir solo (#115), OMI decide como lo haría la persona: firmado con la autoridad de esa regla.
@@ -70,7 +74,9 @@ export function activatePostPrCorrection(original: unknown, operationId: string,
  requireCurrentGroup(lifecycle, round);
  const next = Math.max(0, ...state.steps.map(s => Number(/^C(\d+)$/.exec(s.id)?.[1] ?? 0))) + 1, stepId = `C${next}`;
  lifecycleAssert(state.recipe && lifecycle.corrections, "falta receta/ronda");
- state.steps.push({ id: stepId, title: `Corrección post-PR #${subject.number} · ronda ${lifecycle.budget.roundsUsed}`, cases: state.recipe.cases.map(c => c.id), status: "pending", red: null, green: null, commit: null });
+ // El conteo, nunca el texto: un hallazgo es un dato del reviewer y el título se lee como parte del plan.
+ const count = round.findings.length;
+ state.steps.push({ id: stepId, title: `Corrección post-PR #${subject.number} · ronda ${lifecycle.budget.roundsUsed} · ${count} hallazgo${count === 1 ? "" : "s"}`, cases: state.recipe.cases.map(c => c.id), status: "pending", red: null, green: null, commit: null });
  // Pasa de ronda lo que vale sobre el HEAD del PR: lo aceptado sobre él y lo que su revisión repite como aceptado. Lo demás
  // ya no lo marca security en lo que se mergea. Sin esto, con el PR adoptado (sin retry ni refresh) las rondas llenaban el
  // tope de MAX_ACCEPTED_RISKS sin salida.
@@ -95,7 +101,60 @@ function carryResolved(original: EnabledLifecycle, round: CorrectionRound, subje
  }
  return changed;
 }
-export function verifyPostPrCorrection(original: unknown, operationId: string, input: unknown, observedGit: unknown, at: string): WorkflowV2 {
+/** Cómo queda cada hallazgo de la ronda en `subjectId`, en un lote. Corregido sólo lo declarado corregido, con `evidence`;
+ * sin declaración (una ronda guardada por una versión anterior), todos corregidos, como antes. Un refutado queda diferido
+ * o human-required según Al rendirse (`giveUp`; sin regla legible, lo más estricto): ver refutedNeedsPerson. La palabra del
+ * corrector nunca es evidencia: no queda corrected ni refuted-with-evidence. Queda en el HEAD de la ronda. */
+function roundDispositions(s: EnabledLifecycle, round: CorrectionRound, subjectId: string, evidence: string | null, giveUp: GiveUpRule | undefined, at: string) {
+ lifecycleAssert(!round.declared || declarationMatches(round, round.declared), "la declaración del corrector no cubre la ronda");
+ const number = roundNumber(s, round);
+ return round.findings.map(ref => {
+  const declared = round.declared?.find(d => d.id === ref.id), base = { findingId: ref.id, subjectId, observationHash: ref.hash, at };
+  if (declared?.disposition !== "refuted") {
+   lifecycleAssert(evidence, "corregido sin el commit verificado de la ronda");
+   return { ...base, status: "corrected" as const, evidenceIds: [evidence], reason: "TDD y todos los D verificados sobre el commit de corrección" };
+  }
+  const severity = s.ledger.find(f => f.id === ref.id)?.observations[ref.sequence - 1]?.severity ?? "unknown";
+  return { ...base, ...refutedDisposition(severity, declared.reason ?? "", number, giveUp), evidenceIds: [] };
+ });
+}
+/** Guarda lo que el corrector declaró de cada hallazgo de la ronda en coding: corrected o refuted con motivo. No dispone
+ * nada: lo hace verificar la ronda (o cerrarla sin commit). Mientras siga en coding, otra declaración reemplaza la anterior. */
+export function declarePostPrCorrection(original: unknown, operationId: string, declared: unknown): WorkflowV2 {
+ const { state, lifecycle } = current(original), index = lifecycle.corrections?.findIndex(r => r.operationId === operationId) ?? -1, round = lifecycle.corrections?.[index];
+ lifecycleAssert(round?.status === "coding" && lifecycle.corrections, "sólo se declara sobre la ronda en curso (coding)");
+ const entries = Array.isArray(declared) && declared.every(d => Value.Check(DeclaredFindingSchema, d)) ? declared as DeclaredFinding[] : [];
+ lifecycleAssert(entries.length && declarationMatches(round, entries), "declaración del corrector que no cubre la ronda o refuted sin motivo");
+ lifecycle.corrections[index] = { ...round, declared: structuredClone(entries) };
+ return parseWorkflow(JSON.stringify(state));
+}
+const ObservedCheckoutSchema = Type.Object({ head: Type.String(), fingerprint: Type.String(), clean: Type.Boolean() }, { additionalProperties: false });
+/** El corrector refutó todos los hallazgos y no hay nada que commitear: cierra la ronda sin HEAD nuevo ni push. Cada
+ * refutado queda dispuesto en el HEAD actual; la operación de corrección cierra como exitosa sobre el mismo sujeto y la
+ * ronda queda verificada sobre él (closedWithoutCommit). Cuenta en corrections.maxRounds: se reservó al abrirla.
+ * `giveUp`: Al rendirse de Foundations; sin regla legible, todo lo refutado espera a una persona. */
+export function closeRefutedPostPrCorrection(original: unknown, operationId: string, observed: unknown, at: string, giveUp?: GiveUpRule): WorkflowV2 {
+ const { state, lifecycle, subject } = current(original), index = lifecycle.corrections?.findIndex(r => r.operationId === operationId) ?? -1, round = lifecycle.corrections?.[index];
+ lifecycleAssert(round?.status === "coding" && round.scopeHash === recipeApprovalHash(state) && ["implement", "verify"].includes(state.phase) && lifecycle.stage === "corrections", "no hay una ronda en curso para cerrar");
+ requireCurrentGroup(lifecycle, round);
+ const declared = round.declared ?? [];
+ lifecycleAssert(declared.length && declared.every(d => d.disposition === "refuted") && declarationMatches(round, declared), "cerrar sin commit exige refutar cada hallazgo de la ronda, con su motivo");
+ lifecycleAssert(Value.Check(ObservedCheckoutSchema, observed) && observed.clean, "sin commit, el checkout tiene que estar limpio: deshacé los cambios o commitealos con rojo y verde");
+ const step = state.steps.find(s => s.id === round.stepId);
+ lifecycleAssert(step && step.status !== "done" && observed.head === round.startHead && round.startHead === subject.headSha && observed.fingerprint === round.startFingerprint && round.startFingerprint === subject.contentHash, "sin commit, el HEAD tiene que seguir en el del PR y el C de la ronda sin commit");
+ const op = lifecycle.operations.find(o => o.id === operationId);
+ lifecycleAssert(op?.kind === "correction" && op.status === "pending" && op.subjectId === subject.id && lifecycle.corrections, "ronda/operación ya finalizada");
+ let changed = confirmLifecycleOperation(lifecycle, { operationId, correlationId: op.correlationId, subjectId: op.subjectId, targetId: null, verifiedSubjectId: subject.id, externalId: `refuted:${subject.headSha}`, outcome: "succeeded", at });
+ changed = disposeLifecycleFindings(changed, roundDispositions(changed, round, subject.id, null, giveUp, at));
+ lifecycleAssert(changed.corrections, "ronda perdida");
+ changed.corrections[index] = { ...round, status: "verified", newSubjectId: subject.id, head: subject.headSha, fingerprint: subject.contentHash };
+ changed.stage = "review"; state.lifecycle = changed; state.phase = "review";
+ // El C de la ronda queda hecho sobre el mismo HEAD: no hubo commit y el título lo dice.
+ step.status = "done"; step.commit = subject.headSha; step.title = `${step.title} · sin commit: refutó todo`;
+ return finish(state, `Ronda cerrada sin commit: el corrector refutó los ${round.findings.length} hallazgos; no hay push`, at);
+}
+/** `giveUp`: Al rendirse de Foundations, para lo que el corrector refutó; sin regla legible, espera a una persona. */
+export function verifyPostPrCorrection(original: unknown, operationId: string, input: unknown, observedGit: unknown, at: string, giveUp?: GiveUpRule): WorkflowV2 {
  const { state, lifecycle, subject } = current(original); lifecycleAssert(Value.Check(SubjectSchema, input) && Value.Check(VerifiedGitSchema, observedGit), "snapshot Git de corrección inválido");
  const index = lifecycle.corrections?.findIndex(r => r.operationId === operationId) ?? -1, round = lifecycle.corrections?.[index];
  lifecycleAssert(round?.status === "coding" && round.scopeHash === recipeApprovalHash(state) && state.phase === "pr" && observedGit.clean && observedGit.ancestor, "falta verificar código actual/ancestría limpia");
@@ -108,7 +167,7 @@ export function verifyPostPrCorrection(original: unknown, operationId: string, i
  const op = changed.operations.find(o => o.id === operationId); lifecycleAssert(op?.status === "pending" && changed.corrections, "ronda/operación ya finalizada");
  changed = confirmLifecycleOperation(changed, { operationId, correlationId: op.correlationId, subjectId: op.subjectId, targetId: null, verifiedSubjectId: input.id, externalId: `commit:${input.headSha}`, outcome: "succeeded", at });
  changed = registerLifecycleEvidence(changed, { id: `verification:${operationId}`, subjectId: input.id, operationId, kind: "verification", outcome: "pass", at });
- for (const finding of round.findings) changed = disposeLifecycleFinding(changed, { findingId: finding.id, subjectId: input.id, observationHash: finding.hash, status: "corrected", evidenceIds: [`verification:${operationId}`], reason: "TDD y todos los D verificados sobre el commit de corrección", at });
+ changed = disposeLifecycleFindings(changed, roundDispositions(changed, round, input.id, `verification:${operationId}`, giveUp, at));
  changed = carryResolved(changed, round, input.id, `verification:${operationId}`, at);
  lifecycleAssert(changed.corrections, "ronda perdida"); changed.corrections[index] = { ...round, status: "verified", newSubjectId: input.id, head: input.headSha, fingerprint: input.contentHash };
  state.lifecycle = changed; return finish(state, "Corrección verificada; falta permiso de push independiente al mismo PR", at);
