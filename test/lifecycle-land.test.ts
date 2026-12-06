@@ -391,6 +391,26 @@ test("Lectura Land incompleta: la causa no lleva rutas absolutas, tokens ni cont
  for (const leak of ["/home/ada", "ghp_", "github_pat_", "C:\\Users", "\u001b"]) assert.ok(!result.reason.includes(leak), `sin ${JSON.stringify(leak)}: ${result.reason}`);
  assert.ok(result.reason.length < 400, `corta: ${result.reason.length}`);
 });
+// Credenciales con otra forma: el valor entero sale, con `-` y `_`. Un SHA de commit sin `token`/`Bearer` delante queda:
+// los mensajes los citan. Ej.: «GITHUB_TOKEN=abc123» → «GITHUB_TOKEN=<token>»; «HEAD 0123…» sigue igual.
+const sha40 = "0123456789abcdef0123456789abcdef01234567";
+for (const [message, leaks, kept] of [
+ ["falló con Bearer abc123def456-ghi_789 al leer", ["abc123def456", "ghi_789"], ["falló con Bearer", "al leer"]],
+ ["Authorization: Basic dXNlcjpwYXNzd29yZA== rechazado", ["dXNlcjpwYXNzd29yZA"], ["Authorization", "rechazado"]],
+ ["Authorization: bearer s3cr3t-valor", ["s3cr3t-valor", "s3cr3t"], ["Authorization"]],
+ ["env GITHUB_TOKEN=abc123 sin permiso", ["abc123"], ["GITHUB_TOKEN", "sin permiso"]],
+ ["GH_TOKEN=gho-mitad_otra corta", ["gho-mitad", "mitad_otra", "otra"], ["GH_TOKEN", "corta"]],
+ ["MY_SECRET=hunter2 API_KEY=k3y-v4l DB_PASSWORD=p4ss_w0rd listo", ["hunter2", "k3y-v4l", "v4l", "p4ss_w0rd", "w0rd"], ["MY_SECRET", "API_KEY", "DB_PASSWORD", "listo"]],
+ [`remote: token ${sha40} inválido`, [sha40], ["remote: token", "inválido"]],
+ ["clave ghp_aaaa-bbbb y github_pat_cccc-dddd_eeee fin", ["aaaa", "bbbb", "cccc", "dddd", "eeee", "ghp_", "github_pat_"], ["clave", "fin"]],
+ [`el HEAD ${sha40} no es el adoptado`, [], [`el HEAD ${sha40} no es el adoptado`]],
+ [`compare/${sha40}...${"b".repeat(40)} sin token`, [], [`compare/${sha40}...${"b".repeat(40)}`, "sin token"]],
+] as const) test(`Lectura Land incompleta sanea credenciales: ${message.slice(0, 40)}`, async () => {
+ const result = await readGitHubLand(landGitHub().client, workflow(), landOptions(async () => { throw new Error(message); }));
+ assert.ok(result.status === "unknown");
+ for (const leak of leaks) assert.ok(!result.reason.includes(leak), `sin ${JSON.stringify(leak)}: ${result.reason}`);
+ for (const text of kept) assert.ok(result.reason.includes(text), `con ${JSON.stringify(text)}: ${result.reason}`);
+});
 
 test("claim Land bajo CAS es exclusivo y reload no reemite el PUT ni cambia cuerpo del PR", async t => {
  const directory = await realpath(await mkdtemp(join(tmpdir(), "omi-land-claim-"))); t.after(() => rm(directory, { recursive: true, force: true })); await mkdir(join(directory, ".git"));

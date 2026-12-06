@@ -38,11 +38,21 @@ export async function readGitHubLandProgress(client: GitHubReadClient, previous:
 }
 /** Por qué no se pudo leer, para la persona: corto, en una línea, sin rutas absolutas, tokens ni controles. Los errores de
  * `gh` y de Git pueden traer rutas o credenciales; acá sólo llegan textos propios, pero se sanea igual. Ej.: «GitHub
- * respondió HTTP 403», «el checkout tiene cambios sin commitear». */
+ * respondió HTTP 403», «el checkout tiene cambios sin commitear». Una credencial sale entera, con `-` y `_`:
+ * «GITHUB_TOKEN=abc» → «GITHUB_TOKEN=<token>», «Bearer x-y» → «Bearer <token>». Un SHA sin `token` delante queda. */
+const VALUE = String.raw`(?:"[^"]*"|'[^']*'|[^\s"',;)]+)`;
+const CREDENTIALS: [RegExp, string][] = [
+ [new RegExp(String.raw`\bAuthorization\s*:\s*(?:(?:Bearer|Basic|token)\s+)?${VALUE}`, "gi"), "Authorization: <token>"],
+ [new RegExp(String.raw`\b(\w*(?:token|secret|key|password|passwd)\w*)\s*[=:]\s*${VALUE}`, "gi"), "$1=<token>"],
+ [new RegExp(String.raw`\b(Bearer)\s+${VALUE}`, "gi"), "$1 <token>"],
+ [/\b(Basic)\s+[A-Za-z0-9+/]{8,}=*/g, "$1 <token>"],
+ [/\b(token)\s+[\w-]{20,}/gi, "$1 <token>"],
+ [/(?:gh[opsur]_|github_pat_)[\w-]+/g, "<token>"],
+];
 function readCause(error: unknown): string {
  const raw = error instanceof GitHubReadError && error.status !== null ? `GitHub respondió HTTP ${error.status}` : error instanceof Error ? error.message : "";
- const clean = raw.replace(/^Lifecycle: /, "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")
-  .replace(/(?:gh[opsur]_|github_pat_)\w+/g, "<token>").replace(/(^|[\s"'(=:])(?:[A-Za-z]:\\|\/)[^\s"')]*/g, "$1<ruta>");
+ const unsafe = raw.replace(/^Lifecycle: /, "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
+ const clean = CREDENTIALS.reduce((text, [pattern, replacement]) => text.replace(pattern, replacement), unsafe).replace(/(^|[\s"'(=:])(?:[A-Za-z]:\\|\/)[^\s"')]*/g, "$1<ruta>");
  return shorten(clean, 200) || "error desconocido";
 }
 export async function readGitHubLand(client: GitHubReadClient, original: unknown, options: { signal: AbortSignal; runner?: Runner; snapshot?: () => Promise<CheckoutSnapshot> }): Promise<{ status: "observed"; facts: LandFacts } | { status: "unknown"; reason: string }> {
