@@ -157,8 +157,9 @@ test("aprobación: achicar debajo del mínimo suspende el sí aunque antes entra
 test("aprobación: el resumen empieza por el efecto, el destino y la identidad exacta, y dice qué no autoriza", () => {
 	const summary = approvalDocument(proposal()).sections[0]!; assert.equal(summary.id, "summary");
 	const [effect, destination, identity] = summary.lines.map((l) => l.text);
-	assert.match(effect!, /^Efecto: autoriza implementar los pasos C y sus commits locales; no hace push, merge, workflows ni deploy\.$/);
-	assert.match(destination!, /^Destino: rama improve\/issue-44 en \/tmp\/repo · sección del harness en el issue #44$/);
+	// Aprobar escribe en GitHub (la sección del harness en el issue): el efecto lo dice antes de enumerar lo que no hace.
+	assert.match(effect!, /^Efecto: autoriza implementar los pasos C y sus commits locales, y publica la sección del harness en el issue #44 de GitHub; no hace push, merge, workflows ni deploy\.$/);
+	assert.match(destination!, /^Destino: rama improve\/issue-44 en \/tmp\/repo \(local\) · issue #44 en GitHub \(sección del harness\)$/);
 	assert.match(identity!, /^Identidad: Issue #44 · Revisar recetas$/);
 	assert.ok(summary.lines.some((l) => /^Objetivo: Entender la propuesta antes de autorizar$/.test(l.text)), "lo demás del resumen sigue");
 });
