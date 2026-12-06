@@ -798,7 +798,9 @@ Son [preguntas en tanda](#preguntas-en-tanda), con las mismas teclas. Reglas de 
 | Land · qué puede mergear | Riesgo alto aunque haya avisos de seguridad | Riesgo alto aunque haya avisos de seguridad | — |
 | Ship · si falla | Fix-forward, si hay Ship configurado | Fix-forward, si hay Ship configurado | — |
 
-«Anotarlo en el PR»: antes de publicarlo, la decisión va en «Decisiones que tomó OMI» del cuerpo; después, en un comentario. Su primera línea es el marcador `<!-- omi-development:autonomy id=autonomy:N -->`: antes de comentar, OMI lo busca entre los comentarios de su cuenta y no lo repite. Dice qué pasó, la regla aplicada y el próximo paso, y lista un ítem por hallazgo con su nombre corto, severidad y una línea cortada en un espacio. Si no entran todos, el último dice cuántos faltan. Ejemplo:
+Ninguno toca quién revisa, los intentos, el método, los checks, el destino de Ship ni los modelos. Sin Intentos configurado, «Asumir que falló y repetir» repite una operación tantas veces como el «después» del bloque Intentos (las rondas post-PR, 2 por defecto). Con «Frenar» no repite ninguna, como siempre. Ejemplo: en un repo que nunca configuró Intentos, `f` → `2` → `1` muestra «Intentos: 3 antes / 2 después · sin reintentos de operaciones → 3 antes / 2 después».
+
+«Anotarlo en el PR»: antes de publicarlo, la decisión va en «Decisiones que tomó OMI» del cuerpo; después, en un comentario. Su primera línea es el marcador `<!-- omi-development:autonomy id=autonomy:N -->`: antes de comentar, OMI lo busca entre los comentarios de su cuenta y no lo repite. Dice qué pasó, la regla aplicada y el próximo paso, y lista un ítem por hallazgo (nombre corto, severidad y una línea cortada en un espacio) o por pregunta de `omi_ask` (con su recomendada). Si no entran todos, el último dice cuántos faltan. Ejemplo:
 
 ```md
 **OMI decidió sola** · Intentos agotados
@@ -810,8 +812,6 @@ Son [preguntas en tanda](#preguntas-en-tanda), con las mismas teclas. Reglas de 
   - land-confirm-check-states · alta · En la confirmación de Land, cualquier estado de check distinto de…
   - y 2 más
 ```
-
-Ninguno toca quién revisa, los intentos, el método, los checks, el destino de Ship ni los modelos. Sin Intentos configurado, «Asumir que falló y repetir» repite una operación tantas veces como el «después» del bloque Intentos (las rondas post-PR, 2 por defecto). Con «Frenar» no repite ninguna, como siempre. Ejemplo: en un repo que nunca configuró Intentos, `f` → `2` → `1` muestra «Intentos: 3 antes / 2 después · sin reintentos de operaciones → 3 antes / 2 después».
 
 #### Dudas por etapa
 
