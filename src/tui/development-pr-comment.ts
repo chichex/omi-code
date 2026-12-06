@@ -25,14 +25,20 @@ export async function markedByOmi(session: CommentSession, cwd: string, repo: st
 	} catch { return undefined; }
 }
 /** El plazo inyectado, si es un entero de 0 al tope de un timer; si no (negativo, NaN, enorme), el de siempre.
- * Ej.: -1 o NaN → 15 000 ms. Sin esto, AbortSignal.timeout tiraba RangeError y cortaba la cadena. */
+ * Ej.: -1 o NaN → 15 000 ms, no el 1 ms con aviso que pondría setTimeout. */
 const postTimeout = (ms: number | undefined): number => ms !== undefined && Number.isInteger(ms) && ms >= 0 && ms <= 2_147_483_647 ? ms : COMMENT_POST_TIMEOUT_MS;
-/** Publica `body` en el PR. true sólo si GitHub lo confirmó; un error o el plazo vencido dan false. Nunca lanza. */
+/** Publica `body` en el PR. true sólo si GitHub lo confirmó; un error o el plazo vencido dan false. Nunca lanza.
+ * El plazo es un setTimeout común, que mantiene vivo el proceso, y no AbortSignal.timeout: ese timer es unref y, sin otro
+ * handle, el proceso podía terminar con el POST pendiente (en Node 22, node:test cortaba así el archivo). Se limpia en
+ * finally: un POST que termina antes no deja el timer colgado. */
 export async function postComment(session: CommentSession, cwd: string, repo: string, number: number, body: string): Promise<boolean> {
+	const deadline = new AbortController();
+	const timer = setTimeout(() => deadline.abort(new DOMException("Venció el plazo del comentario", "TimeoutError")), postTimeout(session.commentTimeoutMs));
 	try {
-		const signal = AbortSignal.any([session.lifecycle.signal, AbortSignal.timeout(postTimeout(session.commentTimeoutMs))]);
+		const signal = AbortSignal.any([session.lifecycle.signal, deadline.signal]);
 		const result = await (session.githubRunner ?? session.runner).run("gh", ["api", "--hostname", "github.com", "--method", "POST", `repos/${repo}/issues/${number}/comments`, "--input", "-"],
 			{ cwd, input: JSON.stringify({ body }), env: GH_ENV, signal });
 		return result.code === 0;
 	} catch { return false; }
+	finally { clearTimeout(timer); }
 }

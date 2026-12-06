@@ -89,7 +89,7 @@ export async function developmentFixture(t: TestContext, options: { kb?: KbClien
 		if (command !== "gh") return processRunner.run(command, args, options);
 		const answered = github?.(args, options?.input);
 		// hang: un `gh` colgado. Nunca responde; sólo el abort de su signal lo corta, como processRunner al matar el hijo.
-		if (answered?.hang) return new Promise<never>((_resolve, reject) => { const signal = options?.signal; signal?.addEventListener("abort", () => reject(signal.reason), { once: true }); });
+		if (answered?.hang) return new Promise<never>((_resolve, reject) => { const signal = options?.signal; if (signal?.aborted) reject(signal.reason); signal?.addEventListener("abort", () => reject(signal.reason), { once: true }); });
 		if (answered) return { code: answered.code ?? 0, stdout: answered.stdout, stderr: "" };
 		let data: unknown = {};
 		if (args[0] === "issue" && args[1] === "list") data = [{ number: 41, title: "Antecedente cerrado", url: `https://github.com/${repo}/issues/41`, state: "CLOSED" }];

@@ -135,7 +135,7 @@ test("notePendingAutonomy: un POST que nunca responde vence el plazo, avisa y de
 	const reads = github(() => ({ status: 200, body: [] }));
 	let post: AbortSignal | undefined;
 	const hung: Runner = { run: (command, args, options) => args[args.indexOf("--method") + 1] !== "POST" ? reads.runner.run(command, args, options)
-		: new Promise((_resolve, reject) => { const signal = options?.signal; post = signal; signal?.addEventListener("abort", () => reject(signal.reason), { once: true }); }) };
+		: new Promise((_resolve, reject) => { const signal = options?.signal; post = signal; if (signal?.aborted) reject(signal.reason); signal?.addEventListener("abort", () => reject(signal.reason), { once: true }); }) };
 	const started = Date.now();
 	const kept = await note(prWith("rounds-exhausted"), hung, 50);
 	assert.ok(Date.now() - started < 2000, `volvió en el plazo: ${Date.now() - started} ms`);
