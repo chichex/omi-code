@@ -2,7 +2,7 @@
 // se anota en un comentario del PR. Anotar no es un efecto que autorice nada: si GitHub falla, queda pendiente y se avisa.
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { autonomyNotice, markAutonomyNoted, recordAutonomy, type AutonomyInput } from "../harness/autonomy.ts";
+import { autonomyNotice, itemizedDetail, markAutonomyNoted, recordAutonomy, type AutonomyInput } from "../harness/autonomy.ts";
 import { autonomyComment } from "../harness/autonomy-markdown.ts";
 import { GitHubReadClient } from "../harness/lifecycle-github-read.ts";
 import { issueRepository, type Workflow, type WorkflowV2 } from "../harness/model.ts";
@@ -16,16 +16,17 @@ export const decidesNow = (rules: ProcessRules, state: Workflow): boolean => dec
 export const decideRule = (rules: ProcessRules): string => rules.dudas === "decidir_tras_receta" ? "Dudas = preguntar hasta aprobar la receta y decidir después, y la receta ya está aprobada" : "Dudas = decidir solo";
 const ASK_DECIDED = (rules: ProcessRules) => `No se preguntó: Foundations tiene ${decideRule(rules)}. Elegí la opción recomendada de cada pregunta, seguí con el flujo y dejá el motivo en la respuesta; OMI ya anotó la duda para el PR.`;
 const plain = (value: string) => value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim();
-/** Las preguntas de omi_ask con su recomendada (la primera opción), en una línea. El input todavía no se validó. */
+/** Las preguntas de omi_ask con su recomendada (la primera opción), una por ítem: el comentario del PR las lista. Antes
+ * iban en una línea unidas por « · ». El input todavía no se validó. Ej.: «- ¿Toco la config? (recomendada: No tocarla)». */
 function askedQuestions(input: Record<string, unknown>): string {
 	const questions: unknown[] = Array.isArray(input.questions) ? input.questions : [];
 	const lines = questions.flatMap((q) => {
 		if (!q || typeof q !== "object" || !("question" in q) || typeof q.question !== "string") return [];
 		const first: unknown = "options" in q && Array.isArray(q.options) ? q.options[0] : undefined;
 		const label = first && typeof first === "object" && "label" in first && typeof first.label === "string" ? ` (recomendada: ${first.label})` : "";
-		return [`${q.question}${label}`];
+		return [plain(`${q.question}${label}`)].filter(Boolean);
 	});
-	return plain(lines.join(" · ")) || "omi_ask sin preguntas legibles";
+	return lines.length ? itemizedDetail("El agente quiso preguntar con omi_ask.", lines.length === 1 ? "La pregunta:" : "Las preguntas:", lines) : "omi_ask sin preguntas legibles";
 }
 /** omi_ask con Dudas en decidir no frena a esperar a la persona: se rechaza con el motivo y la duda se anota con el freno
  * existente `pause` (el agente quería parar a preguntar), sin sumar frenos al esquema persistido. Fuera de un trabajo
