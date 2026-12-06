@@ -271,6 +271,21 @@ test("ledger registra A→B→A y cada transición de disposición sin reciclar 
  assert.equal(s.ledger[0]?.dispositions.at(-1)?.status, "refuted-with-evidence"); assert.deepEqual(life.lifecycleFindingBlocks(s), []);
 });
 
+// D: diferir en lote, con una sola validación del estado. Mismas reglas que una a una y en orden; si una es obsoleta, se rechaza todo.
+test("disposeLifecycleFindings da lo mismo que disponer una a una, también al repetir; con una obsoleta no aplica ninguna", () => {
+ let s = life.ingestLifecycleFinding(observed(), finding());
+ s = life.ingestLifecycleFinding(s, finding("finding2", "comment2"));
+ const state = s, dispose = (findingId: string, status = "deferred") => ({ findingId, subjectId: "head-1", observationHash: state.ledger.find(f => f.id === findingId)!.observations.at(-1)!.hash, status, evidenceIds: [], reason: "Severidad baja", at });
+ const batch = [dispose("finding1"), dispose("finding2"), dispose("finding2"), dispose("finding1", "human-required")];
+ const together = life.disposeLifecycleFindings(s, batch);
+ assert.deepEqual(together, batch.reduce((x, d) => life.disposeLifecycleFinding(x, d), s));
+ assert.deepEqual(together.ledger.map(f => f.dispositions.map(d => d.status)), [["deferred", "human-required"], ["deferred"]], "la repetida no se duplica");
+ const before = structuredClone(s);
+ assert.throws(() => life.disposeLifecycleFindings(s, [dispose("finding1"), { ...dispose("finding2"), observationHash: "0".repeat(64) }]), /obsoleto/);
+ assert.deepEqual(s, before, "el estado recibido no cambia");
+ assert.deepEqual(life.disposeLifecycleFindings(s, []), s, "sin disposiciones, el mismo estado");
+});
+
 test("trabajo activo de autorización consume tiempo y bloquea efecto al agotar presupuesto", async t => {
  const base = await stored(t); const block = { ...config(), budget: { ...config().budget, activeSeconds: 60 } };
  let s = life.applyLifecyclePin(ready(), pin(block)); s = life.checkpointLifecycleActivity(life.beginLifecycleActivity(s, "prev", owner), "prev", owner, 59000, "closed");

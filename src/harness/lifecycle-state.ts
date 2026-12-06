@@ -110,14 +110,25 @@ export function ingestLifecycleFinding(original: unknown, observed: unknown): En
  if (finding.observations.at(-1)?.hash === hash) return s;
  finding.observations.push({ ...content, at, hash, sequence: finding.observations.length + 1 }); return finish(s);
 }
-export function disposeLifecycleFinding(original: unknown, observed: unknown): EnabledLifecycle {
- const s = enabled(original); const disposition = checked(DispositionSchema, observed); const finding = s.ledger.find(f => f.id === disposition.findingId);
+/** Agrega la disposición sobre `s`, ya validado y clonado. false: es igual a la última del hallazgo y no agrega nada. */
+function applyDisposition(s: EnabledLifecycle, observed: unknown): boolean {
+ const disposition = checked(DispositionSchema, observed); const finding = s.ledger.find(f => f.id === disposition.findingId);
  lifecycleAssert(finding && disposition.subjectId === s.currentSubject && finding.observations.at(-1)?.hash === disposition.observationHash, "disposición de hallazgo/sujeto obsoleto");
  const stored = { ...disposition, observationSequence: finding.observations.length };
  const { at: _at, ...content } = stored;
  const last = finding.dispositions.at(-1);
- if (last) { const { at: _oldAt, ...old } = last; if (sameData(old, content)) return s; }
- finding.dispositions.push(stored); return finish(s);
+ if (last) { const { at: _oldAt, ...old } = last; if (sameData(old, content)) return false; }
+ finding.dispositions.push(stored); return true;
+}
+export function disposeLifecycleFinding(original: unknown, observed: unknown): EnabledLifecycle {
+ const s = enabled(original); return applyDisposition(s, observed) ? finish(s) : s;
+}
+/** Como disposeLifecycleFinding con cada una, en orden, pero valida el estado una vez y no por disposición: con 300 low de
+ * una Review, cada validación recorre el ledger entero. Si una es obsoleta, lanza y no queda ninguna. */
+export function disposeLifecycleFindings(original: unknown, observed: readonly unknown[]): EnabledLifecycle {
+ const s = enabled(original); let changed = false;
+ for (const item of observed) changed = applyDisposition(s, item) || changed;
+ return changed ? finish(s) : s;
 }
 /** Sólo bloqueos de hallazgos. Vacío no prueba checks, aprobación GitHub ni permiso de Land. */
 export function lifecycleFindingBlocks(original: unknown): string[] {
