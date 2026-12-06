@@ -5,7 +5,7 @@ import { parseWorkflow, MAX_STEPS, MAX_HISTORY, type WorkflowV2 } from "./model.
 import { isApproved, recipeApprovalHash, successful } from "./state.ts";
 import { lifecycleAssert } from "./lifecycle-invariants.ts";
 import { acceptedRisksFor, unacceptedBlockers } from "./security-blockers.ts";
-import { initializeLifecycle, bindLifecycleSubject, confirmLifecycleOperation, registerLifecycleEvidence, disposeLifecycleFinding } from "./lifecycle-state.ts";
+import { initializeLifecycle, bindLifecycleSubject, confirmLifecycleOperation, registerLifecycleEvidence, disposeLifecycleFinding, disposeLifecycleFindings } from "./lifecycle-state.ts";
 import { SubjectSchema, AdoptionSchema, type EnabledLifecycle } from "./lifecycle-state-schema.ts";
 import { CorrectionProposalSchema, DeclaredFindingSchema, type CorrectionRound, type DeclaredFinding } from "./correction-schema.ts";
 import { lifecycleRef } from "./lifecycle-config.ts";
@@ -99,12 +99,22 @@ function carryResolved(original: EnabledLifecycle, round: CorrectionRound, subje
  }
  return changed;
 }
-/** Un hallazgo que el corrector refutó: diferido con su motivo, o human-required si es critical o sin severidad. Su palabra
- * nunca es evidencia: no queda corrected ni refuted-with-evidence. */
-function disposeRefuted(s: EnabledLifecycle, ref: CorrectionRound["findings"][number], declared: DeclaredFinding, subjectId: string, round: number, at: string): EnabledLifecycle {
- const severity = s.ledger.find(f => f.id === ref.id)?.observations[ref.sequence - 1]?.severity ?? "unknown";
- const { status, reason } = refutedDisposition(severity, declared.reason ?? "", round);
- return disposeLifecycleFinding(s, { findingId: ref.id, subjectId, observationHash: ref.hash, status, evidenceIds: [], reason, at });
+/** Cómo queda cada hallazgo de la ronda en `subjectId`, en un lote. Corregido sólo lo declarado corregido, con `evidence`;
+ * sin declaración (una ronda guardada por una versión anterior), todos corregidos, como antes. Un refutado queda diferido
+ * con su motivo, o human-required si es critical o sin severidad: la palabra del corrector nunca es evidencia, así que no
+ * queda corrected ni refuted-with-evidence. Queda en el HEAD de la ronda y no se reabre en la siguiente. */
+function roundDispositions(s: EnabledLifecycle, round: CorrectionRound, subjectId: string, evidence: string | null, at: string) {
+ lifecycleAssert(!round.declared || declarationMatches(round, round.declared), "la declaración del corrector no cubre la ronda");
+ const number = roundNumber(s, round);
+ return round.findings.map(ref => {
+  const declared = round.declared?.find(d => d.id === ref.id), base = { findingId: ref.id, subjectId, observationHash: ref.hash, at };
+  if (declared?.disposition !== "refuted") {
+   lifecycleAssert(evidence, "corregido sin el commit verificado de la ronda");
+   return { ...base, status: "corrected" as const, evidenceIds: [evidence], reason: "TDD y todos los D verificados sobre el commit de corrección" };
+  }
+  const severity = s.ledger.find(f => f.id === ref.id)?.observations[ref.sequence - 1]?.severity ?? "unknown";
+  return { ...base, ...refutedDisposition(severity, declared.reason ?? "", number), evidenceIds: [] };
+ });
 }
 /** Guarda lo que el corrector declaró de cada hallazgo de la ronda en coding: corrected o refuted con motivo. No dispone
  * nada: lo hace verificar la ronda (o cerrarla sin commit). Mientras siga en coding, otra declaración reemplaza la anterior. */
@@ -132,8 +142,7 @@ export function closeRefutedPostPrCorrection(original: unknown, operationId: str
  const op = lifecycle.operations.find(o => o.id === operationId);
  lifecycleAssert(op?.kind === "correction" && op.status === "pending" && op.subjectId === subject.id && lifecycle.corrections, "ronda/operación ya finalizada");
  let changed = confirmLifecycleOperation(lifecycle, { operationId, correlationId: op.correlationId, subjectId: op.subjectId, targetId: null, verifiedSubjectId: subject.id, externalId: `refuted:${subject.headSha}`, outcome: "succeeded", at });
- const number = roundNumber(lifecycle, round);
- for (const finding of round.findings) changed = disposeRefuted(changed, finding, declared.find(d => d.id === finding.id)!, subject.id, number, at);
+ changed = disposeLifecycleFindings(changed, roundDispositions(changed, round, subject.id, null, at));
  lifecycleAssert(changed.corrections, "ronda perdida");
  changed.corrections[index] = { ...round, status: "verified", newSubjectId: subject.id, head: subject.headSha, fingerprint: subject.contentHash };
  changed.stage = "review"; state.lifecycle = changed; state.phase = "review";
@@ -154,15 +163,7 @@ export function verifyPostPrCorrection(original: unknown, operationId: string, i
  const op = changed.operations.find(o => o.id === operationId); lifecycleAssert(op?.status === "pending" && changed.corrections, "ronda/operación ya finalizada");
  changed = confirmLifecycleOperation(changed, { operationId, correlationId: op.correlationId, subjectId: op.subjectId, targetId: null, verifiedSubjectId: input.id, externalId: `commit:${input.headSha}`, outcome: "succeeded", at });
  changed = registerLifecycleEvidence(changed, { id: `verification:${operationId}`, subjectId: input.id, operationId, kind: "verification", outcome: "pass", at });
- // Corregido sólo lo que el corrector declaró corregido; lo refutado queda dispuesto en el HEAD nuevo y no se reabre. Sin
- // declaración (una ronda guardada por una versión anterior) vale «todos corregidos», como antes.
- lifecycleAssert(!round.declared || declarationMatches(round, round.declared), "la declaración del corrector no cubre la ronda");
- const number = roundNumber(lifecycle, round);
- for (const finding of round.findings) {
-  const declared = round.declared?.find(d => d.id === finding.id);
-  changed = declared?.disposition === "refuted" ? disposeRefuted(changed, finding, declared, input.id, number, at)
-   : disposeLifecycleFinding(changed, { findingId: finding.id, subjectId: input.id, observationHash: finding.hash, status: "corrected", evidenceIds: [`verification:${operationId}`], reason: "TDD y todos los D verificados sobre el commit de corrección", at });
- }
+ changed = disposeLifecycleFindings(changed, roundDispositions(changed, round, input.id, `verification:${operationId}`, at));
  changed = carryResolved(changed, round, input.id, `verification:${operationId}`, at);
  lifecycleAssert(changed.corrections, "ronda perdida"); changed.corrections[index] = { ...round, status: "verified", newSubjectId: input.id, head: input.headSha, fingerprint: input.contentHash };
  state.lifecycle = changed; return finish(state, "Corrección verificada; falta permiso de push independiente al mismo PR", at);

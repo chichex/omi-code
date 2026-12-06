@@ -4,21 +4,11 @@ import type { Workflow } from "./model.ts";
 import type { CorrectionRound, DeclaredFinding } from "./correction-schema.ts";
 import type { EnabledLifecycle } from "./lifecycle-state-schema.ts";
 import { currentCorrection } from "./execution-scope.ts";
+import { clipText } from "./words.ts";
 
-/** Tope del texto de cada hallazgo en las instrucciones del corrector. Van todos los ids; sólo se recorta el texto. */
+/** Tope del texto de cada hallazgo en las instrucciones del corrector. Van todos los ids; sólo se recorta el texto, en
+ * una palabra y con «…» (clipText conserva los saltos de línea). */
 export const FINDING_TEXT_MAX = 1500;
-/** Hasta `max` caracteres; si corta, lo hace en el último espacio y termina en «…». Conserva los saltos de línea.
- * Ej.: clipWords("uno dos tres", 9) → "uno dos…". Sólo una palabra más larga que `max` se corta por dentro. */
-export function clipWords(value: string, max: number): string {
- const text = value.trim();
- if (text.length <= max) return text;
- let cut = text.slice(0, max - 1);
- const space = cut.search(/\s\S*$/);
- if (space > 0) cut = cut.slice(0, space);
- // Un par sustituto (un emoji, por ejemplo) no queda partido.
- if (/[\ud800-\udbff]$/.test(cut)) cut = cut.slice(0, -1);
- return `${cut.trimEnd()}…`;
-}
 type Severity = EnabledLifecycle["ledger"][number]["observations"][number]["severity"];
 export interface CorrectionBrief { round: number; findings: { id: string; severity: Severity; text: string }[] }
 /** El número de la ronda: su lugar entre las rondas del PR, el mismo que muestra el progreso. */
@@ -34,7 +24,7 @@ export function correctionBrief(state: Workflow): CorrectionBrief | undefined {
  const s = state.lifecycle;
  return { round: roundNumber(s, round), findings: round.findings.map(ref => {
   const o = observed(s, ref);
-  return { id: ref.id, severity: o?.severity ?? "unknown", text: clipWords(o?.text ?? "", FINDING_TEXT_MAX) };
+  return { id: ref.id, severity: o?.severity ?? "unknown", text: clipText(o?.text ?? "", FINDING_TEXT_MAX) };
  }) };
 }
 /** La guía de la ronda. Nombra el bloque de datos; nunca copia el texto de un hallazgo. */
