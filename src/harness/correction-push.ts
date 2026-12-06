@@ -8,6 +8,7 @@ import { readWorkflow, updateWorkflow } from "./store.ts";
 import { lifecycleAssert, sameData } from "./lifecycle-invariants.ts";
 import { lifecycleRef } from "./lifecycle-config.ts";
 import { CorrectionPushRequestSchema, type CorrectionPushRequest } from "./correction-schema.ts";
+import { closedWithoutCommit } from "./correction-round.ts";
 import { PullSchema } from "./lifecycle-github-schema.ts";
 import { boundedGitHubRunner } from "./lifecycle-github-read.ts";
 import { fixedGitPush, originDestination, type RemoteBranch } from "./fixed-git-push.ts";
@@ -25,7 +26,8 @@ export const PUSH_READ_DELAYS: readonly number[] = [500, 1000, 2000, 4000];
 function context(original: unknown, operationId: string) {
  const state = parseWorkflow(JSON.stringify(original)); lifecycleAssert(state.lifecycle.status === "enabled" && state.pullRequest?.ownership === "adopted", "falta PR adoptado");
  const s = state.lifecycle, op = s.operations.find(o => o.id === operationId);
- const round = s.corrections?.find(r => ["verified", "pushed"].includes(r.status) && "newSubjectId" in r && r.newSubjectId === op?.subjectId);
+ // Una ronda cerrada sin commit no tiene nada que publicar: nunca es la de un push.
+ const round = s.corrections?.find(r => ["verified", "pushed"].includes(r.status) && !closedWithoutCommit(r) && "newSubjectId" in r && r.newSubjectId === op?.subjectId);
  lifecycleAssert(op?.kind === "push" && round && (round.status === "verified" || round.status === "pushed"), "push sin corrección verificada");
  const before = s.subjects.find(x => x.id === round.subjectId), after = s.subjects.find(x => x.id === round.newSubjectId);
  lifecycleAssert(before && after && !after.mergedSha && before.number === after.number && after.number === state.pullRequest.number && after.branch === state.checkout.branch && after.base === state.pullRequest.base, "sujeto/PR/rama ajenos o mergeados");

@@ -5,6 +5,7 @@ import type { EnabledLifecycle, LifecycleState } from "./lifecycle-state-schema.
 import type { SelectedPause } from "./continuity-pause.ts";
 import { stageOfOperation, unsettledOperation } from "./lifecycle-unsettled.ts";
 import { decidesAlone, keepsGoing, LEGACY_RULES, operationRetries, retriesUnreadable, type ProcessRules } from "./process-rules.ts";
+import { closedWithoutCommit } from "./correction-round.ts";
 
 export type ContinuityStage = keyof LifecycleContinuity;
 /** push publica la corrección ya verificada en el mismo PR; fix abre o confirma una ronda. Ambas son de la etapa fix. */
@@ -137,7 +138,8 @@ function reviewOrFix(input: ContinuityInput, s: EnabledLifecycle, config: Lifecy
 }
 function correction(input: ContinuityInput, s: EnabledLifecycle, config: LifecycleConfig): ContinuitySelection | null {
  const round = s.corrections?.at(-1);
- if (!round || round.status === "pushed") return null;
+ // Cerrada sin commit (el corrector refutó todo): no hay nada que publicar y la cadena sigue desde los hallazgos.
+ if (!round || round.status === "pushed" || closedWithoutCommit(round)) return null;
  if (round.status === "failed") return pause("correction-failed");
  if ((round.status === "coding" || round.status === "planned") && ["implement", "verify"].includes(input.workflow.phase)) {
   return { kind: "yield", reason: "correction-model" };

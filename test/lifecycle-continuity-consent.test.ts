@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
 import type { Workflow } from "../src/harness/model.ts";
-import { autoContinuity, continuityFixture, reacceptLifecycleConfig } from "./helpers/lifecycle-continuity.ts";
+import { autoContinuity, continuityFixture, correctedAll, reacceptLifecycleConfig } from "./helpers/lifecycle-continuity.ts";
 import { lifecycleConfig } from "./helpers/lifecycle.ts";
 
 const allAsk = { entry: "ask", review: "ask", fix: "ask", land: "ask", ship: "ask" } as const;
@@ -153,7 +153,7 @@ for (const pushMode of ["ask", "auto"] as const) {
   gh.inline.length = 0;
   gh.reviews.push({ id: 602, login: "ada", state: "APPROVED", commit_id: newHead, body: "" });
   const before = f.prompts.length;
-  await f.action({ action: "verified" });
+  await f.action(correctedAll(await f.state()));
   const push = dialogs(f, before);
   if (pushMode === "ask") {
    assert.deepEqual(push.map(d => d.title), ["Push de la corrección al PR #42"], "push_pr ask: el push absorbe la continuidad");

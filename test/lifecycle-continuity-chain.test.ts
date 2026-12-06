@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import type { Workflow } from "../src/harness/model.ts";
 import type { LifecycleConfig } from "../src/harness/lifecycle-schema.ts";
-import { autoContinuity, continuityFixture } from "./helpers/lifecycle-continuity.ts";
+import { autoContinuity, continuityFixture, correctedAll } from "./helpers/lifecycle-continuity.ts";
 
 type Fixture = Awaited<ReturnType<typeof continuityFixture>>;
 const enabled = (state: Workflow) => {
@@ -46,7 +46,7 @@ for (const maxRounds of [2, 1] as const) {
   // La Review del HEAD nuevo vuelve a ver el ya corregido y suma uno nuevo.
   gh.inline.push({ id: 502, body: "Falta el caso del valor 4", commit_id: newHead, path: "test.cjs", line: 1 });
   const before = f.prompts.length;
-  await f.action({ action: "verified" });
+  await f.action(correctedAll(await f.state()));
   const state = await f.state(), s = enabled(state);
   assert.equal(f.remote.pushed.get(f.checkout.branch), newHead, "verified publicó la corrección");
   assert.equal(asked(f, before, /^Ya corregidos: 1 hallazgo/), 1, "confirma el ya corregido una vez");
@@ -79,7 +79,7 @@ test("cadena con corrections auto y rondas agotadas: no pide «Corregir» ni lo 
  const newHead = await correct(fixture);
  // La Review del HEAD nuevo vuelve a ver el ya corregido y suma uno nuevo.
  gh.inline.push({ id: 502, body: "Falta el caso del valor 4", commit_id: newHead, path: "test.cjs", line: 1 });
- await f.action({ action: "verified" });
+ await f.action(correctedAll(await f.state()));
  const state = await f.state(), s = enabled(state);
  assert.equal(f.remote.pushed.get(f.checkout.branch), newHead, "verified publicó la corrección");
  assert.equal(reviews(state), 2, "la cadena revisó el HEAD nuevo");
@@ -99,7 +99,7 @@ for (const restored of [false, true] as const) {
   await f.command("fix");
   const newHead = await correct(fixture);
   gh.reviews.push({ id: 601, login: "ada", state: "APPROVED", commit_id: newHead, body: "" });
-  await f.action({ action: "verified" });
+  await f.action(correctedAll(await f.state()));
   await f.command("fix"); // push al mismo PR; la cadena revisa el HEAD nuevo y vuelve a ver el ya corregido
   let state = await f.state();
   assert.equal(f.remote.pushed.get(f.checkout.branch), newHead);
@@ -137,7 +137,7 @@ for (const continuity of [{ ...autoContinuity, fix: "manual", land: "manual" }, 
   await f.command("fix");
   assert.equal((await f.state()).phase, "implement", "la persona autorizó la ronda");
   const newHead = await correct(fixture);
-  await f.action({ action: "verified" });
+  await f.action(correctedAll(await f.state()));
   assert.notEqual(f.remote.pushed.get(f.checkout.branch), newHead, "con fix manual, verified no hace el push");
   const before = f.prompts.length;
   await f.command("fix");
@@ -163,7 +163,7 @@ test("/omi-work fix: «Ya corregidos» parcial con continuity.fix auto avisa que
   if (decline && /^Ya corregidos/.test(title)) { decline = false; return false; }
   return answer;
  };
- await f.action({ action: "verified" });
+ await f.action(correctedAll(await f.state()));
  const paused = pauseOf(await f.state());
  assert.deepEqual(paused && { reason: paused.reason, stage: paused.stage }, { reason: "declined", stage: "fix" });
  const before = f.messages.length, prompts = f.prompts.length;
@@ -190,7 +190,7 @@ test("/omi-work fix: «Ya corregidos» parcial con continuity.fix auto tras reca
   if (decline && /^Ya corregidos/.test(title)) { decline = false; return false; }
   return answer;
  };
- await f.action({ action: "verified" });
+ await f.action(correctedAll(await f.state()));
  // Recargar descarta la Review que esta sesión ingirió: la cadena no puede seguir sin ella.
  await f.emit("session_start", { reason: "reload" });
  const before = f.messages.length, prompts = f.prompts.length;
@@ -212,7 +212,7 @@ test("/omi-work fix: «Ya corregidos» parcial con continuity.fix manual sigue p
  await f.command("adopt");
  await f.command("fix");
  const newHead = await correct(fixture);
- await f.action({ action: "verified" });
+ await f.action(correctedAll(await f.state()));
  gh.inline.push({ id: 502, body: "Falta el caso del valor 4", commit_id: newHead, path: "test.cjs", line: 1 });
  await f.command("fix"); // push; la cadena revisa el HEAD nuevo y pausa en fix manual
  const before = f.messages.length;

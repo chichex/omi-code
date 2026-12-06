@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
 import type { Workflow, WorkflowV2 } from "../src/harness/model.ts";
-import { autoContinuity, continuityFixture } from "./helpers/lifecycle-continuity.ts";
+import { autoContinuity, continuityFixture, correctedAll } from "./helpers/lifecycle-continuity.ts";
 import { continuityPauseLine } from "../src/harness/continuity-pause-text.ts";
 import { persistGhaReviewRequest } from "../src/harness/gha-review-io.ts";
 import type { LifecyclePorts } from "../src/tui/development-lifecycle.ts";
@@ -37,7 +37,7 @@ for (const pushMode of ["ask", "auto"] as const) {
   gh.inline.length = 0;
   gh.reviews.push({ id: 602, login: "ada", state: "APPROVED", commit_id: newHead, body: "" });
   const beforePrompts = f.prompts.length;
-  await f.action({ action: "verified" });
+  await f.action(correctedAll(await f.state()));
   state = await f.state();
   assert.equal(f.remote.pushed.get(f.checkout.branch), newHead, "verified continúa sin exigir otro comando fix");
   assert.equal(state.version === 2 && state.pullRequest?.number, 42);

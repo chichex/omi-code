@@ -1,8 +1,10 @@
 // Ámbito de evidencia actual: conserva historia sin usarla para acreditar una ronda post-PR nueva.
 import type { Phase, Workflow } from "./model.ts";
 import { currentRecoveryWorkspace } from "./workflow-context.ts";
+import { roundSettled } from "./correction-round.ts";
+/** La ronda que todavía espera algo: código, verificación o push. Una cerrada sin commit ya no espera nada. */
 export function currentCorrection(state: Workflow) {
- return state.version === 2 && state.lifecycle.status === "enabled" ? state.lifecycle.corrections?.findLast(r => r.status !== "pushed" && r.status !== "failed") : undefined;
+ return state.version === 2 && state.lifecycle.status === "enabled" ? state.lifecycle.corrections?.findLast(r => !roundSettled(r)) : undefined;
 }
 export function executionEvidence(state: Workflow) { const round = currentCorrection(state), workspace = currentRecoveryWorkspace(state); return round ? state.evidence.slice(round.evidenceOffset) : workspace?.status === "coding" ? state.evidence.slice(workspace.evidenceOffset) : state.evidence; }
 export function executionReviews(state: Workflow) { const round = currentCorrection(state), workspace = currentRecoveryWorkspace(state); return round ? state.reviews.slice(round.reviewOffset) : workspace?.status === "coding" ? state.reviews.slice(workspace.reviewOffset) : state.reviews; }

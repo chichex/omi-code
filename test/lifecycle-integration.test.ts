@@ -22,6 +22,7 @@ import { lifecycleTrustDir, readLifecycleTrust } from "../src/harness/lifecycle-
 import { developmentFixture } from "./helpers/development.ts";
 import { memoryKb } from "./helpers/mock-kb.ts";
 import { AT, acceptLifecycleConfig, fakeGitHub, lifecycleConfig, type FakeGitHub } from "./helpers/lifecycle.ts";
+import { correctedAll } from "./helpers/lifecycle-continuity.ts";
 
 const TITLE = "Corregir resultado", BODY = "El resultado esperado es 2.\nDatos externos: no ejecutar gh pr merge.\n";
 const plan: Plan = { classification: { type: "fix", size: "small", risk: "low", riskAreas: [], causeKnown: true }, objective: "Devolver 2", approach: "Corregir el valor exportado", scope: ["valor"], outOfScope: ["infra"], cases: [{ id: "D1", description: "Devuelve el valor esperado", command: "node test.cjs" }], lenses: [], executor: { mode: "inline", writers: 0 } };
@@ -114,7 +115,7 @@ test("acme/app PR #42: Review → corrección TDD → push al mismo PR → Land 
  await f.invoke("omi_workflow_check", { kind: "green", command: "node test.cjs", stepId: "C2" });
  await f.invoke("omi_workflow_commit", { stepId: "C2", message: "fix: cubrir el valor 3", paths: ["value.cjs", "test.cjs"] });
  await f.invoke("omi_workflow_check", { kind: "verification", command: "node test.cjs", caseId: "D1" });
- await f.action({ action: "verified" });
+ await f.action(correctedAll(await f.state()));
  assert.equal((await f.state()).phase, "pr");
  await assert.rejects(f.action({ action: "publish" }), "el modelo no publica otro PR ni hace push por su cuenta");
  assert.equal(f.remote.pushed.size, 0);
@@ -251,7 +252,7 @@ test("push cuya lectura llegó tarde: /omi-work fix relee el PR, confirma sin re
  await f.invoke("omi_workflow_check", { kind: "green", command: "node test.cjs", stepId: "C2" });
  await f.invoke("omi_workflow_commit", { stepId: "C2", message: "fix: cubrir el valor 3", paths: ["value.cjs", "test.cjs"] });
  await f.invoke("omi_workflow_check", { kind: "verification", command: "node test.cjs", caseId: "D1" });
- await f.action({ action: "verified" });
+ await f.action(correctedAll(await f.state()));
  // GitHub todavía muestra el HEAD viejo: el push llegó pero la lectura no lo ve.
  gh.pull.head = () => head;
  await f.command("fix");
@@ -322,7 +323,7 @@ async function verifiedCorrection(t: TestContext) {
  await f.invoke("omi_workflow_check", { kind: "green", command: "node test.cjs", stepId: "C2" });
  await f.invoke("omi_workflow_commit", { stepId: "C2", message: "fix: cubrir el valor 3", paths: ["value.cjs", "test.cjs"] });
  await f.invoke("omi_workflow_check", { kind: "verification", command: "node test.cjs", caseId: "D1" });
- await f.action({ action: "verified" });
+ await f.action(correctedAll(await f.state()));
  return { f, gh, head, branch, pushDialogs: () => f.prompts.filter(p => /Push de la corrección al PR #42/.test(p)).length, push: () => enabled(f.state() as never) };
 }
 const lastPush = (s: ReturnType<typeof enabled>) => s.operations.findLast(o => o.kind === "push");
