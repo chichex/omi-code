@@ -286,6 +286,19 @@ test("disposeLifecycleFindings da lo mismo que disponer una a una, también al r
  assert.deepEqual(life.disposeLifecycleFindings(s, []), s, "sin disposiciones, el mismo estado");
 });
 
+// El lote no saltea la validación del estado: lo que sólo mira validateLifecycleState (la evidencia de cada disposición)
+// también se rechaza. Ej.: `proof` verificó head-1; el PR pasó a head-2 y un lote marca corrected en head-2 con esa prueba.
+test("disposeLifecycleFindings valida el estado al final: evidencia de otro sujeto o ausente se rechaza como una a una", () => {
+ let s = life.ingestLifecycleFinding(observed(), finding());
+ s = life.registerLifecycleEvidence(s, { id: "proof", subjectId: "head-1", operationId: "op1", kind: "verification", outcome: "pass", at });
+ s = life.bindLifecycleSubject(s, { ...subject("head-2"), headSha: "d".repeat(40) }, { id: "confirmation2", source: "person", at });
+ const corrected = (evidenceIds: string[]) => ({ findingId: "finding1", subjectId: "head-2", observationHash: s.ledger[0]!.observations.at(-1)!.hash, status: "corrected", evidenceIds, reason: "Corregido", at });
+ for (const evidence of [["proof"], ["ninguna"]]) {
+  assert.throws(() => life.disposeLifecycleFinding(s, corrected(evidence)), /evidencia ausente, obsoleta o no aprobada/, `una a una: ${evidence}`);
+  assert.throws(() => life.disposeLifecycleFindings(s, [corrected(evidence)]), /evidencia ausente, obsoleta o no aprobada/, `en lote: ${evidence}`);
+ }
+});
+
 test("trabajo activo de autorización consume tiempo y bloquea efecto al agotar presupuesto", async t => {
  const base = await stored(t); const block = { ...config(), budget: { ...config().budget, activeSeconds: 60 } };
  let s = life.applyLifecyclePin(ready(), pin(block)); s = life.checkpointLifecycleActivity(life.beginLifecycleActivity(s, "prev", owner), "prev", owner, 59000, "closed");
