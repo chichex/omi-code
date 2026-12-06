@@ -173,12 +173,8 @@ test("un comentario de GitHub (sin severidad) refutado espera a una persona: la 
  assert.match(refutedNotes(fixture)[0] ?? "", /espera a una persona/);
 });
 
-test("ronda que corrige uno y refuta otro: push del commit, corregido sólo el declarado y el refutado anotado en el PR", async t => {
- const fixture = await round(t, block => { block.continuity = { ...autoContinuity, review: "manual", land: "manual" }; });
- const { f, gh, head } = fixture;
- gh.inline.push({ id: 501, body: "Falta cubrir el valor 3", commit_id: head, path: "value.cjs", line: 1 }, { id: 502, body: "Renombrar value", commit_id: head, path: "value.cjs", line: 1 });
- await f.command("adopt"); await f.command("review");
- const ids = roundFindingIds(await f.state()), [fix = "", keep = ""] = ids;
+/** El corrector cubre el valor 3 en el paso C de la ronda en curso: rojo, verde, commit y el D. Devuelve el HEAD nuevo. */
+async function coverValue3({ f }: Fixture): Promise<string> {
  const step = (await f.state()).steps.at(-1); assert.ok(step);
  await f.action({ action: "step", id: step.id });
  await f.write("test.cjs", 'require("node:assert/strict").equal(require("./value.cjs"), 3);\n');
@@ -187,7 +183,17 @@ test("ronda que corrige uno y refuta otro: push del commit, corregido sólo el d
  await f.invoke("omi_workflow_check", { kind: "green", command: "node test.cjs", stepId: step.id });
  await f.invoke("omi_workflow_commit", { stepId: step.id, message: "fix: cubrir el valor 3", paths: ["value.cjs", "test.cjs"] });
  await f.invoke("omi_workflow_check", { kind: "verification", command: "node test.cjs", caseId: "D1" });
- const newHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: f.checkout.root, encoding: "utf8" }).trim();
+ return execFileSync("git", ["rev-parse", "HEAD"], { cwd: f.checkout.root, encoding: "utf8" }).trim();
+}
+const twoComments = ({ gh, head }: Fixture) => gh.inline.push({ id: 501, body: "Falta cubrir el valor 3", commit_id: head, path: "value.cjs", line: 1 }, { id: 502, body: "Renombrar value", commit_id: head, path: "value.cjs", line: 1 });
+
+test("ronda que corrige uno y refuta otro: push del commit, corregido sólo el declarado y el refutado anotado en el PR", async t => {
+ const fixture = await round(t, block => { block.continuity = { ...autoContinuity, review: "manual", land: "manual" }; });
+ const { f } = fixture;
+ twoComments(fixture);
+ await f.command("adopt"); await f.command("review");
+ const ids = roundFindingIds(await f.state()), [fix = "", keep = ""] = ids;
+ const newHead = await coverValue3(fixture);
  await f.action({ action: "verified", findings: [{ id: fix, disposition: "corrected" }, { id: keep, disposition: "refuted", reason: "Renombrar no es parte del issue" }] });
  const s = enabled(await f.state());
  assert.equal(f.remote.pushed.get(f.checkout.branch), newHead, "el commit se publicó");
@@ -195,4 +201,40 @@ test("ronda que corrige uno y refuta otro: push del commit, corregido sólo el d
  const note = refutedNotes(fixture)[0] ?? "";
  assert.ok(note.includes(keep) || note.includes(escape(keep)), "nombra el refutado"); assert.ok(!note.includes(`${fix}\``), "no nombra el corregido");
  assert.match(note, /Renombrar no es parte del issue/);
+});
+
+// Revisión de #130: lo refutado que espera a una persona pausa también tras una ronda CON commit. La Review del HEAD nuevo
+// vuelve a observar el comentario de GitHub y su disposición queda obsoleta: antes OMI abría sola las rondas 2 y 3 sobre lo
+// mismo (accepted>human-required>accepted>…), con su «OMI decidió sola», hasta agotarlas. Una persona sí puede pedirla.
+test("Dudas = decidir y Al rendirse = frenar: lo refutado en una ronda con commit pausa tras la Review del HEAD nuevo; /omi-work fix lo reabre a mano", async t => {
+ const fixture = await continuityFixture(t, { historical: true, foundations: AUTO, rules: { dudas: "decidir", rendirse: "frenar", incierta: "frenar" }, change: block => {
+  block.continuity = { ...autoContinuity }; block.review.mode = "auto"; block.corrections.mode = "auto"; block.land.mode = "auto";
+ } });
+ const { f, gh } = fixture;
+ twoComments(fixture);
+ await f.command("adopt");
+ const [fix = "", keep = ""] = roundFindingIds(await f.state());
+ assert.equal(enabled(await f.state()).corrections?.at(-1)?.scopeSource, "decided", "la ronda 1 la abrió OMI sola");
+ const decided = autonomyNotes(fixture).length, newHead = await coverValue3(fixture);
+ await f.action({ action: "verified", findings: [{ id: fix, disposition: "corrected" }, { id: keep, disposition: "refuted", reason: "Renombrar no es parte del issue" }] });
+ const state = await f.state(), s = enabled(state), held = s.ledger.find(x => x.id === keep);
+ assert.equal(f.remote.pushed.get(f.checkout.branch), newHead, "el commit se publicó");
+ assert.ok(s.operations.some(o => o.kind === "review" && o.subjectId === s.currentSubject && o.status === "confirmed"), "la Review del HEAD nuevo corrió");
+ assert.equal(held?.observations.at(-1)?.subjectId, s.currentSubject, "y volvió a observar el comentario refutado");
+ assert.deepEqual(held?.dispositions.map(d => d.status), ["accepted", "human-required"]);
+ assert.equal(pauseOf(state)?.reason, "human-required", f.messages.slice(-3).join("\n"));
+ assert.equal(s.budget.roundsUsed, 1, "sin ronda 2 automática");
+ assert.equal(autonomyNotes(fixture).length, decided, "sin otro «OMI decidió sola»");
+ assert.equal(gh.pull.merged, false);
+ // Una persona decide corregirlo: /omi-work fix primero confirma el ya corregido que la Review volvió a observar y dice
+ // que queda uno; el segundo /omi-work fix pregunta «Corregir» y abre la ronda 2 con su sí.
+ const said = f.messages.length;
+ await f.command("fix");
+ assert.deepEqual(f.messages.slice(said), ["Quedan 1 hallazgo(s): /omi-work fix para corregirlos.", "Continuidad en pausa · Un hallazgo necesita una decisión humana: revisalo en /omi-progress y decidí cómo seguir"],
+  "la cadena no lo corrige sola: sigue esperando a la persona");
+ await f.command("fix");
+ assert.ok(f.prompts.some(p => p === "Corregir 1 hallazgo(s) en el PR #42"), "le preguntó a la persona");
+ const after = enabled(await f.state()), second = after.corrections?.at(-1);
+ assert.equal(after.budget.roundsUsed, 2); assert.equal(second?.scopeSource, "person");
+ assert.ok(second?.findings.some(x => x.id === keep), "la ronda de la persona incluye el refutado");
 });
