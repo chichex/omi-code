@@ -24,8 +24,10 @@ export async function registerVerified(session: DevelopmentSession, ctx: Extensi
 		const corrected = declared.filter((d) => d.disposition === "corrected").map((d) => d.id);
 		if (corrected.length) throw new Error(`verified rechazado: declaraste corregido ${corrected.join(", ")}, pero el ${round.stepId} de la ronda no tiene commit. Terminá el paso con rojo, verde y commit, o refutalo con reason.`);
 		if (!snapshot.clean) throw new Error("Refutar todo cierra la ronda sin commit y el checkout tiene cambios: deshacelos con edit, o commitealos en el C con rojo y verde.");
-		await session.update(ctx, (saved) => closeRefutedPostPrCorrection(declarePostPrCorrection(saved, round.operationId, declared), round.operationId, { head: snapshot.head, fingerprint: snapshot.fingerprint, clean: snapshot.clean }, session.now()));
-		ctx.ui.notify(`Ronda cerrada sin commit: el corrector refutó ${declared.length === 1 ? "el hallazgo" : `los ${declared.length} hallazgos`}. No hay push; la cadena sigue desde los hallazgos.`, "info");
+		// Lo refutado no deja pasar más que Al rendirse; sin poder leer la regla, espera a una persona.
+		const giveUp = (await session.foundations.rules(ctx, state).catch(() => undefined))?.rendirse;
+		await session.update(ctx, (saved) => closeRefutedPostPrCorrection(declarePostPrCorrection(saved, round.operationId, declared), round.operationId, { head: snapshot.head, fingerprint: snapshot.fingerprint, clean: snapshot.clean }, session.now(), giveUp));
+		ctx.ui.notify(`Ronda cerrada sin commit: el corrector refutó ${declared.length === 1 ? "el hallazgo" : `los ${declared.length} hallazgos`}. No hay push; lo que sigue depende de cómo quedó cada uno.`, "info");
 		await noteRefutedFindings(session, ctx, round.operationId);
 		return;
 	}

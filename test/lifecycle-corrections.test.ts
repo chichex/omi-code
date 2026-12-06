@@ -22,6 +22,7 @@ import { workflowToolAllowed, workflowToolListed, writeWithoutStep } from "../sr
 import { selectLifecycleContinuation } from "../src/harness/lifecycle-continuity.ts";
 import { openFindings } from "../src/tui/development-lifecycle-giveup.ts";
 import { pending } from "../src/tui/development-lifecycle-fix.ts";
+import type { GiveUpRule, ProcessRules } from "../src/harness/process-rules.ts";
 const at = "2026-01-01T00:00:00Z", repo = "acme/app", base = "a".repeat(40), head = "b".repeat(40), nextHead = "d".repeat(40), fingerprint = "c".repeat(64), nextFingerprint = "e".repeat(64);
 const plan: Plan = { classification: { type: "add", size: "small", risk: "low", riskAreas: [], causeKnown: true }, objective: "Feature", approach: "Extend", scope: ["app"], outOfScope: ["new functionality"], cases: [{ id: "D1", description: "works", command: "npm test" }], lenses: [], executor: { mode: "inline", writers: 0 } };
 const send = (r: WorkflowV2, event: Parameters<typeof transition>[1]) => transition(r, event, at);
@@ -416,7 +417,7 @@ function reviewAgain(r: WorkflowV2, n: number, findings: string[]): WorkflowV2 {
  for (const finding of findings) lifecycle = life.ingestLifecycleFinding(lifecycle, { id: finding, provider: "local", externalId: finding, operationId: id, subjectId, text: `Hallazgo ${finding}`, severity: "medium", resolved: false, outdated: false, at });
  return { ...r, lifecycle };
 }
-function dispose(r: WorkflowV2, findingId: string, status: "accepted" | "deferred", reason: string): WorkflowV2 {
+function dispose(r: WorkflowV2, findingId: string, status: "accepted" | "deferred" | "human-required", reason: string): WorkflowV2 {
  const s = enabledOf(r), f = s.ledger.find(x => x.id === findingId), o = f?.observations.at(-1); assert.ok(o && s.currentSubject);
  return { ...r, lifecycle: life.disposeLifecycleFinding(s, { findingId, subjectId: s.currentSubject, observationHash: o.hash, status, evidenceIds: [], reason, at }) };
 }
@@ -480,7 +481,7 @@ function codingBoth(severity: Severity): WorkflowV2 {
  return activatePostPrCorrection({ ...r, lifecycle }, "correction1", at);
 }
 /** La ronda con F1 y F2 corregida con TDD y todos los D; `declared` es lo que dijo el corrector en verified. */
-function roundWith(severity: Severity, declared?: DeclaredFinding[]): WorkflowV2 {
+function roundWith(severity: Severity, declared?: DeclaredFinding[], giveUp?: GiveUpRule): WorkflowV2 {
  let r = codingBoth(severity); const step = r.steps.at(-1); assert.ok(step);
  r = send(r, { type: "step_started", id: step.id });
  r = send(r, { type: "evidence", evidence: evidence("red", "post-red", step.id, head, nextFingerprint) }); r = send(r, { type: "evidence", evidence: evidence("green", "post-green", step.id, head, nextFingerprint) });
@@ -488,30 +489,40 @@ function roundWith(severity: Severity, declared?: DeclaredFinding[]): WorkflowV2
  r = send(r, { type: "evidence", evidence: evidence("verification", "post-verification", null, nextHead, nextFingerprint) });
  if (declared) r = declarePostPrCorrection(r, "correction1", declared);
  r = send(r, { type: "verified", fingerprint: nextFingerprint });
- return verifyPostPrCorrection(r, "correction1", corrected(), { clean: true, ancestor: true }, at);
+ return verifyPostPrCorrection(r, "correction1", corrected(), { clean: true, ancestor: true }, at, giveUp);
 }
 const MOTIVO = "app.ts:3 ya valida el null antes de llamar";
 const lastOf = (r: WorkflowV2, id: string) => enabledOf(r).ledger.find(f => f.id === id)?.dispositions.at(-1);
 
-for (const severity of ["medium", "high"] as const) test(`ronda que corrige 1 de 2: sólo ese queda corregido; el ${severity} refutado queda diferido, con su motivo y a la vista`, () => {
- const r = roundWith(severity, [{ id: "F1", disposition: "corrected" }, { id: "F2", disposition: "refuted", reason: MOTIVO }]);
- const f1 = lastOf(r, "F1"), f2 = lastOf(r, "F2"); assert.ok(f1 && f2);
- assert.deepEqual([f1.status, f1.subjectId, f1.evidenceIds], ["corrected", "subject2", ["verification:correction1"]]);
- assert.deepEqual([f2.status, f2.subjectId, f2.evidenceIds], ["deferred", "subject2", []]);
- assert.match(f2.reason, /Refutado por el corrector/); assert.ok(f2.reason.includes(MOTIVO), "el motivo del corrector queda en la disposición");
- assert.ok(!enabledOf(r).ledger.find(f => f.id === "F2")?.dispositions.some(d => d.status === "corrected" || d.status === "refuted-with-evidence"), "refutar nunca es corregido ni evidencia");
- assert.deepEqual(open(r), { openFindings: [], pending: [], blocks: [] }, "diferido no reabre la ronda");
- assert.deepEqual(enabledOf(r).corrections?.at(-1)?.declared, [{ id: "F1", disposition: "corrected" }, { id: "F2", disposition: "refuted", reason: MOTIVO }]);
-});
+const rules = (dudas: ProcessRules["dudas"], rendirse: GiveUpRule): ProcessRules => ({ dudas, rendirse, incierta: "frenar", intentos: null });
+/** La refutación nunca deja pasar más que Al rendirse al rendirse: con frenar (o sin regla) espera a una persona; con seguir*,
+ * un critical o sin severidad también. Sólo el resto queda diferido. */
+const heldByPerson = (giveUp: GiveUpRule | undefined, severity: Severity) => giveUp === undefined || giveUp === "frenar" || severity === "critical" || severity === "unknown";
+for (const giveUp of [undefined, "frenar", "seguir_salvo_security", "seguir"] as const) for (const severity of ["medium", "high", "critical", "unknown"] as const) {
+ const expected = heldByPerson(giveUp, severity) ? "human-required" : "deferred";
+ test(`ronda que corrige 1 de 2 con Al rendirse = ${giveUp ?? "sin regla"}: el ${severity} refutado queda ${expected}, con su motivo; el otro, corregido`, () => {
+  const r = roundWith(severity, [{ id: "F1", disposition: "corrected" }, { id: "F2", disposition: "refuted", reason: MOTIVO }], giveUp);
+  const f1 = lastOf(r, "F1"), f2 = lastOf(r, "F2"); assert.ok(f1 && f2);
+  assert.deepEqual([f1.status, f1.subjectId, f1.evidenceIds], ["corrected", "subject2", ["verification:correction1"]]);
+  assert.deepEqual([f2.status, f2.subjectId, f2.evidenceIds], [expected, "subject2", []]);
+  assert.match(f2.reason, /Refutado por el corrector/); assert.ok(f2.reason.includes(MOTIVO), "el motivo del corrector queda en la disposición");
+  assert.doesNotMatch(f2.reason, /anotado en el PR|frena Land/, "no afirma lo que puede no ser cierto");
+  assert.ok(!enabledOf(r).ledger.find(f => f.id === "F2")?.dispositions.some(d => d.status === "corrected" || d.status === "refuted-with-evidence"), "refutar nunca es corregido ni evidencia");
+  assert.deepEqual(open(r).blocks, expected === "deferred" ? [] : ["F2: pendiente, requiere humano o disposición obsoleta"], "Land exige que no haya bloqueos de hallazgos");
+  assert.deepEqual(enabledOf(r).corrections?.at(-1)?.declared, [{ id: "F1", disposition: "corrected" }, { id: "F2", disposition: "refuted", reason: MOTIVO }]);
+ });
+}
 
-for (const severity of ["critical", "unknown"] as const) test(`un ${severity} refutado espera a una persona: human-required, frena Land y la cadena pausa`, () => {
- const r = roundWith(severity, [{ id: "F1", disposition: "corrected" }, { id: "F2", disposition: "refuted", reason: MOTIVO }]);
+for (const severity of ["critical", "unknown"] as const) test(`un ${severity} refutado espera a una persona: human-required, frena Land y la cadena pausa también con Dudas = decidir`, () => {
+ const r = roundWith(severity, [{ id: "F1", disposition: "corrected" }, { id: "F2", disposition: "refuted", reason: MOTIVO }], "seguir_salvo_security");
  const f2 = lastOf(r, "F2"); assert.ok(f2);
  assert.deepEqual([f2.status, f2.subjectId, f2.evidenceIds], ["human-required", "subject2", []]); assert.ok(f2.reason.includes(MOTIVO));
  assert.deepEqual(open(r).blocks, ["F2: pendiente, requiere humano o disposición obsoleta"], "Land exige que no haya bloqueos de hallazgos");
  const reviewed = reviewAgain(pushRound(r, 1), 2, []);
  assert.deepEqual(open(reviewed).blocks, ["F2: pendiente, requiere humano o disposición obsoleta"], "tras el push sigue frenando");
  assert.deepEqual(selectLifecycleContinuation({ workflow: reviewed, config: null, trigger: "advance", reviewObserved: { operationId: "review2", subjectId: "subject2" } }), { kind: "pause", reason: "human-required" });
+ // OMI no decide sola volver a corregir lo que su corrector acaba de refutar: ni con decidir ni con decidir_tras_receta.
+ for (const dudas of ["decidir", "decidir_tras_receta"] as const) assert.deepEqual(selectLifecycleContinuation({ workflow: reviewed, config: null, trigger: "advance", reviewObserved: { operationId: "review2", subjectId: "subject2" }, rules: rules(dudas, "seguir_salvo_security") }), { kind: "pause", reason: "human-required" }, dudas);
 });
 
 test("estado guardado sin la declaración (versión anterior): la ronda cierra como hoy, con todos corregidos", () => {
@@ -522,7 +533,7 @@ test("estado guardado sin la declaración (versión anterior): la ronda cierra c
 });
 
 test("tras el push, lo refutado no se reabre: la ronda siguiente agrupa sólo lo nuevo y lo arrastra diferido", () => {
- let r = roundWith("medium", [{ id: "F1", disposition: "corrected" }, { id: "F2", disposition: "refuted", reason: MOTIVO }]);
+ let r = roundWith("medium", [{ id: "F1", disposition: "corrected" }, { id: "F2", disposition: "refuted", reason: MOTIVO }], "seguir");
  r = reviewAgain(pushRound(r, 1), 2, ["F3"]);
  assert.deepEqual(open(r).pending, ["F3"], "F2 refutado no vuelve a la ronda");
  r = secondRound(dispose(r, "F3", "accepted", "validado"), ["F3"]);
@@ -546,7 +557,7 @@ test("la declaración cubre cada hallazgo de la ronda una vez y refuted lleva mo
 // Refutar todo no deja cambios que commitear: la ronda cierra sin HEAD nuevo, sin push y sin operación abierta.
 test("refutar todo cierra la ronda en el HEAD actual, sin push ni operación abierta, y la cadena sigue", () => {
  const all: DeclaredFinding[] = [{ id: "F1", disposition: "refuted", reason: "No aplica: es texto de un log" }, { id: "F2", disposition: "refuted", reason: MOTIVO }];
- const r = closeRefutedPostPrCorrection(declarePostPrCorrection(codingBoth("medium"), "correction1", all), "correction1", { head, fingerprint, clean: true }, at), s = enabledOf(r);
+ const r = closeRefutedPostPrCorrection(declarePostPrCorrection(codingBoth("medium"), "correction1", all), "correction1", { head, fingerprint, clean: true }, at, "seguir_salvo_security"), s = enabledOf(r);
  const round = s.corrections?.at(-1); assert.ok(round?.status === "verified");
  assert.deepEqual([round.head, round.newSubjectId, round.declared], [head, "subject", all], "verificada sobre el mismo HEAD: sin HEAD nuevo");
  assert.equal(s.currentSubject, "subject"); assert.equal(r.pullRequest?.head, head);
@@ -560,13 +571,39 @@ test("refutar todo cierra la ronda en el HEAD actual, sin push ni operación abi
  for (const id of ["F1", "F2"]) assert.deepEqual([lastOf(r, id)?.status, lastOf(r, id)?.subjectId], ["deferred", "subject"], id);
  assert.deepEqual(open(r), { openFindings: [], pending: [], blocks: [] });
  assert.deepEqual(selectLifecycleContinuation({ workflow: r, config: null, trigger: "advance", reviewObserved: { operationId: "review", subjectId: "subject" } }), { kind: "pause", reason: "manual", stage: "land" }, "sigue a Land, no a push");
- // La ronda cerrada no bloquea otra: un hallazgo nuevo del mismo HEAD abre la siguiente.
+ // Otra ronda sobre el mismo HEAD sería el mismo efecto ya confirmado: se rechaza diciendo qué hacer, no como un efecto incierto.
  const again = { ...r, lifecycle: life.ingestLifecycleFinding(s, { id: "F4", provider: "local", externalId: "F4", operationId: "review", subjectId: "subject", text: "Otro", severity: "medium", resolved: false, outdated: false, at }) };
- assert.equal(enabledOf(preparePostPrCorrection(dispose(again, "F4", "accepted", "validado"), { ...proposal(again), operationId: "correction2", findingIds: ["F4"] })).corrections?.at(-1)?.status, "planned");
+ assert.throws(() => preparePostPrCorrection(dispose(again, "F4", "accepted", "validado"), { ...proposal(again), operationId: "correction2", findingIds: ["F4"] }), (error: Error) => /mismo HEAD/.test(error.message) && /\/omi-work stop/.test(error.message) && !/incierto|duplicado/.test(error.message));
  // Un critical refutado sin commit también espera a una persona.
- const held = closeRefutedPostPrCorrection(declarePostPrCorrection(codingBoth("critical"), "correction1", all), "correction1", { head, fingerprint, clean: true }, at);
+ const held = closeRefutedPostPrCorrection(declarePostPrCorrection(codingBoth("critical"), "correction1", all), "correction1", { head, fingerprint, clean: true }, at, "seguir_salvo_security");
  assert.equal(lastOf(held, "F2")?.status, "human-required");
- assert.deepEqual(selectLifecycleContinuation({ workflow: held, config: null, trigger: "advance", reviewObserved: { operationId: "review", subjectId: "subject" } }), { kind: "pause", reason: "human-required" });
+ for (const input of [{}, { rules: rules("decidir", "seguir") }, { rules: rules("decidir_tras_receta", "seguir_salvo_security") }]) assert.deepEqual(selectLifecycleContinuation({ workflow: held, config: null, trigger: "advance", reviewObserved: { operationId: "review", subjectId: "subject" }, ...input }), { kind: "pause", reason: "human-required" }, JSON.stringify(input));
+ // Con frenar (o sin regla legible), refutar todo deja todo esperando a una persona, también un medium.
+ for (const giveUp of [undefined, "frenar"] as const) {
+  const stopped = closeRefutedPostPrCorrection(declarePostPrCorrection(codingBoth("medium"), "correction1", all), "correction1", { head, fingerprint, clean: true }, at, giveUp);
+  assert.deepEqual(["F1", "F2"].map(id => lastOf(stopped, id)?.status), ["human-required", "human-required"], giveUp ?? "sin regla");
+ }
+});
+
+/** La config del pin vigente con otros topes. Sólo para el selector, que es puro: no revalida el estado. */
+function withLimits(r: WorkflowV2, limits: { maxRounds?: number; maxAttempts?: number }): WorkflowV2 {
+ const copy = structuredClone(r), s = enabledOf(copy), block = s.pins.find(p => p.accepted.blockHash === s.pinHash)?.accepted.block; assert.ok(block);
+ if (limits.maxRounds !== undefined) block.corrections.maxRounds = limits.maxRounds;
+ if (limits.maxAttempts !== undefined) block.budget.maxAttempts = limits.maxAttempts;
+ return copy;
+}
+test("sin rondas, un refutado que espera a una persona pausa aunque Al rendirse = seguir; sin presupuesto rige la regla de siempre", () => {
+ const all: DeclaredFinding[] = [{ id: "F1", disposition: "refuted", reason: "No aplica" }, { id: "F2", disposition: "refuted", reason: MOTIVO }];
+ const held = closeRefutedPostPrCorrection(declarePostPrCorrection(codingBoth("critical"), "correction1", all), "correction1", { head, fingerprint, clean: true }, at, "seguir");
+ const observed = { operationId: "review", subjectId: "subject" }, decide = rules("decidir", "seguir");
+ // Rondas agotadas: el give-up de Al rendirse = seguir ya no se alcanza solo; espera a una persona.
+ assert.deepEqual(selectLifecycleContinuation({ workflow: withLimits(held, { maxRounds: 1 }), config: null, trigger: "advance", reviewObserved: observed, rules: decide }), { kind: "pause", reason: "human-required" });
+ // El mismo human-required, pero de la Review (no refutado por el corrector): la regla existente se rinde y sigue a Land.
+ const fromReview = dispose(reviewing(), "F1", "human-required", "La Review pidió una persona");
+ assert.deepEqual(selectLifecycleContinuation({ workflow: withLimits(fromReview, { maxRounds: 0 }), config: null, trigger: "advance", reviewObserved: observed, rules: decide }), { kind: "give-up", reason: "rounds-exhausted", stage: "land" });
+ // Presupuesto agotado: Al rendirse = seguir se rinde como siempre, también con lo refutado (esa regla no cambia).
+ assert.deepEqual(selectLifecycleContinuation({ workflow: withLimits(held, { maxAttempts: 2 }), config: null, trigger: "advance", reviewObserved: observed, rules: decide }), { kind: "give-up", reason: "budget-exhausted", stage: "land" });
+ assert.deepEqual(selectLifecycleContinuation({ workflow: withLimits(held, { maxAttempts: 2 }), config: null, trigger: "advance", reviewObserved: observed, rules: rules("decidir", "frenar") }), { kind: "pause", reason: "budget-exhausted" });
 });
 
 test("cerrar sin commit exige todo refutado, el checkout limpio en el HEAD del PR y el C sin commit", () => {

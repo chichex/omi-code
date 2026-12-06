@@ -13,5 +13,10 @@ export function declarationMatches(round: CorrectionRound, declared: readonly De
  * mismo sujeto del que partió; no hay nada que publicar. Una verificada normal siempre tiene un HEAD nuevo. */
 export const closedWithoutCommit = (round: CorrectionRound): boolean =>
  round.status === "verified" && round.head === round.startHead && round.newSubjectId === round.subjectId;
+/** Otra ronda sobre el HEAD en que una ronda cerró sin commit sería el mismo efecto (corrección del mismo sujeto) que ya
+ * quedó confirmado: no se abre, y se dice qué hacer en vez de fallar como un efecto incierto. */
+export const sameHeadClosed = (round: CorrectionRound | undefined, currentSubject: string | null | undefined): boolean =>
+ !!round && closedWithoutCommit(round) && round.subjectId === currentSubject;
+export const SAME_HEAD_CLOSED = "La última ronda de corrección cerró sin commit sobre este mismo HEAD: el corrector refutó sus hallazgos. OMI no abre otra ronda sobre el mismo HEAD. Lo que espera a una persona lo decidís vos: el motivo de cada uno está en el comentario «Hallazgos refutados» del PR y en el estado del trabajo. Para seguir a mano (corregirlo o mergear vos), salí con /omi-work stop.";
 /** La ronda ya no espera nada: publicada, fallida o cerrada sin commit. */
 export const roundSettled = (round: CorrectionRound): boolean => round.status === "pushed" || round.status === "failed" || closedWithoutCommit(round);

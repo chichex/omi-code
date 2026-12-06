@@ -103,6 +103,14 @@ function retryFailed(s: EnabledLifecycle, config: LifecycleConfig, rules: Proces
  const [action, stage] = RETRY_ACTION[op.kind as keyof typeof RETRY_ACTION];
  return offer(config, stage, action);
 }
+/** Un hallazgo que espera a una persona porque el corrector lo refutó: figura como refuted en lo que declaró la última ronda
+ * cerrada y su disposición vigente es human-required. OMI no decide sola volver a corregir lo que su corrector acaba de
+ * refutar: con Dudas = decidir solo, eso abría otra ronda sobre el mismo HEAD y publicaba «OMI decidió sola». */
+function refutedHeld(s: EnabledLifecycle): boolean {
+ const round = s.corrections?.findLast(r => r.status === "verified" || r.status === "pushed");
+ const refuted = new Set(round?.declared?.filter(d => d.disposition === "refuted").map(d => d.id) ?? []);
+ return refuted.size > 0 && s.ledger.some(f => refuted.has(f.id) && currentDisposition(s, f)?.status === "human-required");
+}
 function findingStatus(s: EnabledLifecycle): "clear" | "fix" | "human" {
  if (s.ledger.some(f => currentDisposition(s, f)?.status === "human-required")) return "human";
  return s.ledger.every(f => settled(s, f)) ? "clear" : "fix";
@@ -125,8 +133,9 @@ function reviewOrFix(input: ContinuityInput, s: EnabledLifecycle, config: Lifecy
  if (!observedReview(s, input.reviewObserved)) return unobservedReview(s);
  const rules = input.rules ?? LEGACY_RULES, findings = findingStatus(s);
  // #115: un hallazgo que pide una persona es una duda; con Dudas = decidir solo se corrige (la recomendada) y se anota.
- // Después del PR la receta ya está aprobada: decidir_tras_receta también decide.
- if (findings === "human" && !decidesAlone(rules, true)) return pause("human-required");
+ // Después del PR la receta ya está aprobada: decidir_tras_receta también decide. Lo que el corrector refutó y espera a una
+ // persona no es una duda de OMI: la decide una persona, siempre (también antes de que Al rendirse se rinda por rondas).
+ if (findings === "human" && (!decidesAlone(rules, true) || refutedHeld(s))) return pause("human-required");
  if (findings !== "clear") {
   const offered = offer(config, "fix", "fix"), fix = findings === "human" && offered.kind === "action" ? { ...offered, doubt: "human-required" as const } : offered;
   // En la cadena, corrections auto no abre «Ya corregidos» (fixLifecycle): sin rondas no queda acción. A mano sí los confirma.
