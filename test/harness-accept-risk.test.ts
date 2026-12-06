@@ -182,10 +182,10 @@ test("harness_accept_risk el PR draft y la sección del issue muestran «Riesgos
 	assert.match(pr, /Valen para ese contenido\. Si cambia, el mismo hallazgo en archivos sin cambios queda como aviso, salvo un secreto o una exfiltración; esos, un archivo cambiado o un retry hacen que seguridad lo vuelva a evaluar, y la persona lo acepta otra vez si sigue\./);
 	assert.doesNotMatch(pr, /si cambia, seguridad se vuelve a evaluar y la persona los acepta otra vez si siguen/);
 	assert.match(pr, /^- \*\*Contenido `tree`\*\* · 2026-01-01T00:00:00Z · \*\*Motivo:\*\* Preexistente en main; se sigue en otro issue\n {2}- src\/a\.ts:1 · secreto en el log\n {2}- src\/a\.ts:2 · token en la URL$/m);
-	assert.match(pr, /^ {2}- \*\*Seguridad:\*\* ❌ fail · riesgo aceptado por una persona$/m);
+	assert.match(pr, /^ {2}- \*\*Seguridad:\*\* ⚠️ con observaciones, no bloquea · 2 hallazgos · riesgo aceptado por una persona$/m);
 	assert.ok(pr.indexOf("## Advertencias") < pr.indexOf("## Riesgos aceptados"), "va después de las advertencias");
 	const [full, summary, minimal] = issueSectionVariants(s);
-	assert.match(full!, /^### Riesgos aceptados por una persona$/m); assert.match(full!, /^- \*\*Seguridad:\*\* ❌ fail · riesgo aceptado por una persona$/m);
+	assert.match(full!, /^### Riesgos aceptados por una persona$/m); assert.match(full!, /^- \*\*Seguridad:\*\* ⚠️ con observaciones, no bloquea · 2 hallazgos · riesgo aceptado por una persona$/m);
 	assert.match(full!, /^ {2}- src\/a\.ts:2 · token en la URL$/m);
 	assert.match(summary!, /^ {2}- src\/a\.ts:1 · secreto en el log\n {2}- _y 1 hallazgos más en OMI_$/m);
 	assert.match(minimal!, /^### Riesgos aceptados por una persona$/m); assert.match(minimal!, /_2 hallazgos en OMI_/);

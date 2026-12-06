@@ -11,8 +11,10 @@ const Mode = Type.Union([Type.Literal("ask"), Type.Literal("auto")]);
 const PolicySchema = Type.Object({ arranque: Mode, receta: Mode, push_pr: Mode }, { additionalProperties: false });
 // Qué hace OMI ante una duda, al rendirse y ante una acción incierta que no se puede leer. Ausente: el comportamiento
 // de siempre (preguntar y frenar). Vive acá porque vale antes y después del PR, también sin lifecycle configurado.
+// decidir_tras_receta: pregunta mientras se desambigua el pedido y decide sola desde la receta aprobada. Es un valor más
+// del mismo bloque v2: un OMI anterior lo lee como bloque inválido y sigue con su última revisión aceptada.
 const RulesSchema = Type.Object({
-	dudas: Type.Union([Type.Literal("preguntar"), Type.Literal("decidir")]),
+	dudas: Type.Union([Type.Literal("preguntar"), Type.Literal("decidir"), Type.Literal("decidir_tras_receta")]),
 	rendirse: Type.Union([Type.Literal("frenar"), Type.Literal("seguir"), Type.Literal("seguir_salvo_security")]),
 	incierta: Type.Union([Type.Literal("frenar"), Type.Literal("repetir")]),
 }, { additionalProperties: false });

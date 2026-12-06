@@ -9,8 +9,7 @@ import { transition, type WorkflowEvent } from "../harness/state.ts";
 import type { Workflow } from "../harness/model.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 import { updateIssueSection } from "./development-issue.ts";
-import { decideAlone } from "./development-autonomy.ts";
-import { decidesAlone } from "../harness/process-rules.ts";
+import { decideAlone, decidesNow } from "./development-autonomy.ts";
 
 const MAX_RECENT = 200;
 const normalize = (value: string) => value.normalize("NFC").replace(/\s+/g, " ").trim();
@@ -78,7 +77,8 @@ function proposal(state: Workflow, input: AgreementInput): string {
 export async function registerAgreement(session: DevelopmentSession, input: AgreementInput, ctx: ExtensionContext): Promise<AgreementResult> {
 	const state = session.current(ctx);
 	// #115: un cambio de alcance sin cita es una duda. Con Dudas = decidir solo, OMI lo registra sin preguntar y lo anota.
-	const decided = input.quote === undefined && decidesAlone(await session.foundations.rules(ctx, state));
+	// Con decidir_tras_receta, sólo desde la receta aprobada: antes le pregunta a la persona.
+	const decided = input.quote === undefined && decidesNow(await session.foundations.rules(ctx, state), state);
 	if (input.quote !== undefined) checkQuote(session, ctx, input.quote);
 	else if (!decided && !ctx.hasUI) throw new Error(NO_UI);
 	const quote = input.quote ?? (decided ? DECIDED_AGREEMENT_QUOTE : TUI_AGREEMENT_QUOTE);

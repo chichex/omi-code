@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MAX_FINDING_TEXT, findingText, omiAuthored, reviewerFinding } from "../src/harness/github-findings.ts";
 import { autonomyComment } from "../src/tui/development-autonomy.ts";
+import { autonomyEntry } from "./helpers/autonomy.ts";
 
 // El comentario que deja cada Review de OMI en el PR (D): lo arma src/harness/review-comment.ts.
 const REVIEW_NOTE = "<!-- omi-development:review id=review:1 -->\n**Review 1 de OMI · HEAD abc1234**\n\n1 a corregir.\n\n| Severidad | Hallazgo |\n|---|---|\n| medium | Falta el caso 3 |";
 
 test("omiAuthored reconoce el marcador de OMI sólo al inicio del cuerpo y cerrado", () => {
- assert.equal(omiAuthored(autonomyComment("autonomy:1", "Siguió sin rondas")), true, "lo que decidió sola");
+ assert.equal(omiAuthored(autonomyComment(autonomyEntry("autonomy:1", "Siguió sin rondas"))), true, "lo que decidió sola");
  assert.equal(omiAuthored("<!-- omi-development:pausa -->\nPausado"), true, "cualquier nota con el marcador");
  assert.equal(omiAuthored(REVIEW_NOTE), true, "el comentario de una Review de OMI (D)");
  assert.equal(omiAuthored("Cito: <!-- omi-development:autonomy id=autonomy:1 -->"), false, "citarlo en el medio no lo vuelve de OMI");
@@ -20,7 +21,7 @@ test("reviewerFinding: sólo un revisor configurado, sin distinguir mayúsculas,
  assert.equal(reviewerFinding(["Ada"], "ada", "Falta el caso 3"), true);
  assert.equal(reviewerFinding(["ada"], "mallory", "Falta el caso 3"), false);
  assert.equal(reviewerFinding(["ada"], null, "Falta el caso 3"), false, "sin autor no hay revisor");
- assert.equal(reviewerFinding(["ada"], "ada", autonomyComment("autonomy:1", "x")), false);
+ assert.equal(reviewerFinding(["ada"], "ada", autonomyComment(autonomyEntry("autonomy:1", "x"))), false);
  assert.equal(reviewerFinding(["ada"], "ada", REVIEW_NOTE), false, "la Review de OMI publicada con la cuenta de un revisor tampoco");
  assert.equal(reviewerFinding([], "ada", "Falta el caso 3"), false, "sin revisores (local/GHA) no hay hallazgos de GitHub");
 });

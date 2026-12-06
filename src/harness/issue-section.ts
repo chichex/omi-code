@@ -3,9 +3,10 @@
 import type { Evidence, Workflow } from "./model.ts";
 import { PHASE_LABELS } from "./phases.ts";
 import { lensStatuses } from "./lenses.ts";
+import { LENS_ADVICE, lensMarkdown, SHOWN } from "./lens-markdown.ts";
 import { acceptedRisksOf } from "./security-blockers.ts";
 import { fences } from "./fences.ts";
-import { ACCEPTED_MARK, ACCEPTED_RISKS_NOTE, ACCEPTED_RISKS_TITLE, acceptedRiskLine, agreementLine, CARRIED, caseLines, cell, code, evidenceResult, LENSES, list, recipeApproval, revising, ROUTES, text, TYPES, verdictLabel } from "./markdown.ts";
+import { ACCEPTED_MARK, ACCEPTED_RISKS_NOTE, ACCEPTED_RISKS_TITLE, acceptedRiskLine, agreementLine, caseLines, cell, code, evidenceResult, LENSES, list, prose, recipeApproval, revising, ROUTES, text, TYPES } from "./markdown.ts";
 import { STACK_STATUS, stackRows } from "./stack.ts";
 export const SECTION_START = "<!-- omi:harness:start -->";
 export const SECTION_END = "<!-- omi:harness:end -->";
@@ -102,24 +103,28 @@ function evidence(w: Workflow, detail: Detail): string[] {
 	const rows = latest.slice(-MAX_ROWS).map((e) => `| ${cell(label(e))} | ${evidenceResult(e)} | ${cell(text(e.head.slice(0, 7)))} |`);
 	return ["", "### Evidencia", "| Caso | Resultado | HEAD |", "|---|---|---|", ...rows, ...(latest.length > MAX_ROWS ? ["", `_${latest.length - MAX_ROWS} pruebas anteriores en el estado local._`] : [])];
 }
-// Los mismos avisos que el progreso y el PR draft. Resumidos, cada lente lleva su primer hallazgo y cuántos faltan.
+// Los mismos avisos que el PR draft (lens-markdown.ts): una línea por lente con el veredicto en palabras, siempre.
+// Completa, hasta 3 hallazgos en una línea y el texto completo del resto en un <details>; resumida, el primero y
+// cuántos faltan; mínima, sólo la línea de cada lente.
 function lenses(w: Workflow, detail: Detail | "verdicts"): string[] {
 	const statuses = lensStatuses(w);
 	if (!statuses.length || (!w.reviews.length && !["verify", "pr", "done"].includes(w.phase))) return [];
-	const findings = (all: string[]) => detail === "verdicts" ? [] : detail === "full" || all.length <= 1 ? all.map((f) => `  - ${text(f)}`)
-		: [`  - ${text(all[0]!)}`, `  - _y ${all.length - 1} hallazgos más en OMI_`];
-	return ["", "### Avisos de los lentes", "Los lentes asesoran: unknown y fail quedan como aviso y no bloquean Verificar ni el PR draft. Sólo un hallazgo blocker de seguridad bloquea; sus avisos no.",
-		...statuses.flatMap((st) => [`- **${LENSES[st.lens]}:** ${verdictLabel(st.verdict, st.noResult)}${st.blocking ? " · bloquea" : st.accepted ? ACCEPTED_MARK : ""}${st.carried ? CARRIED : ""}`, ...findings(st.findings)])];
+	const full = detail === "full";
+	const shown = lensMarkdown(statuses, { shown: full ? SHOWN : detail === "summary" ? 1 : 0, indent: "", acceptedMark: ACCEPTED_MARK,
+		more: (n) => full ? `y ${n} más: el texto completo va abajo, en «Hallazgos de los lentes»` : `y ${n} hallazgos más en OMI` });
+	return ["", "### Avisos de los lentes", `Los lentes ${LENS_ADVICE}`, ...shown.visible,
+		...(full && shown.complete.length ? ["", "<details>", `<summary>Hallazgos de los lentes, texto completo (${shown.count})</summary>`, "", ...shown.complete, "", "</details>"] : [])];
 }
 // Lo que una persona aceptó va siempre, también en la variante mínima. Resumida, cada aceptación con su primer hallazgo.
 function acceptedRisks(w: Workflow, detail: Detail | "verdicts"): string[] {
 	const all = acceptedRisksOf(w); if (!all.length) return [];
-	const findings = (f: string[]) => detail === "verdicts" ? [`  - _${f.length} hallazgos en OMI_`] : detail === "full" || f.length <= 1 ? f.map((x) => `  - ${text(x)}`)
-		: [`  - ${text(f[0]!)}`, `  - _y ${f.length - 1} hallazgos más en OMI_`];
+	const findings = (f: string[]) => detail === "verdicts" ? [`  - _${f.length} hallazgos en OMI_`] : detail === "full" || f.length <= 1 ? f.map((x) => `  - ${prose(x)}`)
+		: [`  - ${prose(f[0]!)}`, `  - _y ${f.length - 1} hallazgos más en OMI_`];
 	return ["", `### ${ACCEPTED_RISKS_TITLE}`, ACCEPTED_RISKS_NOTE, ...all.flatMap((a) => [acceptedRiskLine(a), ...findings(a.findings)])];
 }
 const FOOTER = "<sub>Sección administrada por OMI: se reescribe entera y lo que se edite acá se pierde. El pedido es el texto de arriba.</sub>";
-const DETAIL = "El detalle completo está en OMI (`/omi-progress`) y en el PR draft.";
+// /omi-progress no muestra todo (sólo el primer hallazgo de cada lente): lo completo queda en el estado del trabajo.
+const detailNote = (w: Workflow) => `El detalle está en el PR draft y, completo, en el estado local de OMI (${code(`.git/omi/development/${w.source.number}.json`)}, en el clon donde corrió).`;
 const header = (w: Workflow) => [`## Harness · #${w.source.number}`, stage(w)];
 // El PR que validó el harness (mismo repo que el issue) queda como link; cualquier otro valor, como código.
 function link(w: Workflow): string[] {
@@ -129,12 +134,12 @@ function link(w: Workflow): string[] {
 	return ["", `**PR draft:** ${repo && url === `https://github.com/${repo}/pull/${w.publication.number}` ? url : code(url)}`];
 }
 function render(w: Workflow, detail: Detail): string {
-	const note = detail === "summary" ? ["", `> **Resumida** para entrar en el límite de 65.536 caracteres de GitHub: la evidencia muestra sólo la última prueba de cada caso y cada lente su primer hallazgo. ${DETAIL}`] : [];
+	const note = detail === "summary" ? ["", `> **Resumida** para entrar en el límite de 65.536 caracteres de GitHub: la evidencia muestra sólo la última prueba de cada caso y cada lente su primer hallazgo. ${detailNote(w)}`] : [];
 	return [...header(w), ...note, ...recipe(w), ...steps(w), ...stack(w), ...decisions(w), ...agreements(w), ...evidence(w, detail), ...lenses(w, detail), ...acceptedRisks(w, detail), ...link(w), "", FOOTER].join("\n");
 }
 export function renderIssueSection(w: Workflow): string { return render(w, "full"); }
 // De la más completa a la mínima. Cada una que resume lo dice; nada se corta en silencio.
 export function issueSectionVariants(w: Workflow): string[] {
-	const minimal = [...header(w), "", `La sección completa no entra en el cuerpo del issue (límite de 65.536 caracteres de GitHub): se omiten receta, pasos, decisiones, acuerdos, evidencia y hallazgos de los lentes. ${DETAIL}`, ...stack(w), ...lenses(w, "verdicts"), ...acceptedRisks(w, "verdicts"), ...link(w), "", FOOTER].join("\n");
+	const minimal = [...header(w), "", `La sección completa no entra en el cuerpo del issue (límite de 65.536 caracteres de GitHub): se omiten receta, pasos, decisiones, acuerdos, evidencia y hallazgos de los lentes. ${detailNote(w)}`, ...stack(w), ...lenses(w, "verdicts"), ...acceptedRisks(w, "verdicts"), ...link(w), "", FOOTER].join("\n");
 	return [render(w, "full"), render(w, "summary"), minimal];
 }

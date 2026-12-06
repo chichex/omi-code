@@ -264,7 +264,7 @@ el historial y la edición siguen usando el renderer de Pi; no hay un segundo pr
 | Ctrl 3 o `/omi-prs` | PRs abiertos de GitHub |
 | Ctrl 4 o `/omi-changes` | Cambios locales |
 | Ctrl 5 o `/omi-platform` | OMI: proyecto, servicios, ambientes, Foundations, lifecycle, continuidad y lo que falta configurar |
-| **f** en OMI, «Foundations» en Ctrl K o `/omi-foundations` | Configurar el proceso del repo en una pasada: primero el camino (en detalle, todo automático o todo con tu sí) y después autonomía, comandos, Review, intentos, Land, Ship y modelos; un solo Guardar escribe todo. Ejemplo: `f` → `2` → `1` deja todo en automático ([detalle](docs/development-harness.md#configurar-el-proceso-omi-foundations)) |
+| **f** en OMI, «Foundations» en Ctrl K o `/omi-foundations` | Configurar el proceso del repo en una pasada: primero el camino (en detalle, todo automático, de punta a punta o todo con tu sí) y después autonomía, comandos, Review, intentos, Land, Ship y modelos; un solo Guardar escribe todo. Ejemplo: `f` → `2` → `1` deja todo en automático ([detalle](docs/development-harness.md#configurar-el-proceso-omi-foundations)) |
 | Ctrl 6 o `/omi-workflow` | Progreso: recorrido completo del harness y modo previsto/real por etapa |
 | Ctrl K o `/omi` | Paleta de comandos (Ctrl K reemplaza borrar hasta fin de línea en el editor) |
 | F4 o `/omi-sidebar` | Mostrar / ocultar lateral |
@@ -319,9 +319,9 @@ si cambia su contrato, conserva la vista base y avisa. No parchea archivos de `n
 
 Los criterios son configurables por repo en un bloque **`omi-development-triage` de las perillas del producto en la KB**: salida chat habilitada, alcance máximo e impactos permitidos. La evaluación estima alcance, impacto, reversibilidad, verificación y riesgo desde el pedido; no mide líneas del diff ni inspecciona código. El default exige un cambio localizado, reversible, verificable y sin riesgo sensible. La ruta **Directa** sigue siendo trabajo dentro del harness, no sinónimo de simpleza. [Formato, fallback y límites](docs/development-harness.md#criterios-de-clasificación-previa).
 
-Explora código, resuelve inferencias y deja una receta persistente. Tiene tres rutas: **Directa**, **Diagnóstico** para bugs sin causa confirmada y **Con spec** para trabajo grande. Antes de escribir aprueba la receta completa: sola por defecto, o con tu revisión si Foundations dice `receta: ask`. Registra rojo/verde reales, commits por paso, verificación por caso y lentes; sólo entonces sube la rama y abre un **PR draft** (con `push_pr: ask`, antes pide permiso). No mergea, dispara workflows ni despliega.
+Explora código, resuelve inferencias y deja una receta persistente. Tiene tres rutas: **Directa**, **Diagnóstico** para bugs sin causa confirmada y **Con spec** para trabajo grande. Antes de escribir aprueba la receta completa: sola por defecto, o con tu revisión si Foundations dice `receta: ask`. Registra rojo/verde reales, commits por paso, verificación por caso y lentes; sólo entonces sube la rama y abre un **PR draft** (con `push_pr: ask`, antes pide permiso). Hasta ahí no mergea, no dispara workflows ni despliega.
 
-Después del PR draft, `/omi-work adopt | review | fix | land | ship` sigue el mismo trabajo por Review, correcciones, Land y Ship, cada efecto con su permiso (`ask` por defecto); se configura con [`/omi-foundations`](docs/development-harness.md#configurar-el-proceso-omi-foundations) en la TUI ([detalle](docs/development-harness.md#review-land-y-ship)).
+Después del PR draft, `/omi-work adopt | review | fix | land | ship` sigue el mismo trabajo por Review, correcciones, Land y Ship, cada efecto con su permiso (`ask` por defecto). Con Land en `auto`, OMI mergea el PR sin preguntar, también en `chichex/omi-code`; se configura con [`/omi-foundations`](docs/development-harness.md#configurar-el-proceso-omi-foundations) en la TUI ([detalle](docs/development-harness.md#review-land-y-ship)).
 
 La lateral muestra **PROGRESO · #N** con ruta, etapa, actividad, pasos, checks y bloqueos, y el recorrido completo cuando hay altura. En compacto conserva los demás bloques y anuncia **Ctrl 6**: **6 · Progreso** (`/omi-workflow`) muestra todas las etapas, también pendientes, con estado textual y ejecución prevista separada de la real. Se desplaza con flechas, PgUp/PgDn o rueda; Esc vuelve a Chat. `?`/«sin observar» no atribuye una delegación: la receta sólo informa lo previsto; los lentes se identifican como llamadas aisladas, y los trabajos antiguos conservan modo desconocido. Clic o **`/omi-progress`** abre el detalle, también con la lateral oculta. El avance sale del estado y de resultados observados, no de frases del modelo. `/omi-work status`, `pause`, `resume`, `refresh`, `approve`, `pr` y `stop` permiten controlarlo; no hay un comando para empezar. Dos salidas destraban un trabajo frenado y las usa sólo una persona en la TUI, con un motivo: `/omi-work accept-risk` acepta los blockers de Seguridad del contenido actual (quedan en el PR como riesgo aceptado) y `/omi-work extra-round` suma una vuelta cuando no quedan retry, hasta 10. Ninguna tool las expone. Un trabajo pausado sigue pausado y después va `resume`; uno activo sigue solo: el host relanza al agente ([detalle](docs/development-harness.md#empezar-y-continuar)). Cargar una sesión no reejecuta efectos automáticamente.
 
@@ -426,7 +426,7 @@ npm run omi -- --help
 
 ## Releases de omi
 
-Cada merge a `main` que cambie lo empaquetado publica una release: el merge es la decisión humana.
+Cada merge a `main` que cambie lo empaquetado publica una release: mergear es decidir publicar. Lo decide una persona o, con Land en automático, OMI.
 No hay que empujar tags. Primero se miran las rutas y después el tipo de commit:
 
 | Merge a `main` | Resultado |

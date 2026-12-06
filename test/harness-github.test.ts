@@ -209,7 +209,7 @@ test("GitHub body limit includes the PR ownership marker before any remote write
 
 test("large evidence lists may be summarized explicitly without losing mandatory artifact", async (t) => {
  const f = await fixture(t); f.workflow.evidence = Array.from({ length: 1000 }, (_, i) => ({ id: `E${i}`, kind: "verification" as const, command: "npm test", stepId: null, caseId: null, exitCode: 0, outcome: "passed" as const, output: "z".repeat(12000), fingerprint: "fp", head: "b".repeat(40), startedAt: "now", finishedAt: "now" }));
- const body = renderWorkflowArtifact(f.workflow); assert.ok(body.includes("estado local completo")); assert.ok(body.includes("npm test")); assert.ok(body.length < 65536);
+ const body = renderWorkflowArtifact(f.workflow); assert.ok(body.includes("estado local de OMI")); assert.ok(body.includes("npm test")); assert.ok(body.length < 65536);
 });
 
 test("command output never leaves the machine: the issue section and the PR carry exit codes, not output", async (t) => {
@@ -227,7 +227,7 @@ test("a rejected push explains the likely cause instead of a generic Git verific
 
 test("lens findings in the artifact are bounded explicitly so publishing cannot fail on their size", async (t) => {
  const f = await fixture(t); f.workflow.reviews = Array.from({ length: 18 }, (_, i) => ({ lens: "quality" as const, fingerprint: `fp${i}`, verdict: "fail" as const, findings: Array.from({ length: 50 }, () => "h".repeat(4000)), at: "now" }));
- const body = renderWorkflowArtifact(f.workflow); assert.ok(body.includes("estado local completo")); assert.ok(Buffer.byteLength(body) < 65536);
+ const body = renderWorkflowArtifact(f.workflow); assert.ok(body.includes("estado local de OMI")); assert.ok(Buffer.byteLength(body) < 65536);
 });
 
 test("lens warnings are listed in a readable section that says they do not block, bounded explicitly", async (t) => {
@@ -237,9 +237,9 @@ test("lens warnings are listed in a readable section that says they do not block
  f.workflow.reviews = [{ lens: "compliance", fingerprint: "fp", verdict: "unknown", findings: ["No hay historial rojo/verde"], at: "now" }, { lens: "security", fingerprint: "fp", verdict: "pass", findings: [], at: "now" }];
  const body = renderWorkflowArtifact(f.workflow);
  assert.match(body, /^## Advertencias$/m); assert.match(body, /no bloquean/i);
- assert.match(body, /^ {2}- \*\*Cumplimiento:\*\* ⚠️ unknown\n {4}- No hay historial rojo\/verde$/m); assert.match(body, /^ {2}- \*\*Seguridad:\*\* ✅ pass$/m); assert.match(body, /^ {2}- \*\*Calidad:\*\* sin correr$/m);
+ assert.match(body, /^ {2}- \*\*Cumplimiento:\*\* ❔ sin veredicto, no bloquea · 1 hallazgo\n {4}- No hay historial rojo\/verde$/m); assert.match(body, /^ {2}- \*\*Seguridad:\*\* ✅ aprobó$/m); assert.match(body, /^ {2}- \*\*Calidad:\*\* ⬜ sin correr$/m);
  f.workflow.reviews = [{ lens: "compliance", fingerprint: "fp", verdict: "fail", findings: Array.from({ length: 100 }, () => "h".repeat(4000)), at: "now" }];
- const bounded = renderWorkflowArtifact(f.workflow); assert.match(bounded, /^## Advertencias$/m); assert.match(bounded, /^ {2}- \*\*Cumplimiento:\*\* ❌ fail$/m); assert.ok(bounded.includes("estado local completo")); assert.ok(Buffer.byteLength(bounded) < 65536);
+ const bounded = renderWorkflowArtifact(f.workflow); assert.match(bounded, /^## Advertencias$/m); assert.match(bounded, /^ {2}- \*\*Cumplimiento:\*\* ⚠️ con observaciones, no bloquea · 100 hallazgos$/m); assert.ok(bounded.includes("estado local de OMI")); assert.ok(Buffer.byteLength(bounded) < 65536);
 });
 
 test("a pending receipt for an older body (old format) is never published, neither with the old body nor with the new one", async (t) => {

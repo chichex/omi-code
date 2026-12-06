@@ -8,7 +8,8 @@ import { inspectCheckout } from "../harness/git.ts";
 import { latestChecks, roundRed } from "../harness/check-reds.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 import { decideAlone } from "./development-autonomy.ts";
-import { OMI_GIVE_UP_REASON } from "../harness/autonomy.ts";
+import { itemizedDetail, OMI_GIVE_UP_REASON } from "../harness/autonomy.ts";
+import { withoutPart } from "../harness/lens-markdown.ts";
 
 /** Devuelve la nota para el agente, o undefined si no correspondía. */
 export async function giveUpBeforePr(session: DevelopmentSession, ctx: ExtensionContext): Promise<string | undefined> {
@@ -23,11 +24,11 @@ export async function giveUpBeforePr(session: DevelopmentSession, ctx: Extension
 	// Primero los rojos: aceptar el riesgo libera las vueltas sólo si ya nada más frena el contenido.
 	if (reds.length) {
 		await session.apply({ type: "failures_accepted", fingerprint: snapshot.fingerprint, reason: OMI_GIVE_UP_REASON }, ctx);
-		await decideAlone(session, ctx, { brake: "rounds-exhausted", rule: "rendirse", choice: "aceptar los D y gates en rojo y publicar", detail: [...new Set(reds.map((e) => e.command))].join(" · ").slice(0, 1900) });
+		await decideAlone(session, ctx, { brake: "rounds-exhausted", rule: "rendirse", choice: "aceptar los D y gates en rojo y publicar", detail: itemizedDetail("Se agotaron las vueltas con D o gates en rojo.", "Siguen en rojo:", [...new Set(reds.map((e) => `\`${e.command}\``))]) });
 	}
 	if (findings.length && rendirse === "seguir") {
 		await session.apply({ type: "risk_accepted", fingerprint: snapshot.fingerprint, findings, reason: OMI_GIVE_UP_REASON }, ctx);
-		await decideAlone(session, ctx, { brake: "security-blocker", rule: "rendirse", choice: "aceptar el riesgo de seguridad y publicar", detail: findings.join(" · ").slice(0, 1900) });
+		await decideAlone(session, ctx, { brake: "security-blocker", rule: "rendirse", choice: "aceptar el riesgo de seguridad y publicar", detail: itemizedDetail("Se agotaron las vueltas con un blocker de seguridad sin aceptar.", "Riesgos que OMI aceptó:", findings.map(withoutPart)) });
 	}
 	if (session.current(ctx).blockedReason === EXHAUSTED) return "Se agotaron las vueltas con un blocker de seguridad y Al rendirse lo frena: decide una persona.";
 	return "Al rendirse = seguir: OMI aceptó lo que frenaba y lo anotó. Seguí con verified y publicá el PR draft.";

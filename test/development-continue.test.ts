@@ -27,6 +27,19 @@ test("development_continue: el mensaje pide preguntar en la TUI y no pausar para
 	assert.doesNotMatch(content, /Si estás bloqueado, pausá/);
 });
 
+// Dudas por fase: con la receta aprobada y decidir_tras_receta, OMI rechaza omi_ask y pause; el empujón no los ofrece.
+test("development_continue: con Dudas en decidir para la etapa, el mensaje pide elegir la recomendada y no ofrece omi_ask", async (t) => {
+	const f = await developmentFixture(t, { foundations: { arranque: "auto", receta: "auto", push_pr: "auto" }, confirmar: [], foundationsExtra: { reglas: { dudas: "decidir_tras_receta", rendirse: "frenar", incierta: "frenar" } } });
+	await f.start();
+	const before = continuation(await f.emit("agent_before_settle", settle()))!.content!;
+	assert.match(before, /omi_ask para elegir entre alternativas/, "antes de la receta se pregunta");
+	await f.explore(); await f.action({ action: "planned", plan: f.plan() }); await f.action({ action: "approve" });
+	const after = continuation(await f.emit("agent_before_settle", settle()))!.content!;
+	assert.doesNotMatch(after, /omi_ask para elegir/);
+	assert.match(after, /elegí la opción recomendada, seguí y dejá el motivo en la respuesta/);
+	assert.match(after, /No preguntes con omi_ask ni pauses: OMI rechaza los dos/);
+});
+
 test("development_continue: dos vueltas sin avanzar y frena con un aviso; avanzar renueva el tope", async (t) => {
 	const f = await developmentFixture(t); await f.start();
 	assert.ok(continued(await f.emit("agent_before_settle", settle())));

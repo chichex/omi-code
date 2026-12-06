@@ -9,7 +9,8 @@ import { attemptsLabel, readAttempts, readCommands, readLandAllowance, readRules
 
 export const STAGE_LABELS: Record<ProcessStage, string> = { arranque: "Arranque", receta: "Receta", push_pr: "Push y PR draft", review: "Review", fix: "Corrección", land: "Land", ship: "Ship" };
 export const CHOICE_LABELS = { auto: "Automático", ask: "Con tu sí", manual: "Manual", mixed: "Mixto" } as const satisfies Record<StageReading, string>;
-export const DOUBT_LABELS = { preguntar: "Preguntarte", decidir: "Decidir solo y anotarlo en el PR" } as const;
+// El orden es el de las opciones en /omi-foundations: de menos a más autonomía.
+export const DOUBT_LABELS = { preguntar: "Preguntarte", decidir_tras_receta: "Preguntar hasta aprobar la receta, decidir después", decidir: "Decidir solo y anotarlo en el PR" } as const;
 export const GIVE_UP_LABELS = { frenar: "Frenar y preguntarte", seguir: "Seguir y anotarlo en el PR", seguir_salvo_security: "Seguir, salvo un blocker de security" } as const;
 export const UNCERTAIN_LABELS = { frenar: "Frenar", repetir: "Asumir que falló y repetir" } as const;
 export const LAND_LABELS = { low: "Sólo riesgo bajo", high: "Riesgo alto", "high-despite-warnings": "Riesgo alto aunque haya avisos de seguridad" } as const;

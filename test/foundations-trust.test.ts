@@ -27,6 +27,16 @@ test("foundations_trust: ida y vuelta bajo <OMI_HOME>/agent/foundations con 0700
 	assert.deepEqual((await readdir(dir)).filter((name) => name.endsWith(".tmp")), [], "no deja temporales");
 });
 
+// Dudas por fase: la aceptación local guarda y relee el valor nuevo con su hash, como cualquier otra regla.
+test("foundations_trust: una aceptación con Dudas = decidir_tras_receta se escribe y se relee igual", async (t) => {
+	const dir = foundationsDir(await tempDir(t));
+	const phased: FoundationsBlock = { ...block, reglas: { dudas: "decidir_tras_receta", rendirse: "seguir_salvo_security", incierta: "repetir" } };
+	const saved = record({ accepted: { ...accepted(), block: phased, blockHash: foundationsHash(phased) } });
+	await writeTrust(dir, saved);
+	assert.deepEqual(await readTrust(dir, key), saved);
+	assert.equal((await readTrust(dir, key))?.accepted?.block.reglas?.dudas, "decidir_tras_receta");
+});
+
 test("foundations_trust: otra KB, otro producto u otro repo no comparten revisión", async (t) => {
 	const dir = foundationsDir(await tempDir(t));
 	await writeTrust(dir, record());
