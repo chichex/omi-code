@@ -88,6 +88,23 @@ test("Al rendirse = frenar: un high refutado espera a una persona; la cadena pau
  assert.match(refutedNotes(fixture)[0] ?? "", /high · \*\*espera a una persona\*\*/);
 });
 
+// Tras cerrar sin commit con algo que espera a una persona, /omi-work fix lo rechaza (mismo HEAD) y /omi-work review sólo
+// relee. La pausa y Land lo dicen y dan la salida real, en vez de mandar a fix o review en círculo.
+const SAME_HEAD_HELD = "La última ronda cerró sin commit sobre este HEAD: OMI no abre otra y /omi-work review sólo relee. Decidilo vos: para mergearlo, mergeá en GitHub y corré /omi-work land, que lo registra; para corregirlo a mano, salí con /omi-work stop.";
+test("cierre sin commit con un hallazgo que espera a una persona: la pausa y /omi-work land dicen la salida real", async t => {
+ const fixture = await landsAlone(t, { dudas: "preguntar", rendirse: "frenar", incierta: "frenar" }, [{ id: "F1", severity: "high", message: "El test no cubre el valor 4" }]);
+ const { f, gh } = fixture;
+ await f.command("adopt");
+ const [id = ""] = roundFindingIds(await f.state());
+ await f.action({ action: "verified", findings: [{ id, disposition: "refuted", reason: MOTIVO }] });
+ assert.equal(pauseOf(await f.state())?.detail, SAME_HEAD_HELD);
+ assert.ok(f.messages.includes(`Continuidad en pausa · Un hallazgo necesita una decisión humana: revisalo en /omi-progress y decidí cómo seguir · Detalle: ${SAME_HEAD_HELD}`), f.messages.slice(-3).join("\n"));
+ const before = f.messages.length;
+ await f.command("land");
+ assert.ok(f.messages.slice(before).includes(`Land bloqueado: ${id}: pendiente, requiere humano o disposición obsoleta. ${SAME_HEAD_HELD}`), f.messages.slice(before).join("\n"));
+ assert.equal(gh.pull.merged, false);
+});
+
 test("Al rendirse = seguir_salvo_security: refutar todo cierra la ronda sin commit ni push, un high sigue a Land y el PR lo anota", async t => {
  const fixture = await landsAlone(t, { dudas: "preguntar", rendirse: "seguir_salvo_security", incierta: "frenar" }, [{ id: "F1", severity: "medium", message: "Falta cubrir el valor 3" }, { id: "F2", severity: "high", message: "El test no cubre el valor 4" }]);
  const { f, gh, head } = fixture;
@@ -223,9 +240,13 @@ test("Dudas = decidir y Al rendirse = frenar: lo refutado en una ronda con commi
  assert.equal(held?.observations.at(-1)?.subjectId, s.currentSubject, "y volvió a observar el comentario refutado");
  assert.deepEqual(held?.dispositions.map(d => d.status), ["accepted", "human-required"]);
  assert.equal(pauseOf(state)?.reason, "human-required", f.messages.slice(-3).join("\n"));
+ assert.equal(pauseOf(state)?.detail, undefined, "con commit /omi-work fix sí la reabre: la pausa de siempre");
  assert.equal(s.budget.roundsUsed, 1, "sin ronda 2 automática");
  assert.equal(autonomyNotes(fixture).length, decided, "sin otro «OMI decidió sola»");
  assert.equal(gh.pull.merged, false);
+ const landed = f.messages.length;
+ await f.command("land");
+ assert.match(f.messages.slice(landed).join("\n"), /^Land bloqueado por hallazgos u operaciones pendientes: .+\. Usá \/omi-work fix o \/omi-work review\.$/m, "fuera del cierre sin commit, Land manda a fix como siempre");
  // Una persona decide corregirlo: /omi-work fix primero confirma el ya corregido que la Review volvió a observar y dice
  // que queda uno; el segundo /omi-work fix pregunta «Corregir» y abre la ronda 2 con su sí.
  const said = f.messages.length;

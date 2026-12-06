@@ -26,6 +26,7 @@ import { landReadiness, prepareLand, landPullRequest, acceptObservedMerge, landA
 import { markDraftReady } from "../harness/draft-ready.ts";
 import { operationRetries } from "../harness/process-rules.ts";
 import { lifecycleBlocks } from "../harness/lifecycle-progress.ts";
+import { heldOnClosedHead, SAME_HEAD_HELD } from "../harness/correction-round.ts";
 import { stackUnsupportedText } from "../harness/continuity-pause-text.ts";
 import type { GhaShipDeps } from "../harness/ship-context.ts";
 import type { GhaRecoveryDeps } from "../harness/gha-recovery.ts";
@@ -308,7 +309,7 @@ export async function landLifecycle(session: DevelopmentSession, ctx: ExtensionC
 	// mete entre la última lectura de GitHub (waitForLand) y el merge, ni suma tiempo a esa espera.
 	await noteReviewInPr(session, ctx, { retry: "el próximo /omi-work land lo vuelve a intentar." });
 	const blocks = lifecycleBlocks(state);
-	if (blocks.length) throw new Error(`Land bloqueado por hallazgos u operaciones pendientes: ${blocks.join("; ")}. Usá /omi-work fix o /omi-work review.`);
+	if (blocks.length) throw new Error(heldOnClosedHead(s) ? `Land bloqueado: ${blocks.join("; ")}. ${SAME_HEAD_HELD}` : `Land bloqueado por hallazgos u operaciones pendientes: ${blocks.join("; ")}. Usá /omi-work fix o /omi-work review.`);
 	if (pull.draft) {
 		const intent = newIntent(s, "ready");
 		await operate(session, ctx, intent, activity => decide(session, ctx, intent, s, `Marcar el PR #${subject.number} listo para review`, "Sale de draft. No mergea ni autoriza el merge.", { mode: config.land.mode, activity, chain }),
