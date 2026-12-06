@@ -9,7 +9,8 @@ import { createWorkflow } from "../src/harness/state.ts";
 import { sourceHash } from "../src/harness/model.ts";
 import { defaultLifecycleConfig, lifecycleHash } from "../src/harness/lifecycle-config.ts";
 import * as life from "../src/harness/lifecycle-state.ts";
-import { reviewLocalChange } from "../src/harness/lifecycle-local-review.ts";
+import { reviewLocalChange, LOCAL_REVIEW_SYSTEM } from "../src/harness/lifecycle-local-review.ts";
+import { SEVERITY_CRITERIA } from "../src/harness/review-severity.ts";
 import { createLocalReviewCall } from "../src/tui/development-local-review.ts";
 import { fixedReviewMaterial, MAX_REVIEW_MATERIAL_BYTES } from "../src/harness/review-material.ts";
 import { readWorkflow, updateWorkflow } from "../src/harness/store.ts";
@@ -145,4 +146,18 @@ test("material local proviene del SHA fijo completo y el claim privado sobrevive
  git("update-index", "--cacheinfo", `160000,${head},vendor`); git("commit", "-m", "test: gitlink head"); const submoduleHead = git("rev-parse", "HEAD"); git("config", "diff.ignoreSubmodules", "all");
  const material = await fixedReviewMaterial(dir, { repo, pr: 42, headSha: submoduleHead, baseSha: submoduleBase, correlationId: nonce });
  assert.equal(material.fileCount, 1, "La configuración local no oculta un gitlink cambiado"); assert.match(material.prompt, /vendor/); assert.match(material.prompt, new RegExp(base)); assert.match(material.prompt, new RegExp(head));
+ // D: el material lleva el criterio de severidad en sus instrucciones; el diff y la identidad siguen aparte.
+ const instructions = (JSON.parse(material.prompt) as { instructions: string }).instructions;
+ assert.ok(instructions.includes(SEVERITY_CRITERIA), instructions); assert.match(instructions, /^Revisar todo el material\./);
+});
+
+// D: sin criterio, el reviewer marcaba todo low. El system prompt local define cada nivel con un ejemplo y dice que low no se corrige.
+test("D: la Review local recibe el criterio de severidad en su system prompt, con el mismo contrato de salida", async () => {
+ let system = "";
+ const result = await reviewLocalChange(root(), "review-op", { ...ports(), call: async (context: unknown) => { system = (context as { systemPrompt: string }).systemPrompt; return answer({ verdict: "findings", findings: [{ ...finding, severity: "low" }] }); } });
+ assert.equal(result.status, "findings"); assert.equal(result.receipt?.findings[0]?.severity, "low");
+ assert.equal(system, LOCAL_REVIEW_SYSTEM); assert.ok(system.includes(SEVERITY_CRITERIA));
+ for (const level of ["critical", "high", "medium", "low", "unknown"]) assert.match(SEVERITY_CRITERIA, new RegExp(`^- ${level}: .+`, "m"), level);
+ assert.match(SEVERITY_CRITERIA, /low no se corrige: queda anotado en el PR/); assert.match(SEVERITY_CRITERIA, /no la infles ni la desinfles/);
+ assert.match(system, /"severity":"low\|medium\|high\|critical\|unknown"/, "el formato de salida no cambia");
 });

@@ -20,6 +20,8 @@ import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import { runReadonlyGhaReview } from "../scripts/review-runner.ts";
 import { inspectReviewSubject, prepareReviewMaterial } from "../scripts/review-workflow.ts";
 import { MAX_REVIEW_MATERIAL_BYTES } from "../src/harness/review-material.ts";
+import { ModelReviewSchema } from "../src/harness/gha-review-contract.ts";
+import { SEVERITY_CRITERIA } from "../src/harness/review-severity.ts";
 import { parseReviewDispatchInputs, buildReviewArtifact, validateGhaReview, selectCorrelatedReviewRun, reviewRunName, observeGhaReview, startGhaReview, type GhaReviewPorts } from "../src/harness/lifecycle-gha-review.ts";
 
 const repo = "acme/app", head = "b".repeat(40), base = "a".repeat(40), workflowSha = "e".repeat(40), correlationId = "12345678-1234-4234-8234-123456789abc";
@@ -142,6 +144,16 @@ test("runner SDK fuerte observa opciones sin tools/settings/MCP y nunca pone cre
  assert.equal(captured.env?.CLAUDE_CODE_OAUTH_TOKEN, "fixture-oauth"); assert.equal(captured.env?.GH_TOKEN, undefined); assert.equal(captured.env?.ANTHROPIC_API_KEY, undefined);
  assert.ok(!prompt.includes("fixture-oauth") && !prompt.includes("fixture-gh") && !String(captured.systemPrompt).includes("fixture-oauth"));
  const permission = await captured.canUseTool?.("Bash", { command: "echo not-executed" }, { signal: AbortSignal.timeout(1000), toolUseID: "tool1", requestId: "request1" }); assert.equal(permission?.behavior, "deny");
+});
+
+// D: el reviewer GHA recibe el criterio de severidad. El material lo trae el workflow desde su propio checkout (github.sha
+// del ref configurado), así que una Review ya despachada sigue con el prompt de ese commit.
+test("D: el system prompt del runner GHA lleva el criterio de severidad y el schema de salida no cambia", async () => {
+ let captured: Options | undefined;
+ const query = (input: { prompt: string; options: Options }) => { captured = input.options; return (async function* () { yield { type: "result", subtype: "success", is_error: false, stop_reason: "end_turn", structured_output: { verdict: "findings", findings: [{ id: "F1", severity: "low", message: "Renombrar", path: null, line: null }] } }; })(); };
+ const result = await runReadonlyGhaReview({ material: "Diff completo fixture", cwd: "/trusted", model: "claude-opus-5-5", effort: "xhigh", signal: AbortSignal.timeout(1000), env: {}, query });
+ assert.equal(result.conclusion, "success"); assert.ok(String(captured?.systemPrompt).includes(SEVERITY_CRITERIA));
+ assert.deepEqual(captured?.outputFormat, { type: "json_schema", schema: { ...ModelReviewSchema } });
 });
 
 test("runner no acredita truncamiento, error, tools inesperadas o salida sin schema", async () => {
