@@ -65,10 +65,11 @@ function passingGhaReview(checkout: Parameters<typeof persistGhaReviewRequest>[0
    currentSubject: async () => ({ repo: request.repo, pr: request.pr, headSha: request.headSha, baseSha: request.baseSha }) } };
  };
 }
-/** Todo automático con Review por GHA: ningún comentario de GitHub es hallazgo. ada aprueba el HEAD, como pide la rama. */
-async function allAutoWithGha(t: Parameters<typeof continuityFixture>[0], findings: ArtifactFinding[] = []) {
+/** Todo automático con Review por GHA: ningún comentario de GitHub es hallazgo. ada aprueba el HEAD, como pide la rama.
+ * `onReview` corre con el id de cada operación Review antes de leer su run; por ejemplo, para sembrar un comentario con su marcador. */
+async function allAutoWithGha(t: Parameters<typeof continuityFixture>[0], findings: ArtifactFinding[] = [], onReview?: (operationId: string) => void) {
  let ports: LifecyclePorts["ghaReview"];
- const fixture = await continuityFixture(t, { historical: true, rules, lifecycle: { ghaReview: (state, id) => ports?.(state, id) }, change: block => {
+ const fixture = await continuityFixture(t, { historical: true, rules, lifecycle: { ghaReview: (state, id) => { onReview?.(id); return ports?.(state, id); } }, change: block => {
   allAuto(block); block.review.provider = { kind: "gha", workflow: "claude-review.yml", ref: "main", contract: "omi-review-v1" };
  } });
  ports = passingGhaReview(fixture.f.checkout, findings);
@@ -123,6 +124,23 @@ for (const failure of ["el POST falla", "el POST sale pero se pierde la respuest
  assert.equal(gh.pull.merged, true, "un fallo al anotar no corta la cadena");
  assert.ok(f.messages.some(m => /^No se pudo anotar en el PR #42 la Review 1 de OMI/.test(m)), f.messages.join("\n"));
  assert.equal(reviewNotes(gh).length, failure === "no se puede leer la cuenta" ? 0 : 1, "sin leer el PR no comenta; si puede, Land lo publica una vez");
+});
+
+// D (M4): el marcador sólo cuenta si el comentario es de la cuenta de OMI. Ej.: mallory copia `<!-- omi-development:review
+// id=… -->` de esa Review; OMI igual publica el suyo. Si el comentario ya es de OMI ("author" en el fake), no lo repite.
+for (const [who, login] of [["de otra persona", "mallory"], ["de la cuenta de OMI", "author"]] as const) test(`D · ya hay un comentario ${who} con el marcador exacto de la Review: ${login === "author" ? "no lo duplica" : "OMI publica el suyo igual"}`, async t => {
+ const seeded = new Set<string>(); let gh: Awaited<ReturnType<typeof allAutoWithGha>>["gh"] | undefined;
+ const fixture = await allAutoWithGha(t, [artifactFinding("L1", "low", "Renombrar la variable")], id => {
+  if (seeded.has(id)) return; seeded.add(id);
+  gh!.comments.push({ id: 900 + seeded.size, login, body: `<!-- omi-development:review id=${id} -->\nYa lo anoté yo` });
+ });
+ gh = fixture.gh;
+ await fixture.f.command("adopt");
+ assert.equal(seeded.size, 1, "una sola Review");
+ const [id] = seeded, marked = gh.comments.filter(c => REVIEW_MARKER.exec(c.body)?.[1] === id);
+ assert.deepEqual(marked.map(c => c.login), login === "author" ? ["author"] : ["mallory", "author"]);
+ assert.equal(reviewNotes(gh).length, login === "author" ? 0 : 1, "OMI publica a lo sumo uno, el suyo");
+ assert.equal(gh.pull.merged, true);
 });
 
 // Review #118: los comentarios sueltos no frenan Land; para frenar se usa «Request changes», de quien puede escribir.
