@@ -103,13 +103,20 @@ function retryFailed(s: EnabledLifecycle, config: LifecycleConfig, rules: Proces
  const [action, stage] = RETRY_ACTION[op.kind as keyof typeof RETRY_ACTION];
  return offer(config, stage, action);
 }
-/** Un hallazgo que espera a una persona porque el corrector lo refutó: figura como refuted en lo que declaró la última ronda
- * cerrada y su disposición vigente es human-required. OMI no decide sola volver a corregir lo que su corrector acaba de
- * refutar: con Dudas = decidir solo, eso abría otra ronda sobre el mismo HEAD y publicaba «OMI decidió sola». */
+/** Un hallazgo que espera a una persona porque el corrector lo refutó. OMI no decide sola volver a corregirlo: con Dudas =
+ * decidir solo, eso abría otra ronda y publicaba «OMI decidió sola». Se mira el historial y no la disposición vigente: tras
+ * una ronda con commit, la Review del HEAD nuevo vuelve a observarlo (un comentario de GitHub sigue ahí) y esa disposición
+ * queda obsoleta. Retenido: sin resolver en el sujeto actual, y la última ronda que lo tuvo ya cerró, lo declaró refuted y
+ * al cerrar lo dejó human-required (en su HEAD nuevo, sobre la observación que agrupó). Si una persona pide corregirlo
+ * (/omi-work fix: una ronda nueva que lo incluye), esa pasa a ser la última y manda lo que declare. La cadena no abre esa
+ * ronda: este mismo selector pausa antes. Ej.: refutado en la ronda 1 → pausa; la ronda 2 de la persona lo corrige → no. */
 function refutedHeld(s: EnabledLifecycle): boolean {
- const round = s.corrections?.findLast(r => r.status === "verified" || r.status === "pushed");
- const refuted = new Set(round?.declared?.filter(d => d.disposition === "refuted").map(d => d.id) ?? []);
- return refuted.size > 0 && s.ledger.some(f => refuted.has(f.id) && currentDisposition(s, f)?.status === "human-required");
+ return s.ledger.some(f => {
+  const round = s.corrections?.findLast(r => r.findings.some(ref => ref.id === f.id)), ref = round?.findings.find(x => x.id === f.id);
+  if (settled(s, f) || !round || !ref || (round.status !== "verified" && round.status !== "pushed")) return false;
+  return !!round.declared?.some(d => d.id === f.id && d.disposition === "refuted")
+   && f.dispositions.some(d => d.status === "human-required" && d.subjectId === round.newSubjectId && d.observationHash === ref.hash);
+ });
 }
 function findingStatus(s: EnabledLifecycle): "clear" | "fix" | "human" {
  if (s.ledger.some(f => currentDisposition(s, f)?.status === "human-required")) return "human";
@@ -134,8 +141,9 @@ function reviewOrFix(input: ContinuityInput, s: EnabledLifecycle, config: Lifecy
  const rules = input.rules ?? LEGACY_RULES, findings = findingStatus(s);
  // #115: un hallazgo que pide una persona es una duda; con Dudas = decidir solo se corrige (la recomendada) y se anota.
  // Después del PR la receta ya está aprobada: decidir_tras_receta también decide. Lo que el corrector refutó y espera a una
- // persona no es una duda de OMI: la decide una persona, siempre (también antes de que Al rendirse se rinda por rondas).
- if (findings === "human" && (!decidesAlone(rules, true) || refutedHeld(s))) return pause("human-required");
+ // persona no es una duda de OMI: la decide una persona, siempre (también antes de que Al rendirse se rinda por rondas, y
+ // aunque la Review de un HEAD nuevo lo haya vuelto a observar y su disposición vigente ya no sea human-required).
+ if (findings === "human" && !decidesAlone(rules, true) || refutedHeld(s)) return pause("human-required");
  if (findings !== "clear") {
   const offered = offer(config, "fix", "fix"), fix = findings === "human" && offered.kind === "action" ? { ...offered, doubt: "human-required" as const } : offered;
   // En la cadena, corrections auto no abre «Ya corregidos» (fixLifecycle): sin rondas no queda acción. A mano sí los confirma.

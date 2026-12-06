@@ -16,3 +16,12 @@ test("processRunner decodifica stdout y stderr una sola vez: un carácter multib
 	assert.equal(result.stdout, "í".repeat(4));
 	assert.equal(result.stderr, "😀".repeat(4));
 });
+
+// Los POST de comentarios de OMI (y las lecturas de GitHub) cortan un `gh` colgado abortando su signal: processRunner
+// tiene que matar al hijo. Rechaza recién en `close`, así que rechazar prueba que el hijo terminó.
+test("processRunner con signal: al abortar mata al hijo colgado, que leía stdin, y rechaza con AbortError", async () => {
+	const started = Date.now();
+	const hung = processRunner.run(process.execPath, ["-e", "process.stdin.resume(); setInterval(() => {}, 1000)"], { input: "{\"body\":\"x\"}", signal: AbortSignal.timeout(100) });
+	await assert.rejects(hung, { name: "AbortError" });
+	assert.ok(Date.now() - started < 5000, `cortó en ${Date.now() - started} ms`);
+});

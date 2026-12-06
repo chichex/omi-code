@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import type { Workflow } from "../src/harness/model.ts";
 import type { LifecycleConfig } from "../src/harness/lifecycle-schema.ts";
+import { REFUTED_MARKER } from "../src/harness/refuted-note.ts";
 import { autoContinuity, continuityFixture, roundFindingIds } from "./helpers/lifecycle-continuity.ts";
 
 type Fixture = Awaited<ReturnType<typeof continuityFixture>>;
@@ -26,8 +27,8 @@ function localReview({ f }: Fixture, findings: { id: string; severity: string; m
  } }));
 }
 type Rules = { dudas: "preguntar" | "decidir" | "decidir_tras_receta"; rendirse: "frenar" | "seguir" | "seguir_salvo_security"; incierta: "frenar" };
-async function round(t: Parameters<typeof continuityFixture>[0], change: (block: LifecycleConfig) => void, rules?: Rules): Promise<Fixture> {
- return continuityFixture(t, { historical: true, foundations: AUTO, ...(rules ? { rules } : {}), change: block => { block.review.mode = "auto"; block.corrections.mode = "ask"; change(block); } });
+async function round(t: Parameters<typeof continuityFixture>[0], change: (block: LifecycleConfig) => void, rules?: Rules, commentTimeoutMs?: number): Promise<Fixture> {
+ return continuityFixture(t, { historical: true, foundations: AUTO, ...(rules ? { rules } : {}), ...(commentTimeoutMs ? { commentTimeoutMs } : {}), change: block => { block.review.mode = "auto"; block.corrections.mode = "ask"; change(block); } });
 }
 const refutedNotes = ({ gh }: Fixture) => gh.notes.filter(n => n.startsWith("<!-- omi-development:refuted id=correction:"));
 const autonomyNotes = ({ gh }: Fixture) => gh.notes.filter(n => n.startsWith("<!-- omi-development:autonomy"));
@@ -70,8 +71,8 @@ test("findings fuera de una ronda post-PR se rechaza: no hay hallazgos que decla
 
 /** Review local con Land y la cadena en auto, y main sin reviews humanas requeridas: lo único que puede frenar el merge son
  * los hallazgos. Es el caso de la revisión adversarial de PR-BC2. */
-async function landsAlone(t: Parameters<typeof continuityFixture>[0], rules: Rules, findings: { id: string; severity: string; message: string }[]): Promise<Fixture> {
- const fixture = await round(t, block => { block.review.provider = { kind: "local" }; block.continuity = { ...autoContinuity }; block.land.mode = "auto"; }, rules);
+async function landsAlone(t: Parameters<typeof continuityFixture>[0], rules: Rules, findings: { id: string; severity: string; message: string }[], commentTimeoutMs?: number): Promise<Fixture> {
+ const fixture = await round(t, block => { block.review.provider = { kind: "local" }; block.continuity = { ...autoContinuity }; block.land.mode = "auto"; }, rules, commentTimeoutMs);
  localReview(fixture, findings); withoutRequiredReviews(fixture);
  return fixture;
 }
@@ -86,6 +87,23 @@ test("Al rendirse = frenar: un high refutado espera a una persona; la cadena pau
  assert.equal(gh.pull.merged, false, "la palabra del corrector no deja pasar más que Al rendirse");
  assert.equal(pauseOf(state)?.reason, "human-required");
  assert.match(refutedNotes(fixture)[0] ?? "", /high · \*\*espera a una persona\*\*/);
+});
+
+// Tras cerrar sin commit con algo que espera a una persona, /omi-work fix lo rechaza (mismo HEAD) y /omi-work review sólo
+// relee. La pausa y Land lo dicen y dan la salida real, en vez de mandar a fix o review en círculo.
+const SAME_HEAD_HELD = "La última ronda cerró sin commit sobre este HEAD: OMI no abre otra y /omi-work review sólo relee. Decidilo vos: para mergearlo, mergeá en GitHub y corré /omi-work land, que lo registra; para corregirlo a mano, salí con /omi-work stop.";
+test("cierre sin commit con un hallazgo que espera a una persona: la pausa y /omi-work land dicen la salida real", async t => {
+ const fixture = await landsAlone(t, { dudas: "preguntar", rendirse: "frenar", incierta: "frenar" }, [{ id: "F1", severity: "high", message: "El test no cubre el valor 4" }]);
+ const { f, gh } = fixture;
+ await f.command("adopt");
+ const [id = ""] = roundFindingIds(await f.state());
+ await f.action({ action: "verified", findings: [{ id, disposition: "refuted", reason: MOTIVO }] });
+ assert.equal(pauseOf(await f.state())?.detail, SAME_HEAD_HELD);
+ assert.ok(f.messages.includes(`Continuidad en pausa · Un hallazgo necesita una decisión humana: revisalo en /omi-progress y decidí cómo seguir · Detalle: ${SAME_HEAD_HELD}`), f.messages.slice(-3).join("\n"));
+ const before = f.messages.length;
+ await f.command("land");
+ assert.ok(f.messages.slice(before).includes(`Land bloqueado: ${id}: pendiente, requiere humano o disposición obsoleta. ${SAME_HEAD_HELD}`), f.messages.slice(before).join("\n"));
+ assert.equal(gh.pull.merged, false);
 });
 
 test("Al rendirse = seguir_salvo_security: refutar todo cierra la ronda sin commit ni push, un high sigue a Land y el PR lo anota", async t => {
@@ -108,6 +126,37 @@ test("Al rendirse = seguir_salvo_security: refutar todo cierra la ronda sin comm
  assert.ok(note && !extra.length, "una sola nota de lo refutado");
  assert.match(note, /Hallazgos refutados · ronda 1/); assert.ok(note.includes("value.cjs ya devuelve 2"), "con el motivo");
  assert.match(note, /Falta cubrir el valor 3/); assert.match(note, /medium · diferido/); assert.match(note, /high · diferido/);
+});
+
+// El marcador de la nota sólo cuenta si es de la cuenta de OMI: el id de la ronda es predecible. Ej.: mallory copia
+// `<!-- omi-development:refuted id=<ronda> -->` antes de que OMI comente; OMI publica la suya igual. Si ya es de OMI
+// ("author" en el fake, la cuenta de `gh`), no la repite.
+for (const [who, login] of [["de otra persona", "mallory"], ["de la cuenta de OMI", "author"]] as const) test(`nota de lo refutado: ya hay un comentario ${who} con su marcador exacto: ${login === "author" ? "no la duplica" : "OMI publica la suya igual"}`, async t => {
+ const fixture = await landsAlone(t, { dudas: "preguntar", rendirse: "seguir_salvo_security", incierta: "frenar" }, [{ id: "F1", severity: "medium", message: "Falta cubrir el valor 3" }]);
+ const { f, gh } = fixture;
+ await f.command("adopt");
+ const started = await f.state(), op = enabled(started).corrections?.at(-1)?.operationId ?? "";
+ assert.ok(op, "la ronda está abierta");
+ gh.comments.push({ id: 900, login, body: `<!-- omi-development:refuted id=${op} -->\nYa lo anoté yo` });
+ await f.action({ action: "verified", findings: roundFindingIds(started).map(id => ({ id, disposition: "refuted", reason: MOTIVO })) });
+ const marked = gh.comments.filter(c => REFUTED_MARKER.exec(c.body)?.[1] === op);
+ assert.deepEqual(marked.map(c => c.login), login === "author" ? ["author"] : ["mallory", "author"]);
+ assert.equal(refutedNotes(fixture).length, login === "author" ? 0 : 1, "OMI publica a lo sumo una, la suya");
+});
+
+// Un `gh api` colgado al publicar la nota de lo refutado no traba la cadena: el POST tiene plazo (15 s; acá 50 ms) y,
+// vencido, es un fallo más: avisa, cada motivo queda en el estado y la cadena sigue a Land.
+test("la nota de lo refutado con un POST que nunca responde: vence el plazo, avisa y la cadena sigue a Land", { timeout: 30_000 }, async t => {
+ const fixture = await landsAlone(t, { dudas: "preguntar", rendirse: "seguir_salvo_security", incierta: "frenar" }, [{ id: "F1", severity: "medium", message: "Falta cubrir el valor 3" }], 50);
+ const { f, gh } = fixture, handle = gh.handle; let hung = 0;
+ gh.handle = (args, input) => args.includes("POST") && String(JSON.parse(input ?? "{}").body ?? "").startsWith("<!-- omi-development:refuted") ? (hung++, { stdout: "", hang: true }) : handle(args, input);
+ await f.command("adopt");
+ const ids = roundFindingIds(await f.state());
+ await f.action({ action: "verified", findings: ids.map(id => ({ id, disposition: "refuted", reason: MOTIVO })) });
+ assert.equal(hung, 1);
+ assert.ok(f.messages.some(m => /^No se pudo anotar en el PR #42 lo que refutó el corrector \(GitHub no confirmó el comentario\)\./.test(m)), f.messages.join("\n"));
+ assert.deepEqual(refutedNotes(fixture), []);
+ assert.equal(gh.pull.merged, true, "un POST colgado no traba Land");
 });
 
 // OMI no decide sola volver a corregir lo que su corrector acaba de refutar: pausa y espera a una persona, sin el comentario
@@ -158,12 +207,8 @@ test("un comentario de GitHub (sin severidad) refutado espera a una persona: la 
  assert.match(refutedNotes(fixture)[0] ?? "", /espera a una persona/);
 });
 
-test("ronda que corrige uno y refuta otro: push del commit, corregido sólo el declarado y el refutado anotado en el PR", async t => {
- const fixture = await round(t, block => { block.continuity = { ...autoContinuity, review: "manual", land: "manual" }; });
- const { f, gh, head } = fixture;
- gh.inline.push({ id: 501, body: "Falta cubrir el valor 3", commit_id: head, path: "value.cjs", line: 1 }, { id: 502, body: "Renombrar value", commit_id: head, path: "value.cjs", line: 1 });
- await f.command("adopt"); await f.command("review");
- const ids = roundFindingIds(await f.state()), [fix = "", keep = ""] = ids;
+/** El corrector cubre el valor 3 en el paso C de la ronda en curso: rojo, verde, commit y el D. Devuelve el HEAD nuevo. */
+async function coverValue3({ f }: Fixture): Promise<string> {
  const step = (await f.state()).steps.at(-1); assert.ok(step);
  await f.action({ action: "step", id: step.id });
  await f.write("test.cjs", 'require("node:assert/strict").equal(require("./value.cjs"), 3);\n');
@@ -172,7 +217,17 @@ test("ronda que corrige uno y refuta otro: push del commit, corregido sólo el d
  await f.invoke("omi_workflow_check", { kind: "green", command: "node test.cjs", stepId: step.id });
  await f.invoke("omi_workflow_commit", { stepId: step.id, message: "fix: cubrir el valor 3", paths: ["value.cjs", "test.cjs"] });
  await f.invoke("omi_workflow_check", { kind: "verification", command: "node test.cjs", caseId: "D1" });
- const newHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: f.checkout.root, encoding: "utf8" }).trim();
+ return execFileSync("git", ["rev-parse", "HEAD"], { cwd: f.checkout.root, encoding: "utf8" }).trim();
+}
+const twoComments = ({ gh, head }: Fixture) => gh.inline.push({ id: 501, body: "Falta cubrir el valor 3", commit_id: head, path: "value.cjs", line: 1 }, { id: 502, body: "Renombrar value", commit_id: head, path: "value.cjs", line: 1 });
+
+test("ronda que corrige uno y refuta otro: push del commit, corregido sólo el declarado y el refutado anotado en el PR", async t => {
+ const fixture = await round(t, block => { block.continuity = { ...autoContinuity, review: "manual", land: "manual" }; });
+ const { f } = fixture;
+ twoComments(fixture);
+ await f.command("adopt"); await f.command("review");
+ const ids = roundFindingIds(await f.state()), [fix = "", keep = ""] = ids;
+ const newHead = await coverValue3(fixture);
  await f.action({ action: "verified", findings: [{ id: fix, disposition: "corrected" }, { id: keep, disposition: "refuted", reason: "Renombrar no es parte del issue" }] });
  const s = enabled(await f.state());
  assert.equal(f.remote.pushed.get(f.checkout.branch), newHead, "el commit se publicó");
@@ -180,4 +235,44 @@ test("ronda que corrige uno y refuta otro: push del commit, corregido sólo el d
  const note = refutedNotes(fixture)[0] ?? "";
  assert.ok(note.includes(keep) || note.includes(escape(keep)), "nombra el refutado"); assert.ok(!note.includes(`${fix}\``), "no nombra el corregido");
  assert.match(note, /Renombrar no es parte del issue/);
+});
+
+// Revisión de #130: lo refutado que espera a una persona pausa también tras una ronda CON commit. La Review del HEAD nuevo
+// vuelve a observar el comentario de GitHub y su disposición queda obsoleta: antes OMI abría sola las rondas 2 y 3 sobre lo
+// mismo (accepted>human-required>accepted>…), con su «OMI decidió sola», hasta agotarlas. Una persona sí puede pedirla.
+test("Dudas = decidir y Al rendirse = frenar: lo refutado en una ronda con commit pausa tras la Review del HEAD nuevo; /omi-work fix lo reabre a mano", async t => {
+ const fixture = await continuityFixture(t, { historical: true, foundations: AUTO, rules: { dudas: "decidir", rendirse: "frenar", incierta: "frenar" }, change: block => {
+  block.continuity = { ...autoContinuity }; block.review.mode = "auto"; block.corrections.mode = "auto"; block.land.mode = "auto";
+ } });
+ const { f, gh } = fixture;
+ twoComments(fixture);
+ await f.command("adopt");
+ const [fix = "", keep = ""] = roundFindingIds(await f.state());
+ assert.equal(enabled(await f.state()).corrections?.at(-1)?.scopeSource, "decided", "la ronda 1 la abrió OMI sola");
+ const decided = autonomyNotes(fixture).length, newHead = await coverValue3(fixture);
+ await f.action({ action: "verified", findings: [{ id: fix, disposition: "corrected" }, { id: keep, disposition: "refuted", reason: "Renombrar no es parte del issue" }] });
+ const state = await f.state(), s = enabled(state), held = s.ledger.find(x => x.id === keep);
+ assert.equal(f.remote.pushed.get(f.checkout.branch), newHead, "el commit se publicó");
+ assert.ok(s.operations.some(o => o.kind === "review" && o.subjectId === s.currentSubject && o.status === "confirmed"), "la Review del HEAD nuevo corrió");
+ assert.equal(held?.observations.at(-1)?.subjectId, s.currentSubject, "y volvió a observar el comentario refutado");
+ assert.deepEqual(held?.dispositions.map(d => d.status), ["accepted", "human-required"]);
+ assert.equal(pauseOf(state)?.reason, "human-required", f.messages.slice(-3).join("\n"));
+ assert.equal(pauseOf(state)?.detail, undefined, "con commit /omi-work fix sí la reabre: la pausa de siempre");
+ assert.equal(s.budget.roundsUsed, 1, "sin ronda 2 automática");
+ assert.equal(autonomyNotes(fixture).length, decided, "sin otro «OMI decidió sola»");
+ assert.equal(gh.pull.merged, false);
+ const landed = f.messages.length;
+ await f.command("land");
+ assert.match(f.messages.slice(landed).join("\n"), /^Land bloqueado por hallazgos u operaciones pendientes: .+\. Usá \/omi-work fix o \/omi-work review\.$/m, "fuera del cierre sin commit, Land manda a fix como siempre");
+ // Una persona decide corregirlo: /omi-work fix primero confirma el ya corregido que la Review volvió a observar y dice
+ // que queda uno; el segundo /omi-work fix pregunta «Corregir» y abre la ronda 2 con su sí.
+ const said = f.messages.length;
+ await f.command("fix");
+ assert.deepEqual(f.messages.slice(said), ["Quedan 1 hallazgo(s): /omi-work fix para corregirlos.", "Continuidad en pausa · Un hallazgo necesita una decisión humana: revisalo en /omi-progress y decidí cómo seguir"],
+  "la cadena no lo corrige sola: sigue esperando a la persona");
+ await f.command("fix");
+ assert.ok(f.prompts.some(p => p === "Corregir 1 hallazgo(s) en el PR #42"), "le preguntó a la persona");
+ const after = enabled(await f.state()), second = after.corrections?.at(-1);
+ assert.equal(after.budget.roundsUsed, 2); assert.equal(second?.scopeSource, "person");
+ assert.ok(second?.findings.some(x => x.id === keep), "la ronda de la persona incluye el refutado");
 });

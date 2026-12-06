@@ -431,3 +431,46 @@ test("D: low + medium abre ronda sólo por el medium; unknown, medium, high y cr
   action(other, "fix");
  }
 });
+
+// Revisión de #130: lo refutado que espera a una persona también pausa tras una ronda CON commit. La Review del HEAD nuevo
+// vuelve a observar el hallazgo (un comentario de GitHub sigue ahí) y la disposición human-required queda obsoleta. Antes
+// OMI abría sola otra ronda sobre lo mismo (accepted>human-required>accepted>…) hasta agotarlas.
+type Declared = "corrected" | "refuted";
+/** finding1 (comentario de GitHub) pasó por rondas cerradas con commit, una por elemento de `rounds`: head1 → head2 → …
+ * Cada una lo declaró como dice y lo dejó dispuesto así en su HEAD nuevo. Después, la Review del último HEAD lo vuelve a
+ * observar. `source`: quién abrió cada ronda (scopeSource); por defecto, OMI sola. */
+function reobserved(rounds: { declared: Declared; status: "corrected" | "human-required" | "deferred"; source?: "person" | "policy" | "decided" }[]): ContinuityInput {
+ const i = reviewed(); finding(i);
+ const s = enabled(i), f = s.ledger[0]!, review = s.operations[0]!, subject = s.subjects[0]!;
+ assert.ok(review.status === "confirmed");
+ f.observations[0]!.provider = "github"; f.observations[0]!.severity = "unknown";
+ rounds.forEach((r, n) => {
+  const from = `head${n + 1}`, to = `head${n + 2}`, o = f.observations.at(-1)!;
+  f.dispositions.push({ findingId: f.id, subjectId: from, observationHash: o.hash, observationSequence: f.observations.length, status: "accepted", evidenceIds: [], reason: "Para la ronda", at });
+  s.corrections = [...s.corrections ?? [], { ...round(), operationId: `correction${n + 1}`, subjectId: from, scopeSource: r.source ?? "decided", findings: [{ id: f.id, hash: o.hash, sequence: f.observations.length, dispositionSequence: f.dispositions.length }],
+   declared: [{ id: f.id, disposition: r.declared, ...(r.declared === "refuted" ? { reason: "No es parte del issue" } : {}) }], status: "pushed", newSubjectId: to, head: `${n + 2}`.repeat(40), fingerprint: "f".repeat(64), pushOperationId: `push${n + 1}` }];
+  f.dispositions.push({ findingId: f.id, subjectId: to, observationHash: o.hash, observationSequence: f.observations.length, status: r.status, evidenceIds: r.status === "corrected" ? [`verification:correction${n + 1}`] : [], reason: `Ronda ${n + 1}`, at });
+  // El HEAD nuevo, su Review y la observación de nuevo del mismo comentario: la disposición de la ronda queda obsoleta.
+  s.subjects.push({ ...subject, id: to, headSha: `${n + 2}`.repeat(40) }); s.currentSubject = to;
+  s.operations.push({ ...review, id: `review${n + 2}`, subjectId: to, correlationId: `correlation${n + 2}`, receipt: { ...review.receipt, operationId: `review${n + 2}`, correlationId: `correlation${n + 2}`, subjectId: to, verifiedSubjectId: to } } as typeof review);
+  f.observations.push({ ...o, subjectId: to, operationId: `review${n + 2}`, hash: `${n + 2}`.repeat(64), sequence: f.observations.length + 1 });
+ });
+ // Queda al menos una ronda: la pausa no es por rondas agotadas.
+ s.budget.roundsUsed = rounds.length; s.pins[0]!.accepted.block.corrections.maxRounds = rounds.length + 1;
+ return { ...i, reviewObserved: { operationId: `review${rounds.length + 1}`, subjectId: s.currentSubject! }, rules: rules({ dudas: "decidir" }) };
+}
+test("refutado y human-required en una ronda con commit: la Review del HEAD nuevo lo vuelve a observar y pausa, también con Dudas = decidir", () => {
+ const i = reobserved([{ declared: "refuted", status: "human-required" }]);
+ assert.equal(enabled(i).ledger[0]!.dispositions.at(-1)?.subjectId, "head2", "la disposición es del HEAD de la ronda");
+ assert.deepEqual(select(i), { kind: "pause", reason: "human-required" }, "no abre sola otra ronda sobre lo que su corrector refutó");
+ assert.deepEqual(select({ ...i, rules: rules({ dudas: "decidir_tras_receta" }) }), { kind: "pause", reason: "human-required" });
+ // Una persona lo mandó a corregir (/omi-work fix: otra ronda que lo incluye) y el corrector lo volvió a refutar: pausa otra vez.
+ pause(reobserved([{ declared: "refuted", status: "human-required" }, { declared: "refuted", status: "human-required", source: "person" }]), "human-required");
+});
+test("el caso sano sigue abriendo ronda: nunca refutado, refutado y diferido, o refutado y después corregido en la ronda que pidió una persona", () => {
+ const fix = { kind: "action", action: "fix", stage: "fix", mode: "auto" };
+ assert.deepEqual(select(reobserved([{ declared: "corrected", status: "corrected" }])), fix, "corregido y vuelto a observar: como hoy");
+ assert.deepEqual(select(reobserved([{ declared: "refuted", status: "deferred" }])), fix, "diferido no espera a una persona: como hoy");
+ assert.deepEqual(select(reobserved([{ declared: "refuted", status: "human-required" }, { declared: "corrected", status: "corrected", source: "person" }])), fix,
+  "la última ronda que lo tuvo lo corrigió: lo refutado antes ya no lo retiene");
+});

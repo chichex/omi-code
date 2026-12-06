@@ -35,12 +35,14 @@ export async function continuityFixture(t: TestContext, options: {
  rules?: NonNullable<FoundationsBlock["reglas"]>; attempts?: number;
  /** Puertos de prueba del lifecycle (por ejemplo Ship GHA y su rollback), sin red. */
  lifecycle?: LifecyclePorts;
+ /** Plazo de cada POST de un comentario de OMI en el PR; por defecto, el real (15 s). */
+ commentTimeoutMs?: number;
 } = {}) {
  const repo = options.repo ?? "acme/app", kb = memoryKb({ products: [repo.split("/")[1]!] });
  let gh: FakeGitHub | undefined;
  const politica = options.foundations ?? (options.rules || options.attempts ? { arranque: "auto", receta: "auto", push_pr: "auto" } as const : undefined);
  const extra = { ...(options.rules ? { reglas: options.rules } : {}), ...(options.attempts ? { intentos: options.attempts } : {}) };
- const f = await developmentFixture(t, { kb, repo, ...(politica ? { foundations: politica, confirmar: [], foundationsExtra: extra } : {}), github: (args, input) => gh?.handle(args, input), ...(options.background || options.lifecycle ? { deps: { ...(options.background ? { background: options.background } : {}), ...(options.lifecycle ? { lifecycle: options.lifecycle } : {}) } } : {}) });
+ const f = await developmentFixture(t, { kb, repo, ...(politica ? { foundations: politica, confirmar: [], foundationsExtra: extra } : {}), github: (args, input) => gh?.handle(args, input), ...(options.background || options.lifecycle || options.commentTimeoutMs ? { deps: { ...(options.background ? { background: options.background } : {}), ...(options.lifecycle ? { lifecycle: options.lifecycle } : {}), ...(options.commentTimeoutMs ? { commentTimeoutMs: options.commentTimeoutMs } : {}) } } : {}) });
  await f.write("value.cjs", "module.exports = 2;\n");
  await f.write("test.cjs", 'require("node:assert/strict").equal(require("./value.cjs"), 2);\n');
  const git = (...args: string[]) => execFileSync("git", args, { cwd: f.checkout.root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();

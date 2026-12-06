@@ -59,7 +59,8 @@ export interface FakeGitHub {
 	main: string | undefined;
 	/** `required_status_checks.strict` de la protección de main: el PR tiene que incluir su punta. Por defecto false. */
 	strict: boolean;
-	handle: (args: string[], input: string | undefined) => { code?: number; stdout: string } | undefined;
+	/** `hang`: esa llamada a `gh` nunca responde; sólo la corta el abort de su signal. */
+	handle: (args: string[], input: string | undefined) => { code?: number; stdout: string; hang?: true } | undefined;
 }
 const json = (body: unknown, status = 200) => ({ code: status === 200 ? 0 : 1, stdout: `HTTP/2.0 ${status} Status\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(body)}` });
 /** GitHub de un repo con un PR: GETs acotados con --include, ready, merge PUT y nada más. */
