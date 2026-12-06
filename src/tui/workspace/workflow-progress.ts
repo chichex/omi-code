@@ -8,6 +8,7 @@ import { PHASES, PHASES_V1 } from "../../harness/phases.ts";
 import { CONTINUITY_PAUSE_TITLE } from "../../harness/continuity-pause-text.ts";
 import { field, notice, section, type ModalEntry } from "./modals.ts";
 import { fit, sidebarSection } from "./presentation.ts";
+import { SEMANTICS, type Semantic } from "./semantics.ts";
 
 /** Observed workflow metadata only. UI never runs steps or derives check results. */
 export interface WorkflowProgress {
@@ -27,6 +28,8 @@ export interface WorkflowProgress {
  lifecycleSummary?: string;
  /** Motivo vigente de la pausa de continuidad, con su próximo paso. Se muestra como aviso. */
  lifecyclePause?: string;
+ /** De quién se espera algo, sólo cuando el harness lo sabe: hoy, una espera de la persona. Ausente, la vista no atribuye la espera a nadie. */
+ dependsOn?: "person";
 }
 const clean = (value: string): string => {
  const plain = stripTerminalSequences(value).replace(/[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
@@ -63,13 +66,14 @@ function parseProgress(value: unknown): WorkflowProgress | undefined {
  if (value.stages !== undefined && !stages) return;
  const lines = (field: unknown) => field === undefined || Array.isArray(field) && field.every((line: unknown) => typeof line === "string");
  if (!lines(value.warnings) || !lines(value.stack) || !lines(value.lifecycle) || value.lifecycleSummary !== undefined && typeof value.lifecycleSummary !== "string" || value.lifecyclePause !== undefined && typeof value.lifecyclePause !== "string") return;
+ if (value.dependsOn !== undefined && value.dependsOn !== "person") return;
  // Extra fields are ignored; copies contain only the public presentation contract.
  return { id: value.id, issueNumber: value.issueNumber, worktree: value.worktree, branch: value.branch,
   phaseLabel: clean(value.phaseLabel), routeLabel: clean(value.routeLabel), activity: clean(value.activity), status: value.status,
   completedSteps: value.completedSteps, totalSteps: value.totalSteps, passedChecks: value.passedChecks, totalChecks: value.totalChecks,
   blockedReason: clean(value.blockedReason), details: value.details.slice(0, 100).map(clean), ...(stages ? { stages } : {}), ...(Array.isArray(value.warnings) ? { warnings: value.warnings.slice(0, 20).map(clean) } : {}), ...(Array.isArray(value.stack) ? { stack: value.stack.slice(0, 20).map(clean) } : {}),
   ...(Array.isArray(value.lifecycle) ? { lifecycle: value.lifecycle.slice(0, 40).map(clean) } : {}), ...(typeof value.lifecycleSummary === "string" ? { lifecycleSummary: clean(value.lifecycleSummary) } : {}),
-  ...(typeof value.lifecyclePause === "string" ? { lifecyclePause: clean(value.lifecyclePause) } : {}) };
+  ...(typeof value.lifecyclePause === "string" ? { lifecyclePause: clean(value.lifecyclePause) } : {}), ...(value.dependsOn === "person" ? { dependsOn: "person" as const } : {}) };
 }
 export function matchingWorkflow(progress: WorkflowProgress | undefined, cwd: string, git: GitSnapshot | undefined): WorkflowProgress | undefined {
  if (!progress || !git || git.detached || git.branch !== progress.branch || checkoutPath(git.root) !== checkoutPath(progress.worktree)) return;
@@ -99,20 +103,40 @@ function stageColor(s: StageProgress): ThemeColor { return s.status === "failed"
 function stageRow(t: Theme, s: StageProgress): string {
  return t.fg(stageColor(s), `${s.current ? ">" : " "} ${symbols[s.status]} ${clean(s.label)} · ${shortModes[s.observed]}${s.planned === "unknown" ? "" : ` (prev:${s.planned === "subagents" ? "sub" : "inline"})`}`);
 }
-/** Presenter compartido con el detalle; el scroll/foco pertenecen a ReadView, no al dominio. */
+/** El estado del trabajo como lo informa el harness, con el símbolo y el color del vocabulario común. */
+const headStatus = { active: ["running", "En curso"], waiting: ["waiting", "En espera"], paused: ["waiting", "Pausado"], complete: ["ok", "Completo"] } as const satisfies Record<WorkflowProgress["status"], readonly [Semantic, string]>;
+/** Lo que se destaca arriba cuando la etapa actual tiene evidencia observada de algo que mirar. No dice que alguien deba intervenir. */
+const stageNotice: Partial<Record<StageProgress["status"], readonly [Semantic, string]>> = { failed: ["failed", "Falló un check o lente en la etapa actual"], interrupted: ["attention", "Etapa interrumpida"], warning: ["attention", "Con avisos de lentes · no bloquean, salvo un blocker de seguridad"] };
+/** Una fila de estado de punta a punta: símbolo y texto con el color del estado. */
+const stateRow = (t: Theme, kind: Semantic, label: string): string => t.fg(SEMANTICS[kind].color, ` ${SEMANTICS[kind].symbol} ${label}`);
+/** Presenter compartido con el detalle; el scroll/foco pertenecen a ReadView, no al dominio.
+ * De arriba abajo: la situación (estado, actividad, bloqueo, de quién depende), una fila por etapa y, en un segundo nivel, Previsto y Real. */
 export function workflowProgressView(t: Theme, progress: WorkflowProgress | undefined, width: number): string[] {
  const lines = [t.bold(" Recorrido del harness"), t.fg("dim", " ↑↓ / PgUp PgDn desplazar · Esc chat · Sólo lectura"), ""];
  if (!progress) lines.push(" Sin progreso de desarrollo para el checkout y la rama actuales.");
  else {
-  const p = progress;
-  lines.push(` Issue #${p.issueNumber} · ${clean(p.routeLabel)}`, ` ${clean(p.activity)}`, ...(p.blockedReason ? [t.fg("warning", ` ! ${clean(p.blockedReason)}`)] : []), "");
+  const p = progress, [kind, status] = headStatus[p.status], now = p.stages?.find(s => s.current), notice = now ? stageNotice[now.status] : undefined;
+  lines.push(t.bold(` Issue #${p.issueNumber} · ${clean(p.routeLabel)}`), stateRow(t, kind, `${status} · ${clean(p.phaseLabel)}`), ` Actividad: ${clean(p.activity) || "sin actividad informada"}`,
+   ...(p.blockedReason ? [stateRow(t, "blocked", `Bloqueo · ${clean(p.blockedReason)}`)] : []),
+   ...(p.dependsOn === "person" ? [stateRow(t, "attention", "Requiere tu intervención · depende de la persona")] : []),
+   ...(notice ? [stateRow(t, notice[0], notice[1])] : []), t.fg("muted", ` ${counts(p)}`), "", t.fg("accent", " ETAPAS"));
   if (!p.stages) lines.push(" Etapas no informadas por este harness.");
-  for (const s of p.stages ?? []) lines.push(t.fg(stageColor(s), ` ${s.current ? ">" : " "} ${symbols[s.status]} ${clean(s.label)} · ${stageLabels[s.status]}`), `    Previsto: ${plannedLabels[s.planned]}`, `    Real: ${modeLabels[s.observed]}`);
+  for (const s of p.stages ?? []) lines.push(t.fg(stageColor(s), ` ${s.current ? ">" : " "} ${symbols[s.status]} ${clean(s.label)} · ${stageLabels[s.status]}`));
+  if (p.stages) lines.push(t.fg("dim", " Símbolos: > etapa actual · ▶ en curso · ✓ cumplida · ○ pendiente · ? condicional · – no aplica · ! espera · Ⅱ pausa · × falló · △ avisos"));
   if (p.warnings?.length) lines.push("", t.fg("warning", t.bold(" Avisos de lentes · no bloquean, salvo un blocker de seguridad")), ...p.warnings.map(w => t.fg("warning", ` △ ${clean(w)}`)));
   if (p.stack?.length) lines.push("", t.bold(" Stack de PRs"), ...p.stack.map(line => ` ${clean(line)}`));
   if (p.lifecycle?.length || p.lifecyclePause) lines.push("", t.bold(" Review · Land · Ship"), ...(p.lifecyclePause ? [t.fg("warning", ` ${symbols.paused} ${CONTINUITY_PAUSE_TITLE} · ${clean(p.lifecyclePause)}`)] : []),
    ...(p.lifecycle ?? []).map(line => t.fg(/^(Bloqueo|Lifecycle no habilitado)/.test(line) ? "warning" : "text", ` ${clean(line)}`)));
-  lines.push("", " ? condicional/sin observar · ○ pendiente · ✓ cumplida · △ con avisos · – no aplica", " Previsto no confirma ejecución. Los lentes son llamadas aisladas.", " Esta vista no ejecuta ni aprueba pasos, checks o publicaciones.");
+  if (p.stages) {
+   lines.push("", t.fg("accent", " PREVISTO Y REAL · segundo nivel"), t.fg("dim", " Previsto no confirma ejecución; Real es lo observado. Los lentes son llamadas aisladas."));
+   for (const s of p.stages) {
+    const planned = `Previsto: ${plannedLabels[s.planned]}`, real = `Real: ${modeLabels[s.observed]}`;
+    // Ancho de sobra: una línea por etapa. Si no, la etapa y debajo cada valor, para que ninguno se corte.
+    if (width >= 100) lines.push(` ${clean(s.label).padEnd(22)} ${t.fg("muted", `${planned} · ${real}`)}`);
+    else lines.push(` ${clean(s.label)}`, t.fg("muted", `     ${planned}`), t.fg("muted", `     ${real}`));
+   }
+  }
+  lines.push("", " Esta vista no ejecuta ni aprueba pasos, checks o publicaciones.");
  }
  return lines.flatMap(line => wrapTextWithAnsi(line, Math.max(1, width))).map(line => fit(line, width));
 }
@@ -140,7 +164,7 @@ export function workflowProgressDetail(progress: WorkflowProgress | undefined): 
  if (!progress) return [notice("Sin progreso de desarrollo para el checkout y la rama actuales.")];
  const p = progress;
  return [field("Issue", `#${p.issueNumber}`, "accent"), field("Etapa", clean(p.phaseLabel)), field("Ruta", clean(p.routeLabel)),
-  field("Estado", statuses[p.status], tone(p)), field("Actividad", clean(p.activity) || "sin actividad informada"),
+  field("Estado", statuses[p.status], tone(p)), ...(p.dependsOn === "person" ? [field("Depende de", "la persona · requiere tu intervención", "warning")] : []), field("Actividad", clean(p.activity) || "sin actividad informada"),
   field("Pasos", `${p.completedSteps}/${p.totalSteps}`), field("Checks", p.totalChecks ? `${p.passedChecks}/${p.totalChecks} pasaron` : "sin checks informados"),
   field("Bloqueo", clean(p.blockedReason) || "sin bloqueo informado", tone(p)), "", section("Checkout"), field("Worktree", cleanIdentity(p.worktree)), field("Rama", cleanIdentity(p.branch)),
   "", notice("Sólo datos informados por el harness; este panel no ejecuta pasos ni checks."), section("Recorrido"),

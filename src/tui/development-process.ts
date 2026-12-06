@@ -107,7 +107,7 @@ export async function configureProcess(ctx: ExtensionContext, session: Developme
 	const opened = await session.loader(ctx, "Leyendo la configuración de la KB", (cancel) => openProcess(ctx, session, deps, AbortSignal.any([ioSignal(), cancel]), options.requireKb === true));
 	if (!opened) { ctx.ui.notify("Lectura cancelada: no se abrió nada ni se cambió nada.", "info"); return false; }
 	if (opened.notice) ctx.ui.notify(opened.notice, "warning");
-	session.emit("Configurando Foundations", true);
+	session.emit("Configurando Foundations", "person");
 	let result: Awaited<ReturnType<typeof runProcessFlow>>;
 	try { result = await runProcessFlow({ before: opened.before, facts: opened.facts, ask: (batch) => askQuestions(ctx, batch, { signal }), pending: opened.pending, notice: opened.notice }); }
 	catch (error) { if (error instanceof FlowCancelled) { ctx.ui.notify("Configuración cancelada: no se guardó nada.", "info"); return false; } throw error; }

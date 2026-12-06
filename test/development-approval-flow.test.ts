@@ -21,6 +21,15 @@ test("approval_flow: TUI usa revisión dedicada y sólo el sí explícito public
 	assert.equal(isApproved(await f.state()), true); assert.match(f.remote.body, /## Harness · #42/); assert.equal(f.remote.comments.length, 0);
 	assert.ok(!f.calls.some((c) => c.command === "git" && c.args.includes("push")));
 });
+// #122: el progreso dice que depende de la persona sólo en las esperas que son de una persona.
+test("approval_flow: la espera de la revisión de la receta se emite como dependiente de la persona y deja de serlo al terminar", async (t) => {
+	const f = await ready(t); await f.action({ action: "approve" });
+	type Event = { progress?: { activity: string; status: string; dependsOn?: string } };
+	const events = (f.progress as Event[]).flatMap((event) => event.progress ? [event.progress] : []);
+	const waiting = events.filter((p) => p.activity === "Esperando revisión de receta");
+	assert.ok(waiting.length > 0 && waiting.every((p) => p.status === "waiting" && p.dependsOn === "person"), JSON.stringify(waiting));
+	assert.ok(events.filter((p) => p.activity !== "Esperando revisión de receta").every((p) => p.dependsOn === undefined), "fuera de esa espera no depende de nadie");
+});
 for (const kind of ["escape", "ctrl-c", "close", "undefined", "error", "abort"] as const) test(`approval_flow: navegar/Enter/${kind} no aprueba ni publica`, async (t) => {
 	const f = await ready(t); const controller = new AbortController();
 	f.uiControl.keys = ["5", "\x1b[F", "\r", kind === "ctrl-c" ? "\x03" : "\x1b"];

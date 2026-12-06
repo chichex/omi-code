@@ -54,7 +54,11 @@ export function approvalDocument(state: Workflow): ApprovalDocument {
 	renderWorkflowArtifact(state);
 	const { classification: c, executor } = recipe; const stack = stackLines(state);
 	const sections: ApprovalSection[] = [
-		{ id: "summary", title: "Resumen", lines: [line(`Issue #${state.source.number} · ${state.source.title}`),
+		// Lo primero que se lee: qué autoriza el sí, a dónde va y sobre qué issue. El resto del resumen y el detalle siguen abajo.
+		// Aprobar escribe en GitHub (approve → updateIssueSection): el efecto lo nombra antes de decir lo que no hace, y el destino separa lo local de lo remoto.
+		{ id: "summary", title: "Resumen", lines: [line(`Efecto: autoriza implementar los pasos C y sus commits locales, y publica la sección del harness en el issue #${state.source.number} de GitHub; no hace push, merge, workflows ni deploy.`),
+			line(`Destino: rama ${state.checkout.branch} en ${state.checkout.root} (local) · issue #${state.source.number} en GitHub (sección del harness)`),
+			line(`Identidad: Issue #${state.source.number} · ${state.source.title}`),
 			line(`Tipo: ${TYPES[c.type]} · Ruta: ${ROUTES[recipe.route]} · Tamaño: ${c.size === "small" ? "Chico" : "Grande"}`),
 			line(`Riesgo: ${c.risk === "high" ? "alto · requiere revisión humana" : "bajo"} · Ejecutor: ${executor.mode === "inline" ? "En esta sesión" : `Subagentes · ${executor.writers} escritores`}`),
 			line(`Objetivo: ${recipe.objective}`), line(`Qué cambia: ${recipe.scope[0] ?? "Ver enfoque"}`),

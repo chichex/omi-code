@@ -143,6 +143,42 @@ test("workspace_sidebar_render conserva fallas de subagentes aun cuando sólo ca
 	assert.match(plain(result).join("\n"), /8 errores/);
 });
 
+// #122: el vínculo OMI es opcional. Se dice una vez, sin parecer un fallo y sin gastar una fila de panel vacío.
+test("workspace_sidebar_render el panel OMI dice una sola vez que no hay vínculo, sin tono de error y sin fila de relleno", () => {
+	const unlinked = (height: number) => workspaceSidebar(state({ height, project: undefined, envAt: 1 }), 41);
+	for (const height of [20, 34, 64]) {
+		const result = unlinked(height); const rows = plain(result); const screen = rows.join("\n");
+		assert.equal((screen.match(/Sin vincular/g) ?? []).length, 1, screen); assert.doesNotMatch(screen, /Sin proyecto vinculado/);
+		const header = rows.findIndex((row) => /[─ ]OMI · Sin vincular/.test(row)); assert.ok(header >= 0, screen);
+		assert.match(rows[header]!, /opcional/); assert.equal(result.targets.get(header), "omi", "el panel sigue abriendo OMI");
+		if (height >= 34) assert.ok(rows[header + 1]!.startsWith("└"), "sin fila de relleno bajo el título");
+	}
+	const dark = getThemeByName("dark")!;
+	const raw = unlinked(64).lines.find((line) => stripTerminalSequences(line).includes("Sin vincular"))!;
+	for (const tone of ["error", "warning"] as const) assert.ok(!raw.includes(dark.getFgAnsi(tone)), `opcional no usa el color ${tone}`);
+	const linked = plain(workspaceSidebar(state({ height: 64, project: "acme/tienda", envAt: 1 }), 41)).join("\n");
+	assert.match(linked, /acme\/tienda/); assert.doesNotMatch(linked, /Sin vincular/);
+	const loading = plain(workspaceSidebar(state({ height: 64, project: undefined, envAt: undefined }), 41)).join("\n");
+	assert.match(loading, /OMI · Consultando…/);
+	for (const [error, expected] of [["Offline", /Offline/], ["No disponible", /No disponible/]] as const) {
+		const shown = plain(workspaceSidebar(state({ height: 64, project: undefined, envAt: 1, envError: error }), 41)).join("\n");
+		assert.match(shown, expected); assert.doesNotMatch(shown, /Sin vincular/, "un error no se confunde con un vínculo opcional");
+	}
+	assert.match(plain(workspaceSidebar(state({ height: 64, project: "acme/tienda", envAt: 1, envError: "Offline" }), 41)).join("\n"), /↻ Datos desactualizados/);
+});
+
+test("workspace_sidebar_render agrupa en una fila las Claude Review del mismo PR y deja cada corrida en el detalle", () => {
+	const base = { id: 1, name: "Mejorar la legibilidad", branch: "improve/legibilidad", status: "completed", conclusion: "success", createdAt: new Date().toISOString(), url: "" };
+	const runs = [{ ...base, id: 3 }, { ...base, id: 2, conclusion: "failure" }, { ...base, id: 1 }];
+	for (const height of [26, 34, 64]) {
+		const rows = plain(workspaceSidebar(state({ height, actions: { reviews: { runs }, releases: { runs: [] } } }), 41));
+		const joined = rows.join("\n");
+		assert.equal(rows.filter((row) => row.includes("Mejorar la")).length <= 1, true, joined);
+		assert.match(joined, /Claude reviews[^\n]*✓ ×3 ✗1|✓ Mejorar la[^\n]*×3 ✓2 ✗1/, "resumen o fila agrupada: con el conteo y el fallo a la vista");
+		assert.doesNotMatch(joined, /aprobad/i, "un check de Actions no se presenta como aprobación");
+	}
+});
+
 test("workspace_sidebar_render compacta sin confundir errores ni destinos de detalle", () => {
 	for (const height of [20, 26, 64]) {
 		const run = { id: 1, name: "RUN_REAL", status: "completed", conclusion: "success", createdAt: new Date().toISOString(), url: "" };

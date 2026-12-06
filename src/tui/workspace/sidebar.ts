@@ -10,6 +10,7 @@ import { ISSUE_TYPES } from "./issue-worktree.ts";
 import type { WorkspaceView } from "./navigation.ts";
 import type { SidebarSectionId } from "./preferences.ts";
 import { fit, gitSyncSummary, percentage, text, tokens } from "./presentation.ts";
+import { SEMANTICS } from "./semantics.ts";
 import type { SessionStats } from "./session-stats.ts";
 import { subagentsPanel, type SubagentMonitor } from "./subagents.ts";
 import { matchingWorkflow, workflowProgressPanel, type WorkflowProgress } from "./workflow-progress.ts";
@@ -66,12 +67,18 @@ function sessionPanel(state: SidebarState, width: number, compact: boolean): Pan
 	return { id: "session", title: "SESIÓN", color: "warning", target: "model", rows };
 }
 
+/** El vínculo OMI es opcional: sin él no hay fallo. El título lo dice una vez, tenue, y no queda un cuerpo vacío que gastar. Sólo un error real usa advertencia. */
 function omiPanel(state: SidebarState, compact: boolean): Panel {
 	const { theme: t } = state;
-	const status = state.envError ? state.project ? "Datos desactualizados" : state.envError === "Offline" ? "Offline" : "No disponible"
-		: text(state.project ?? (state.envAt ? "Sin proyecto vinculado" : "Consultando…"));
-	return { id: "omi", title: compact ? `OMI · ${status}` : "OMI", color: state.envError ? "warning" : "success", target: "omi",
-		rows: compact ? [] : [row(t.fg(state.envError ? "warning" : "muted", status))] };
+	if (state.envError) {
+		const status = state.project ? "Datos desactualizados" : state.envError === "Offline" ? "Offline" : "No disponible";
+		return { id: "omi", title: compact ? `OMI · ${status}` : "OMI", color: "warning", target: "omi", rows: compact ? [] : [row(t.fg("warning", state.project ? `${SEMANTICS.stale.symbol} ${status}` : status))] };
+	}
+	if (state.project) {
+		const name = text(state.project);
+		return { id: "omi", title: compact ? `OMI · ${name}` : "OMI", color: "success", target: "omi", rows: compact ? [] : [row(t.fg("muted", name))] };
+	}
+	return { id: "omi", title: `OMI · ${state.envAt ? "Sin vincular (opcional)" : "Consultando…"}`, color: "muted", target: "omi", rows: [] };
 }
 
 function resourcesPanel(state: SidebarState): Panel {

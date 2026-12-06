@@ -43,7 +43,7 @@ export function offerResumeOnInput(pi: ExtensionAPI, session: DevelopmentSession
 		if (!state || session.lockedReason || state.status !== "paused") return;
 		const issue = state.source.number;
 		const signal = session.lifecycle.signal;
-		session.emit(`Esperando respuesta · reanudar #${issue}`, true);
+		session.emit(`Esperando respuesta · reanudar #${issue}`, "person");
 		let choice: string | undefined;
 		const hint = state.version === 2 ? unsettledHint(state.lifecycle) : null;
 		try { choice = await ctx.ui.select(`El trabajo #${issue} está pausado: ${pauseReason(state)}. ${hint ? `${hint} ` : ""}¿Reanudar?`, [RESUME_CHOICE, KEEP_PAUSED_CHOICE], { signal }); }

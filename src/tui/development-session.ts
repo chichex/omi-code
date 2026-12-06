@@ -120,13 +120,15 @@ export class DevelopmentSession {
 		const s = this.state;
 		if (s && this.alive) this.pi.appendEntry(DEVELOPMENT_ANCHOR, { id: s.id, root: s.checkout.root, issue: s.source.number, revision: s.revision });
 	}
-	emit(activity?: string, waiting = false): void {
+	/** `waiting`: el trabajo espera algo. "person" lo declara una espera de la persona (confirmación, revisión, respuesta, autorización); `true` no atribuye la espera a nadie, como el turno de checks de otro worktree. */
+	emit(activity?: string, waiting: boolean | "person" = false): void {
 		if (!this.alive) return;
 		const progress = this.state ? developmentProgress(this.state, activity, foundationsLines(this.context && this.foundations.current(this.context))) : undefined;
 		const model = this.context && !this.lockedReason && this.profileLine?.(this.context);
 		if (progress && model) progress.details.splice(2, 0, model);
 		if (progress && (this.lockedReason || waiting)) {
 			progress.status = "waiting"; progress.blockedReason = this.lockedReason;
+			if (waiting === "person") progress.dependsOn = "person";
 			if (progress.stages) progress.stages = progress.stages.map(s => s.current ? { ...s, status: "waiting" } : s);
 		}
 		this.onChange?.();
@@ -254,7 +256,7 @@ export class DevelopmentSession {
 	async confirm(ctx: ExtensionContext, title: string, description: string): Promise<boolean> {
 		this.checkContext(ctx);
 		if (!ctx.hasUI) throw new Error(`${title}: requiere confirmación humana interactiva`);
-		this.emit(`Esperando confirmación · ${title}`, true);
+		this.emit(`Esperando confirmación · ${title}`, "person");
 		const epoch = this.epoch;
 		const signal = AbortSignal.any([this.lifecycle.signal, ...(ctx.signal ? [ctx.signal] : [])]);
 		try {
@@ -271,7 +273,7 @@ export class DevelopmentSession {
 		if (!ctx.hasUI) throw new Error("Autorizar comando del proyecto: requiere confirmación humana interactiva");
 		const cancellation = AbortSignal.any([signal, this.lifecycle.signal]);
 		cancellation.throwIfAborted();
-		this.emit("Esperando autorización de comando", true);
+		this.emit("Esperando autorización de comando", "person");
 		try {
 			const choice = await showCommandChoices(ctx, title, options, cancellation);
 			cancellation.throwIfAborted();
@@ -302,7 +304,7 @@ export class DevelopmentSession {
 		const foundations = await this.foundations.policy(ctx, state); const auto = foundations.politica.receta === "auto";
 		if (!auto && (!ctx.hasUI || !["tui", "rpc"].includes(ctx.mode))) throw new Error("Aprobar receta: requiere confirmación humana interactiva");
 		const cancellation = AbortSignal.any([this.lifecycle.signal, ...((signal ?? ctx.signal) ? [signal ?? ctx.signal!] : [])]);
-		this.emit(auto ? "Foundations · receta auto" : "Esperando revisión de receta", !auto);
+		this.emit(auto ? "Foundations · receta auto" : "Esperando revisión de receta", auto ? false : "person");
 		let approved: boolean;
 		try {
 			approved = auto || await this.reviewed(ctx, document, cancellation);
@@ -362,14 +364,14 @@ export class DevelopmentSession {
 		this.checkContext(ctx);
 		if (!ctx.hasUI || !["tui", "rpc"].includes(ctx.mode)) throw new Error(`${PUBLICATION_TITLE}: requiere confirmación humana interactiva`);
 		const cancellation = AbortSignal.any([this.lifecycle.signal, ...(ctx.signal ? [ctx.signal] : [])]);
-		this.emit(`Esperando revisión · ${PUBLICATION_TITLE}`, true);
+		this.emit(`Esperando revisión · ${PUBLICATION_TITLE}`, "person");
 		try { return await this.reviewed(ctx, document, cancellation); } finally { this.emit(); }
 	}
 	async answer(id: string, ctx: ExtensionContext): Promise<boolean> {
 		const state = this.current(ctx); const inference = state.inferences.find((i) => i.id === id && i.resolution === "pending");
 		if (!inference) throw new Error("No existe esa pregunta pendiente");
 		if (!ctx.hasUI) throw new Error("Desambiguar requiere una respuesta humana interactiva");
-		this.emit(`Esperando respuesta · ${id} · ${inference.question}`, true);
+		this.emit(`Esperando respuesta · ${id} · ${inference.question}`, "person");
 		const guard = this.continuationGuard(ctx);
 		const signal = AbortSignal.any([this.lifecycle.signal, ...(ctx.signal ? [ctx.signal] : [])]);
 		let answer: string | undefined;
