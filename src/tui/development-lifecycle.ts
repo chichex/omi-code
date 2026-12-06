@@ -12,7 +12,9 @@ import { GitHubReadClient } from "../harness/lifecycle-github-read.ts";
 import { PullSchema, githubChecked } from "../harness/lifecycle-github-schema.ts";
 import { readGitHubReview } from "../harness/lifecycle-github-review.ts";
 import { readGitHubLand, readGitHubLandProgress } from "../harness/lifecycle-github-land.ts";
-import { awaitLandFacts, landWaitExpired, LAND_WAIT_POLICY, type LandWaitPolicy } from "../harness/land-wait.ts";
+import { awaitLandFacts, landWaitExpired, LandPrChanged, LandUnreadable, LAND_WAIT_POLICY, type LandWaitPolicy } from "../harness/land-wait.ts";
+import { prBaseSha } from "../harness/pr-base.ts";
+import { PrChangedOutside, pullChange } from "../harness/pr-changed.ts";
 import type { LandFacts } from "../harness/land-schema.ts";
 import { adoptPostPrWorkflow } from "../harness/lifecycle-corrections.ts";
 import { applyLifecyclePin, type EnabledLifecycle, type LifecycleDecision, type LifecycleIntent } from "../harness/lifecycle-state.ts";
@@ -42,6 +44,7 @@ import { assertReviewMaterialReady, ghaReviewOutcome, reconcileGhaReview } from 
 import type { GhaReviewPorts } from "../harness/lifecycle-gha-review.ts";
 import type { GhaReviewRequest } from "../harness/gha-review-contract.ts";
 import { LAND_NOTE_RETRY, noteReviewInPr, REVIEW_NOTE_RETRY } from "./development-review-comment.ts";
+import { LAND_REFUTED_RETRY, noteRefutedFindings } from "./development-refuted-note.ts";
 
 /** Puertos de prueba. Sin ellos se usan los transportes acotados de src/harness. */
 export interface LifecyclePorts {
@@ -81,6 +84,11 @@ export function enabledWork(session: DevelopmentSession, ctx: ExtensionContext):
 }
 export function currentSubject(s: EnabledLifecycle) {
 	const subject = s.subjects.find(x => x.id === s.currentSubject); if (!subject) throw new Error("Falta el sujeto adoptado del PR"); return subject;
+}
+/** Si el PR ya cambió fuera de OMI (otro HEAD, otra base), lo dice antes de reservar: ni Review ni el paso a listo lo arreglan. */
+function assertSamePull(s: EnabledLifecycle, subject: ReturnType<typeof currentSubject>, pull: Parameters<typeof pullChange>[0]): void {
+	const changed = pullChange(pull, { repo: subject.repo, number: subject.number, headSha: subject.headSha, baseSha: prBaseSha(s, subject), branch: subject.branch, base: subject.base });
+	if (changed) throw new PrChangedOutside(subject.number, changed);
 }
 // En la TUI, lo que falta configurar o aceptar se resuelve con /omi-foundations.
 const UNREADY: Record<Exclude<LifecycleEvaluation["status"], "accepted">, string> = {
@@ -198,8 +206,9 @@ async function reviewFacts(session: DevelopmentSession, ctx: ExtensionContext, r
 	const config = currentLifecyclePin(s).accepted.block, provider = config.review.provider, subject = currentSubject(s), signal = session.lifecycle.signal, client = githubClient(session, reserved);
 	const store = { checkout: reserved.checkout, issue: reserved.source.number, operationId: intent.id };
 	if (provider.kind === "github") {
-		const observed = await readGitHubReview(client, { repo: subject.repo, number: subject.number, headSha: subject.headSha, baseSha: subject.baseSha, branch: subject.branch, base: subject.base, contentHash: subject.contentHash }, provider.reviewers, config.land.requiredChecks, signal);
-		if (!observed.complete) throw new Error(observed.problems.join("; ") || "Review GitHub incompleta");
+		// La base que GitHub informa del PR: la del sujeto, o la que fijó el push de OMI si main había avanzado.
+		const observed = await readGitHubReview(client, { repo: subject.repo, number: subject.number, headSha: subject.headSha, baseSha: prBaseSha(s, subject), branch: subject.branch, base: subject.base, contentHash: subject.contentHash }, provider.reviewers, config.land.requiredChecks, signal);
+		if (!observed.complete) throw observed.changed ? new PrChangedOutside(subject.number, observed.changed) : new Error(observed.problems.join("; ") || "Review GitHub incompleta");
 		return { externalId: `github:${subject.number}:${subject.headSha}`, facts: { provider: "github",
 			findings: observed.findings.map(f => ({ externalId: f.externalId, text: f.body, severity: "unknown", resolved: f.resolved === true, outdated: f.outdated })),
 			checks: observed.checks.map(c => ({ context: c.context, appId: c.appId, state: c.state, externalId: `${c.source}:${c.id}` })),
@@ -241,6 +250,9 @@ export async function reviewLifecycle(session: DevelopmentSession, ctx: Extensio
 		const closed = await reconcileGhaReview(session, ctx, state, unsettled, githubClient(session, state));
 		ctx.ui.notify(`Review reconciliada leyendo su estado.\n${session.status()}`, "info"); return closed;
 	}
+	// Antes de reservar y gastar un intento: sin poder leer el PR no hay evidencia, y lo decide la Review misma.
+	const pull = await readPull(githubClient(session, enabledWork(session, ctx).state), subject.number, session.lifecycle.signal).catch(() => undefined);
+	if (pull) assertSamePull(s, subject, pull);
 	if (provider.kind === "gha") await assertReviewMaterialReady(session, enabledWork(session, ctx).state, subject);
 	const reviewer = provider.kind === "local" ? localReviewer(session, ctx) : undefined, model = reviewer?.model;
 	if (reviewer) await assertReviewMaterialReady(session, enabledWork(session, ctx).state, subject, { contextWindow: reviewer.model.contextWindow, maxTokens: reviewer.maxTokens });
@@ -271,7 +283,7 @@ export async function reviewLifecycle(session: DevelopmentSession, ctx: Extensio
 /** Tras el push corren a la vez la Review y el CI requerido: Land suele llegar antes de que GitHub termine (#119, #122).
  * Mientras la lectura sea «pendiente», espera y relee, con plazo. Va fuera de operate(): mirar GitHub no reserva nada ni
  * gasta el presupuesto del lifecycle. Al vencer el plazo, la misma pausa «Land no listo» con lo que faltó. */
-async function waitForLand(session: DevelopmentSession, ctx: ExtensionContext, client: GitHubReadClient, state: WorkflowV2): Promise<LandFacts> {
+async function waitForLand(session: DevelopmentSession, ctx: ExtensionContext, client: GitHubReadClient, state: WorkflowV2, number: number): Promise<LandFacts> {
 	const policy = session.lifecyclePorts.landWait ?? LAND_WAIT_POLICY, guard = session.continuationGuard(ctx);
 	const signal = AbortSignal.any([session.lifecycle.signal, ...(ctx.signal ? [ctx.signal] : [])]), runner = session.githubRunner ? { runner: session.githubRunner } : {};
 	let shown = "";
@@ -284,6 +296,12 @@ async function waitForLand(session: DevelopmentSession, ctx: ExtensionContext, c
 			progress: text => { if (text !== shown) { shown = text; session.emit(text, true); } } });
 		if (outcome.expired) throw new LandNotReady(`Land no está listo: ${landWaitExpired(outcome, policy)}`, "land-not-ready");
 		return outcome.facts;
+	} catch (error) {
+		// Land sólo leyó: no hay efecto incierto. La misma pausa «Land no listo», con la causa, y volver a correr land alcanza.
+		if (error instanceof LandUnreadable) throw new LandNotReady(`Land no está listo: ${error.message}`, "land-not-ready");
+		// El PR cambió fuera de OMI: volver a correr land no lo arregla. La salida es mergear en GitHub o salir.
+		if (error instanceof LandPrChanged) throw new PrChangedOutside(number, error.message);
+		throw error;
 	} finally { if (shown) session.emit(); }
 }
 export async function landLifecycle(session: DevelopmentSession, ctx: ExtensionContext, chain?: ChainConsent): Promise<boolean> {
@@ -304,10 +322,13 @@ export async function landLifecycle(session: DevelopmentSession, ctx: ExtensionC
 		await session.update(ctx, saved => acceptObservedMerge(saved, pull, { source: "external", at: session.now() }));
 		ctx.ui.notify(`Merge externo observado: Land hecho, la entrega todavía no está verificada. /omi-work ship.\n${session.status()}`, "info"); return true;
 	}
-	// Si el comentario de la Review no llegó al PR (GitHub falló al publicarlo), se reintenta antes del merge: lo anotado
-	// tiene que verse en el PR. El marcador evita duplicarlo y un fallo no frena Land. Va antes de esperar el CI: nunca se
-	// mete entre la última lectura de GitHub (waitForLand) y el merge, ni suma tiempo a esa espera.
+	// El PR cambió fuera de OMI: se corta antes de abrir el paso a listo, que se cerraba como fallido en cada land.
+	assertSamePull(s, subject, pull);
+	// Si el comentario de la Review o la nota de lo refutado no llegaron al PR (GitHub falló, o la sesión se cortó), se
+	// reintentan antes del merge: lo anotado tiene que verse en el PR. El marcador evita duplicarlos y un fallo no frena Land.
+	// Van antes de esperar el CI: nunca se meten entre la última lectura de GitHub (waitForLand) y el merge.
 	await noteReviewInPr(session, ctx, { retry: LAND_NOTE_RETRY });
+	await noteRefutedFindings(session, ctx, { retry: LAND_REFUTED_RETRY });
 	const blocks = lifecycleBlocks(state);
 	if (blocks.length) throw new Error(heldOnClosedHead(s) ? `Land bloqueado: ${blocks.join("; ")}. ${SAME_HEAD_HELD}` : `Land bloqueado por hallazgos u operaciones pendientes: ${blocks.join("; ")}. Usá /omi-work fix o /omi-work review.`);
 	if (pull.draft) {
@@ -320,7 +341,7 @@ export async function landLifecycle(session: DevelopmentSession, ctx: ExtensionC
 			});
 		({ state, s } = enabledWork(session, ctx));
 	}
-	const facts = await waitForLand(session, ctx, client, state);
+	const facts = await waitForLand(session, ctx, client, state, subject.number);
 	// Firmado con la política vigente, como Fix: sin firma, land.mode auto nunca mergeaba solo (#115).
 	const risk = { risk: state.recipe?.classification.risk ?? "unknown", source: state.approval?.by === "foundations" ? "policy" as const : "person" as const, scopeHash: recipeApprovalHash(state), authorityHash: landAuthorityHash(state) };
 	const readiness = landReadiness(state, facts, risk);

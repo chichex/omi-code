@@ -11,6 +11,7 @@ import { LandFactsSchema, LandRiskSchema, type LandFacts, type LandRisk, type Re
 import { PullSchema } from "./lifecycle-github-schema.ts";
 import { githubReviewVerdict } from "./github-review-opinions.ts";
 import { landSecurityHolds } from "./land-security.ts";
+import { prBaseSha } from "./pr-base.ts";
 export { landPullRequest } from "./land-operation.ts";
 // attention: motivos por los que el merge pide el sí de la persona aunque Land diga auto; no lo bloquean.
 // riskExceeded: lo único que faltó es que land.maxRisk acepte el riesgo de la receta (todo lo anterior se cumplió).
@@ -65,6 +66,7 @@ function newFindings(s: EnabledLifecycle, subjectId: string, f: LandFacts): Land
   const o = entry.observations.at(-1); return o?.provider === "github" && o.externalId === finding.externalId && o.subjectId === subjectId && o.text === finding.body && o.resolved === (finding.resolved === true) && o.outdated === finding.outdated;
  }));
 }
+const strictBehind = (f: LandFacts) => f.protection.constraints.includes("strict_required_status_checks") && f.baseUpToDate !== true;
 /** listo: nada que esperar de GitHub (landReadiness tiene la última palabra). pendiente: vale esperar y releer; `waiting`
  * es lo que se espera, para el avance. fallo: esperar no lo arregla. `grace`: pendiente sólo por el sondeo de gracia. */
 export type LandWaitVerdict = { status: "listo" } | { status: "pendiente"; reason: string; waiting: string; grace?: true } | { status: "fallo"; reason: string };
@@ -82,6 +84,8 @@ export function landWaitVerdict(state: WorkflowV2, f: LandFacts, options: { bloc
  if (checks.failed.length) return { status: "fallo", reason: failedText(checks.failed) };
  if (p.mergeable === false || p.mergeable_state === "dirty") return { status: "fallo", reason: conflictsText(base) };
  if (p.mergeable_state === "behind") return { status: "fallo", reason: behindText(base) };
+ // strict exige el PR al día con la punta de main. Si GitHub todavía no dice `behind`, lo dice la comparación con la punta.
+ if (strictBehind(f)) return { status: "fallo", reason: behindText(base) };
  if (checks.unknown.length) return { status: "fallo", reason: unknownText(checks.unknown) };
  if (newFindings(s, subject.id, f).length) return { status: "fallo", reason: NEW_FINDINGS };
  if (checks.pending.length) return { status: "pendiente", reason: pendingText(checks.pending), waiting: `${listed(checks.pending)} en curso` };
@@ -101,7 +105,7 @@ export function landReadiness(original: unknown, observed: unknown, witness: unk
   const s = state.lifecycle, config = currentLifecyclePin(s).accepted.block, subject = s.subjects.find(x => x.id === s.currentSubject);
   lifecycleAssert(subject && !subject.mergedSha && ["review", "ready", "land"].includes(s.stage) && state.steps.every(step => step.status === "done"), "falta sujeto actual o hay correcciones pendientes");
   lifecycleAssert(Value.Check(LandFactsSchema, observed) && Value.Check(LandRiskSchema, witness), "hechos/riesgo Land incompletos"); const f = observed, risk = witness;
-  lifecycleAssert(f.complete && f.localVerified && f.repo === s.root.repo && f.number === subject.number && f.headSha === subject.headSha && f.baseSha === subject.baseSha && f.contentHash === subject.contentHash, "HEAD/base/contenido/facts incompletos u obsoletos");
+  lifecycleAssert(f.complete && f.localVerified && f.repo === s.root.repo && f.number === subject.number && f.headSha === subject.headSha && f.baseSha === prBaseSha(s, subject) && f.contentHash === subject.contentHash, "HEAD/base/contenido/facts incompletos u obsoletos");
   lifecycleAssert(subject.base === config.land.base && state.pullRequest.base === config.land.base, "base del PR no coincide con land.base aceptada");
   lifecycleAssert(state.pullRequest.head === f.headSha && f.pull.number === f.number && f.pull.head.sha === f.headSha && f.pull.base.sha === f.baseSha && f.pull.head.ref === subject.branch && f.pull.base.ref === subject.base && f.pull.base.repo.full_name.toLowerCase() === f.repo && f.pull.head.repo?.full_name.toLowerCase() === f.repo, "identidad PR/rama/base ajena");
   // Un motivo por condición (antes, uno solo: «PR draft/cerrado, mergeability desconocida o no limpio»). Lo exigido no
@@ -113,7 +117,8 @@ export function landReadiness(original: unknown, observed: unknown, witness: unk
   landAssert(f.pull.mergeable_state !== "behind", behindText(subject.base));
   landAssert(f.pull.mergeable === true && f.pull.mergeable_state !== "unknown", UNCOMPUTED);
   lifecycleAssert(f.protection.status === "known" && f.protection.requiredChecks !== null && f.protection.requiredReviewCount !== null && f.protection.allowedMethods?.includes(config.land.method) && f.protection.actorCanPush === true, "protecciones/método/permisos efectivos desconocidos o incompatibles");
-  lifecycleAssert(!f.protection.constraints.includes("strict_required_status_checks") || f.baseUpToDate === true, "strict exige base actual incluida en HEAD");
+  // strict: el HEAD tiene que incluir la punta actual de la base (lo mismo que exige antes, dicho para la persona).
+  landAssert(!strictBehind(f), behindText(subject.base));
   lifecycleAssert(!(config.land.method === "merge" && f.protection.constraints.includes("required_linear_history")), "regla efectiva exige historia lineal");
   // Todo check en success y cada requerido presente (de su app, si la fija): lo mismo que antes, dicho por check.
   const checks = checkStates(f, [...f.protection.requiredChecks, ...config.land.requiredChecks]);

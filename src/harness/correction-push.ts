@@ -1,6 +1,6 @@
 // Push host acotado: SHA literal a la misma rama propia, jamás HEAD móvil/main/force ni PR nuevo.
 import { setTimeout as sleep } from "node:timers/promises";
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import type { Runner } from "../core/exec.ts";
 import { parseWorkflow, type WorkflowV2 } from "./model.ts";
@@ -14,6 +14,7 @@ import { boundedGitHubRunner } from "./lifecycle-github-read.ts";
 import { fixedGitPush, originDestination, type RemoteBranch } from "./fixed-git-push.ts";
 import { confirmLifecycleOperation } from "./lifecycle-state.ts";
 import { isApproved, recipeApprovalHash } from "./state.ts";
+import { pushReceiptId } from "./pr-base.ts";
 export interface CorrectionPushStore { checkout: WorkflowV2["checkout"]; issue: number; operationId: string; persist?: typeof updateWorkflow }
 export interface CorrectionPushDeps {
  runner?: Runner; signal: AbortSignal; beforePush: (request: CorrectionPushRequest) => Promise<void>;
@@ -36,7 +37,7 @@ function context(original: unknown, operationId: string) {
  lifecycleAssert(Value.Check(CorrectionPushRequestSchema, request) && request.head === after.headSha && request.fingerprint === after.contentHash, "request push inválido");
  return { state, s, op, round, request };
 }
-function matchesPr(input: unknown, request: CorrectionPushRequest, head: string): boolean {
+function matchesPr(input: unknown, request: CorrectionPushRequest, head: string): input is Static<typeof PullSchema> {
  return Value.Check(PullSchema, input) && input.number === request.pr && input.base.repo.full_name.toLowerCase() === request.repo && input.head.repo?.full_name.toLowerCase() === request.repo && input.head.ref === request.branch && input.base.ref === request.base && input.head.sha === head;
 }
 async function claim(store: CorrectionPushStore, request: CorrectionPushRequest): Promise<void> {
@@ -90,12 +91,32 @@ export async function pushPostPrCorrection(original: unknown, operationId: strin
  }
  return { status: "unknown", reason: "Push incierto/HEAD ajeno; conservar request y observar sin replay" };
 }
-/** Reconoce el efecto observado, incluso al reconciliar después de una respuesta perdida. No hace push. */
+export interface SettleDeps { signal: AbortSignal; delays: readonly number[]; wait: (milliseconds: number) => Promise<void>; readPr: () => Promise<unknown>; baseTip: () => Promise<string> }
+/** GitHub fija la base del PR con el push, pero puede informarla después que el HEAD nuevo. Si la lectura todavía trae
+ * `previousBase` (la base del PR antes del push) y la punta de la rama base ya es otra, relee con las esperas del push
+ * hasta ver la base nueva del mismo HEAD y la misma rama base. Si no llega, devuelve la lectura original: el recibo queda
+ * como siempre y Review/Land dicen que el PR cambió, con su salida. Sólo lee. Ej.: base A, main en B → relee hasta ver B. */
+export async function settledPushedPr(observed: unknown, previousBase: string, deps: SettleDeps): Promise<unknown> {
+ if (!Value.Check(PullSchema, observed) || observed.base.sha !== previousBase) return observed;
+ let tip: string; try { tip = await deps.baseTip(); } catch { return observed; } // Sin la punta no hay evidencia de demora.
+ if (tip === previousBase) return observed;
+ for (const delay of deps.delays) {
+  try { await deps.wait(delay); } catch { break; }
+  if (deps.signal.aborted) break;
+  let again: unknown; try { again = await deps.readPr(); } catch { continue; }
+  if (Value.Check(PullSchema, again) && again.number === observed.number && again.head.sha === observed.head.sha && again.head.ref === observed.head.ref && again.base.ref === observed.base.ref
+   && again.base.repo.full_name.toLowerCase() === observed.base.repo.full_name.toLowerCase() && again.base.sha !== previousBase) return again;
+ }
+ return observed;
+}
+/** Reconoce el efecto observado, incluso al reconciliar después de una respuesta perdida. No hace push. GitHub fija
+ * `pull.base.sha` con cada push: si la base que informa ya no es la del sujeto (main avanzó), el recibo la guarda. */
 export function acceptCorrectionPush(original: unknown, operationId: string, observedPr: unknown, at: string): WorkflowV2 {
  const { state, s, op, round, request } = context(original, operationId);
  lifecycleAssert(op.pushRequest && sameData(op.pushRequest, request) && matchesPr(observedPr, request, request.head), "recibo no prueba el HEAD del mismo PR");
  if (op.status === "confirmed") { lifecycleAssert(op.receipt.outcome === "succeeded", "resultado de push conflictivo"); return state; }
- let lifecycle = confirmLifecycleOperation(s, { operationId, correlationId: op.correlationId, subjectId: op.subjectId, targetId: null, verifiedSubjectId: op.subjectId, externalId: `pull:${request.pr}:${request.head}`, outcome: "succeeded", at });
+ const pushed = s.subjects.find(x => x.id === op.subjectId); lifecycleAssert(pushed, "falta el sujeto del push");
+ let lifecycle = confirmLifecycleOperation(s, { operationId, correlationId: op.correlationId, subjectId: op.subjectId, targetId: null, verifiedSubjectId: op.subjectId, externalId: pushReceiptId(request.pr, request.head, observedPr.base.sha, pushed.baseSha), outcome: "succeeded", at });
  lifecycleAssert(lifecycle.corrections && state.pullRequest, "identidad/ronda perdida");
  const index = lifecycle.corrections.findIndex(r => r.operationId === round.operationId); lifecycle.corrections[index] = { ...round, status: "pushed", pushOperationId: operationId };
  lifecycle.stage = "review"; state.lifecycle = lifecycle; state.pullRequest = { ...state.pullRequest, head: request.head }; state.phase = "review";

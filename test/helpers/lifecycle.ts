@@ -54,6 +54,14 @@ export interface FakeGitHub {
 	mergeAs: string | undefined;
 	/** Permiso en el repo de cada login (`collaborators/<login>/permission`); el que no está, `write`. */
 	permissions: Record<string, string>;
+	/** La punta de `main` (`branches/main`) cuando avanzó: otro PR se mergeó. Sin valor, es `pull.base`. Como en GitHub,
+	 * mover main no cambia `pull.base`; el próximo push al PR sí la fija en esta punta. Ej.: `gh.main = "a".repeat(40)`. */
+	main: string | undefined;
+	/** `required_status_checks.strict` de la protección de main: el PR tiene que incluir su punta. Por defecto false. */
+	strict: boolean;
+	/** Lecturas del PR que, tras un push con main movido, todavía informan la base anterior: GitHub la pone al día después.
+	 * Por defecto 0 (al día enseguida). Ej.: 2 → las dos primeras lecturas del HEAD nuevo traen la base vieja. */
+	baseLag: number;
 	/** `hang`: esa llamada a `gh` nunca responde; sólo la corta el abort de su signal. */
 	handle: (args: string[], input: string | undefined) => { code?: number; stdout: string; hang?: true } | undefined;
 }
@@ -62,9 +70,16 @@ const json = (body: unknown, status = 200) => ({ code: status === 200 ? 0 : 1, s
 export function fakeGitHub(repo: string, root: string, pull: Omit<FakePull, "head" | "base"> & { head?: () => string }): FakeGitHub {
 	const base = execFileSync("git", ["rev-parse", "main"], { cwd: root, encoding: "utf8" }).trim();
 	const head = pull.head ?? (() => execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim());
-	const gh: FakeGitHub = { pull: { ...pull, head, base }, inline: [], reviews: [], comments: [], checks: [{ id: 1001, name: "cierre", app: 15368, conclusion: "success" }], mergeable: true, mergeableState: "clean", mutations: [], reads: [], drop: { merge: false, ready: false }, notes: [], issues: [], afterIssue: undefined, mergeAs: undefined, permissions: {}, handle: () => undefined };
-	const pr = () => ({ number: gh.pull.number, state: gh.pull.merged ? "closed" : "open", draft: gh.pull.draft, merged: gh.pull.merged, merge_commit_sha: gh.pull.mergeSha, merged_at: gh.pull.merged ? AT : null, mergeable: gh.mergeable, mergeable_state: gh.mergeableState, user: { login: "author" },
-		head: { sha: gh.pull.head(), ref: gh.pull.branch, repo: { full_name: repo } }, base: { sha: gh.pull.base, ref: "main", repo: { full_name: repo } } });
+	const gh: FakeGitHub = { pull: { ...pull, head, base }, inline: [], reviews: [], comments: [], checks: [{ id: 1001, name: "cierre", app: 15368, conclusion: "success" }], mergeable: true, mergeableState: "clean", mutations: [], reads: [], drop: { merge: false, ready: false }, notes: [], issues: [], afterIssue: undefined, mergeAs: undefined, permissions: {}, main: undefined, strict: false, baseLag: 0, handle: () => undefined };
+	// GitHub fija `pull.base.sha` con cada push al PR: un HEAD nuevo toma la punta de main de ese momento (tras `baseLag` lecturas).
+	let seenHead: string | undefined, pendingBase: string | undefined;
+	const sync = () => {
+		const now = gh.pull.head(); if (seenHead !== undefined && now !== seenHead && gh.main) pendingBase = gh.main; seenHead = now;
+		if (pendingBase !== undefined) { if (gh.baseLag > 0) gh.baseLag--; else { gh.pull.base = pendingBase; pendingBase = undefined; } }
+		return now;
+	};
+	const pr = () => { const headSha = sync(); return { number: gh.pull.number, state: gh.pull.merged ? "closed" : "open", draft: gh.pull.draft, merged: gh.pull.merged, merge_commit_sha: gh.pull.mergeSha, merged_at: gh.pull.merged ? AT : null, mergeable: gh.mergeable, mergeable_state: gh.mergeableState, user: { login: "author" },
+		head: { sha: headSha, ref: gh.pull.branch, repo: { full_name: repo } }, base: { sha: gh.pull.base, ref: "main", repo: { full_name: repo } } }; };
 	gh.handle = (args, input) => {
 		if (args[0] === "issue" && args[1] === "create" && args[args.indexOf("--repo") + 1] === repo) {
 			gh.mutations.push(args); const url = `https://github.com/${repo}/issues/${100 + gh.issues.length}`;
@@ -97,10 +112,11 @@ export function fakeGitHub(repo: string, root: string, pull: Omit<FakePull, "hea
 		if (path === `${prefix}/issues/${number}/comments`) return json(gh.comments.map(c => ({ id: c.id, user: { login: c.login }, body: c.body, created_at: AT, updated_at: AT })));
 		if (path.endsWith("/statuses") || path === `${prefix}/rules/branches/main`) return json([]);
 		if (path.endsWith("/check-runs")) return json({ total_count: gh.checks.length, check_runs: gh.checks.map(c => ({ id: c.id, name: c.name, head_sha: gh.pull.head(), status: c.status ?? "completed", conclusion: c.conclusion, app: { id: c.app } })) });
-		if (path === `${prefix}/branches/main/protection`) return json({ url: `https://api.github.com/${prefix}/branches/main/protection`, required_status_checks: { strict: false, checks: [{ context: "cierre", app_id: 15368 }], contexts: ["cierre"] }, required_pull_request_reviews: { required_approving_review_count: 1 } });
-		if (path === `${prefix}/branches/main`) return json({ name: "main", protected: true, commit: { sha: gh.pull.base } });
+		if (path === `${prefix}/branches/main/protection`) return json({ url: `https://api.github.com/${prefix}/branches/main/protection`, required_status_checks: { strict: gh.strict, checks: [{ context: "cierre", app_id: 15368 }], contexts: ["cierre"] }, required_pull_request_reviews: { required_approving_review_count: 1 } });
+		if (path === `${prefix}/branches/main`) return json({ name: "main", protected: true, commit: { sha: gh.main ?? gh.pull.base } });
 		if (path.startsWith(`${prefix}/collaborators/`)) { const login = decodeURIComponent(path.split("/")[4] ?? ""); return json({ user: { login }, permission: gh.permissions[login] ?? "write" }); }
-		if (path.startsWith(`${prefix}/compare/`)) return json({ status: "ahead", ahead_by: 1, behind_by: 0 });
+		// El PR sale de `base` (el main del checkout): comparado con cualquier otra punta, está atrás. Ej.: main avanzó → behind_by 1.
+		if (path.startsWith(`${prefix}/compare/`)) return json(path.split("/compare/")[1]?.split("...")[0] === base ? { status: "ahead", ahead_by: 1, behind_by: 0 } : { status: "diverged", ahead_by: 1, behind_by: 1 });
 		return json({ message: "Not Found" }, 404);
 	};
 	return gh;

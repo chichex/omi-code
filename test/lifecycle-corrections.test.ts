@@ -13,8 +13,10 @@ import * as life from "../src/harness/lifecycle-state.ts";
 import { fakeRunner } from "./helpers/runner.ts";
 import { Value } from "typebox/value";
 import { CorrectionPushRequestSchema, type DeclaredFinding } from "../src/harness/correction-schema.ts";
-import { pushPostPrCorrection, acceptCorrectionPush, reconcileCorrectionPush, closeUnclaimedPush } from "../src/harness/correction-push.ts";
+import { pushPostPrCorrection, acceptCorrectionPush, reconcileCorrectionPush, closeUnclaimedPush, settledPushedPr } from "../src/harness/correction-push.ts";
 import { reconcilePushByRemote } from "../src/harness/push-reconcile.ts";
+import { prBaseSha } from "../src/harness/pr-base.ts";
+import { markDraftReady } from "../src/harness/draft-ready.ts";
 import { adoptPostPrWorkflow, preparePostPrCorrection, activatePostPrCorrection, verifyPostPrCorrection, retryPostPrCorrection, declarePostPrCorrection, closeRefutedPostPrCorrection } from "../src/harness/lifecycle-corrections.ts";
 import { currentCorrection } from "../src/harness/execution-scope.ts";
 import { SECURITY_ACCEPTED_REPEAT } from "../src/harness/security-convergence.ts";
@@ -150,6 +152,63 @@ for (const lost of [false, true]) test(`push normal fija SHA/ref del mismo PR; r
  const command = p.runner.commands.find(c => c.args.includes("push")); assert.ok(command); assert.equal(command.command, "git"); assert.ok(command.args.includes(`${nextHead}:refs/heads/feat/work`)); assert.ok(command.args.includes("--no-follow-tags")); assert.ok(command.args.includes("--no-mirror")); assert.ok(command.args.includes(`https://github.com/${repo}.git`)); assert.ok(!command.args.includes("origin"), "el efecto no vuelve a resolver un alias mutable"); assert.ok(!command.args.some(a => a.includes("--force") || a.startsWith("+") || a.endsWith(":refs/heads/main")));
  const done = acceptCorrectionPush(r, "push1", await p.currentPr(), at); assert.equal(done.phase, "review"); assert.equal(done.pullRequest?.number, 42); assert.equal(done.pullRequest?.head, nextHead); assert.deepEqual(done.publication, r.publication); assert.equal(done.lifecycle.status, "enabled"); if (done.lifecycle.status === "enabled") { assert.equal(done.lifecycle.budget.roundsUsed, 1); assert.equal(done.lifecycle.budget.attemptsUsed, 3); }
  await assert.rejects(pushPostPrCorrection(r, "push1", p)); assert.equal(p.runner.commands.filter(c => c.args.includes("push")).length, 1);
+});
+
+// Main avanza: GitHub fija `pull.base.sha` en la punta de main con cada push al PR. El recibo del push guarda la base que
+// GitHub informó al confirmarlo, si cambió; el sujeto no se reescribe. Review, ready y Land del HEAD nuevo esperan esa base.
+for (const moved of [false, true]) test(`push confirmado con la base del PR ${moved ? "movida por GitHub" : "igual"}: recibo y base esperada del HEAD nuevo`, async () => {
+ const r = pushing(), p = pushPorts(r), observedBase = moved ? "9".repeat(40) : base;
+ assert.equal((await pushPostPrCorrection(r, "push1", p)).status, "confirmed");
+ const observed = { ...(await p.currentPr()), base: { sha: observedBase, ref: "main", repo: { full_name: repo } } };
+ const done = parseWorkflow(JSON.stringify(acceptCorrectionPush(r, "push1", observed, at))); assert.ok(done.lifecycle.status === "enabled");
+ const s = done.lifecycle, push = s.operations.find(o => o.id === "push1"), subject = s.subjects.find(x => x.id === "subject2")!;
+ assert.equal(push?.status === "confirmed" && push.receipt.externalId, moved ? `pull:42:${nextHead}:base:${observedBase}` : `pull:42:${nextHead}`, "sin cambio de base, el recibo de siempre");
+ assert.equal(subject.baseSha, base, "el sujeto no se reescribe"); assert.equal(prBaseSha(s, subject), observedBase);
+ assert.equal(prBaseSha(s, s.subjects.find(x => x.id === "subject")!), base, "el sujeto anterior sigue con su base");
+ // Ready del HEAD nuevo: exige la base que GitHub informó, no la del sujeto ni otra.
+ const lifecycle = life.reserveLifecycleOperation(s, { id: "ready1", key: "ready1", kind: "ready", subjectId: "subject2", targetId: null, correlationId: "ready1", retryOf: null }, { id: "ready-decision", kind: "ready", subjectId: "subject2", targetId: null, configHash: s.pinHash, source: "person", at }, "process", at);
+ const reserved = { ...done, lifecycle }, claimed: unknown[] = [];
+ const ready = (sha: string) => markDraftReady(reserved, "ready1", { runner: fakeRunner(), signal: AbortSignal.timeout(5000), beforeReady: async () => {}, recordRequest: async request => { claimed.push(request); }, readPull: async () => ({ ...observed, draft: false, base: { ...observed.base, sha } }) });
+ await assert.rejects(ready(moved ? base : "8".repeat(40)), /PR\/HEAD ajeno antes de ready/);
+ assert.equal((await ready(observedBase)).status, "ready");
+});
+// GitHub fija la base del PR con el push, pero puede informarla después que el HEAD nuevo. Antes de dar el recibo sin base
+// nueva, OMI relee con las mismas esperas del push, sólo si main se movió y la lectura todavía trae la base anterior.
+const prWith = (sha: string, ref = "main") => ({ number: 42, state: "open", draft: false, merged: false, merge_commit_sha: null, head: { sha: nextHead, ref: "feat/work", repo: { full_name: repo } }, base: { sha, ref, repo: { full_name: repo } } });
+function settling(reads: unknown[], tip: string | Error = "9".repeat(40)) {
+ const log = { reads: 0, tips: 0, waits: [] as number[] };
+ const deps = { signal: new AbortController().signal, delays: [500, 1000, 2000, 4000], wait: async (ms: number) => { log.waits.push(ms); },
+  readPr: async () => { const next = reads[Math.min(log.reads++, reads.length - 1)]; if (next instanceof Error) throw next; return next; },
+  baseTip: async () => { log.tips++; if (tip instanceof Error) throw tip; return tip; } };
+ return { deps, log };
+}
+test("tras el push: con la base nueva ya informada, o con main sin mover, no relee", async () => {
+ const moved = settling([]); assert.deepEqual(await settledPushedPr(prWith("9".repeat(40)), base, moved.deps), prWith("9".repeat(40)));
+ assert.deepEqual(moved.log, { reads: 0, tips: 0, waits: [] }, "la base ya cambió: ni la punta lee");
+ const still = settling([], base); assert.deepEqual(await settledPushedPr(prWith(base), base, still.deps), prWith(base));
+ assert.deepEqual(still.log, { reads: 0, tips: 1, waits: [] }, "main en la base anterior: la base vieja es la correcta");
+ const unknownTip = settling([], new Error("sin red")); assert.deepEqual(await settledPushedPr(prWith(base), base, unknownTip.deps), prWith(base));
+ assert.deepEqual(unknownTip.log.waits, [], "sin la punta no hay evidencia de demora: sigue como siempre");
+});
+test("tras el push con main movido: relee con las esperas del push hasta ver la base nueva, y si no llega sigue con la vieja", async () => {
+ const late = settling([new Error("502"), prWith(base), prWith("9".repeat(40))]);
+ assert.deepEqual(await settledPushedPr(prWith(base), base, late.deps), prWith("9".repeat(40)));
+ assert.deepEqual(late.log.waits, [500, 1000, 2000], "corta apenas la ve; una lectura fallida no corta");
+ const never = settling([prWith(base)]);
+ assert.deepEqual(await settledPushedPr(prWith(base), base, never.deps), prWith(base));
+ assert.deepEqual(never.log.waits, [500, 1000, 2000, 4000]); assert.equal(never.log.reads, 4);
+ // Otra rama base u otro HEAD en la relectura no es la base del push: no se toma.
+ const foreign = settling([prWith("9".repeat(40), "release"), { ...prWith("9".repeat(40)), head: { sha: "f".repeat(40), ref: "feat/work", repo: { full_name: repo } } }]);
+ assert.deepEqual(await settledPushedPr(prWith(base), base, foreign.deps), prWith(base));
+});
+
+test("un recibo de push con otra forma, de otro HEAD o de un push fallido no cambia la base esperada", () => {
+ const s = pushing().lifecycle; assert.ok(s.status === "enabled"); const subject = s.subjects.find(x => x.id === "subject2")!;
+ const op = s.operations.find(o => o.id === "push1")!;
+ const confirmed = (externalId: string, outcome: "succeeded" | "failed" = "succeeded") => ({ ...s, operations: s.operations.map(o => o.id !== op.id ? o : { ...o, pushRequest: { repo, pr: 42, branch: "feat/work", base: "main", beforeHead: head, head: nextHead, fingerprint: nextFingerprint, correctionId: "correction1", correlationId: o.correlationId }, status: "confirmed" as const, receipt: { operationId: o.id, correlationId: o.correlationId, subjectId: o.subjectId, targetId: null, externalId, outcome, verifiedSubjectId: o.subjectId, at } }) });
+ assert.equal(prBaseSha(confirmed(`pull:42:${nextHead}:base:${"9".repeat(40)}`), subject), "9".repeat(40));
+ for (const externalId of [`pull:42:${head}:base:${"9".repeat(40)}`, `pull:43:${nextHead}:base:${"9".repeat(40)}`, `pull:42:${nextHead}:base:main`, `pull:42:${nextHead}`]) assert.equal(prBaseSha(confirmed(externalId), subject), base, externalId);
+ assert.equal(prBaseSha(confirmed(`pull:42:${nextHead}:base:${"9".repeat(40)}`, "failed"), subject), base, "un push fallido no fija nada");
 });
 
 test("cambiar origin durante el claim no desvía el efecto del destino literal validado", async () => {

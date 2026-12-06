@@ -1,6 +1,7 @@
 // /omi-work fix: correcciones post-PR en el mismo PR. La persona valida el grupo de hallazgos; el agente corrige
 // con TDD y todos los D; el push al mismo PR pide su propio sí. Nunca otro PR, force ni push a la base.
 import { createHash } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import { Value } from "typebox/value";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { WorkflowV2 } from "../harness/model.ts";
@@ -12,7 +13,9 @@ import { inspectCheckout } from "../harness/git.ts";
 import { currentCorrection } from "../harness/execution-scope.ts";
 import { disposeLifecycleFinding, reserveLifecycleOperation, type EnabledLifecycle } from "../harness/lifecycle-state.ts";
 import { preparePostPrCorrection, activatePostPrCorrection, verifyPostPrCorrection } from "../harness/lifecycle-corrections.ts";
-import { pushPostPrCorrection, acceptCorrectionPush } from "../harness/correction-push.ts";
+import { pushPostPrCorrection, acceptCorrectionPush, settledPushedPr, PUSH_READ_DELAYS } from "../harness/correction-push.ts";
+import { readBaseTip } from "../harness/lifecycle-github-land.ts";
+import { prBaseSha } from "../harness/pr-base.ts";
 import { PullSchema } from "../harness/lifecycle-github-schema.ts";
 import { reconcilePendingPush, closePushWithoutSend } from "./development-lifecycle-push-reconcile.ts";
 import { currentLifecyclePin } from "../harness/lifecycle-budget.ts";
@@ -23,7 +26,7 @@ import { decideAlone } from "./development-autonomy.ts";
 import { findingItem, itemizedDetail } from "../harness/autonomy.ts";
 import { decidesAlone } from "../harness/process-rules.ts";
 import { closedWithoutCommit, SAME_HEAD_CLOSED, sameHeadClosed } from "../harness/correction-round.ts";
-import { noteRefutedFindings } from "./development-refuted-note.ts";
+import { noteRefutedFindings, REFUTED_NOTE_RETRY } from "./development-refuted-note.ts";
 export { reconcilePendingPush };
 
 /** Los hallazgos que /omi-work fix agrupa: sin una disposición del HEAD actual que los cierre. */
@@ -144,7 +147,11 @@ async function push(session: DevelopmentSession, ctx: ExtensionContext, options:
 	}
 	await session.reload(ctx);
 	if (result.status !== "confirmed") throw new Error(`${result.reason}. No se repite el push.`);
-	const observed = await client.json(`repos/${client.repo}/pulls/${subject.number}`, signal);
+	// El recibo guarda la base que GitHub fijó con el push. Si main se movió y la lectura todavía trae la base anterior,
+	// se relee con las mismas esperas del push: un recibo con la base vieja dejaba a Review y Land fallando en cada intento.
+	const before = s.subjects.find(x => x.id === round.subjectId), read = () => client.json(`repos/${client.repo}/pulls/${subject.number}`, signal);
+	const observed = await settledPushedPr(await read(), before ? prBaseSha(s, before) : subject.baseSha, { signal, delays: session.lifecyclePorts.pushReadDelays ?? PUSH_READ_DELAYS,
+		wait: milliseconds => sleep(milliseconds, undefined, { signal }), readPr: read, baseTip: () => readBaseTip(client, subject.base, signal) });
 	await session.update(ctx, saved => acceptCorrectionPush(saved, intent.id, observed, session.now()));
 	ctx.ui.notify(`Push al mismo PR confirmado. Corré /omi-work review sobre el HEAD nuevo.\n${session.status()}`, "info");
 }
@@ -183,7 +190,7 @@ export async function pushLifecycleCorrection(session: DevelopmentSession, ctx: 
 		const giveUp = (await session.foundations.rules(ctx, state).catch(() => undefined))?.rendirse;
 		await session.update(ctx, saved => verifyPostPrCorrection(saved, round.operationId, input, observedGit, session.now(), giveUp));
 		// Lo que el corrector refutó queda anotado en el PR antes del push: es cierto con o sin push.
-		await noteRefutedFindings(session, ctx, round.operationId);
+		await noteRefutedFindings(session, ctx, { operationId: round.operationId, retry: REFUTED_NOTE_RETRY });
 	} else if (round?.status !== "verified") throw new Error("No hay una corrección verificada para publicar");
 	await push(session, ctx, options);
 }

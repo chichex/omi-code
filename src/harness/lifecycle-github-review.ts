@@ -7,6 +7,7 @@ import { readGitHubProtection, unknownProtection, type GitHubProtection, type Re
 import { lifecycleRef } from "./lifecycle-config.ts";
 import { githubReviewVerdict } from "./github-review-opinions.ts";
 import { findingText, reviewerFinding } from "./github-findings.ts";
+import { pullChange } from "./pr-changed.ts";
 export { GitHubReadClient, GitHubReadError, MAX_GITHUB_READ_BYTES };
 export interface GitHubFindingObservation {
  externalId: string; source: "review" | "inline" | "comment"; reviewer: string | null; body: string;
@@ -24,9 +25,16 @@ export interface GitHubReviewObservation {
  /** El permiso en el repo de cada persona que dejó una review: Review y Land sólo cuentan a quien puede escribir. */
  reviewerPermissions: ReviewerPermission[];
  inlineComments: GitHubFindingObservation[]; comments: GitHubFindingObservation[]; findings: GitHubFindingObservation[]; problems: string[];
+ /** Qué cambió del PR fuera de OMI (pullChange), si la lectura no se completó por eso: esperar no lo arregla. */
+ changed?: string;
+}
+/** El PR leído ya no es el esperado: `changed` dice qué. Sigue siendo una lectura incompleta, con su dato aparte. */
+export class PullChangedError extends GitHubReadError {
+ readonly changed: string;
+ constructor(changed: string) { super("Cambió la identidad/HEAD/base del PR; evidencia obsoleta"); this.changed = changed; }
 }
 function pullIdentity(pull: Static<typeof PullSchema>, expected: Static<typeof ExpectedReviewSchema>): void {
- if (pull.number !== expected.number || pull.head.sha !== expected.headSha || pull.base.sha !== expected.baseSha || pull.head.ref !== expected.branch || pull.base.ref !== expected.base || pull.base.repo.full_name.toLowerCase() !== expected.repo) throw new GitHubReadError("Cambió la identidad/HEAD/base del PR; evidencia obsoleta");
+ const changed = pullChange(pull, expected); if (changed) throw new PullChangedError(changed);
 }
 // El mismo criterio que Land (githubReviewVerdict): un «Request changes» que frena Land no deja a Review en approved.
 function approvalState(reviews: Static<typeof ReviewSchema>[], permissions: ReviewerPermission[], reviewers: string[], head: string): GitHubReviewObservation["approval"] {
@@ -106,7 +114,9 @@ async function collectGitHubReview(client: GitHubReadClient, input: unknown, con
   return result;
  } catch (error) {
   result.complete = false; result.approval = "unknown"; result.checkState = "unknown";
-  result.problems.push(error instanceof GitHubReadError ? error.message : "No se completó la lectura GitHub; no acredita avance"); return result;
+  if (error instanceof PullChangedError) result.changed = error.changed;
+  // El código HTTP dice la causa sin el cuerpo remoto. Ej.: «… (HTTP 403)» es un límite de la API o un token sin permiso.
+  result.problems.push(error instanceof GitHubReadError ? `${error.message}${error.status !== null ? ` (HTTP ${error.status})` : ""}` : "No se completó la lectura GitHub; no acredita avance"); return result;
  }
 }
 export function readGitHubReview(client: GitHubReadClient, input: unknown, configuredReviewers: unknown, extraChecks: unknown, signal: AbortSignal): Promise<GitHubReviewObservation> {

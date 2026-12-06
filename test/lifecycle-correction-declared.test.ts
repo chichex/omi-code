@@ -7,6 +7,7 @@ import type { Workflow } from "../src/harness/model.ts";
 import type { LifecycleConfig } from "../src/harness/lifecycle-schema.ts";
 import { REFUTED_MARKER } from "../src/harness/refuted-note.ts";
 import { autoContinuity, continuityFixture, roundFindingIds } from "./helpers/lifecycle-continuity.ts";
+import { lifecycleLines } from "../src/harness/lifecycle-progress.ts";
 
 type Fixture = Awaited<ReturnType<typeof continuityFixture>>;
 const AUTO = { arranque: "auto", receta: "auto", push_pr: "auto" } as const;
@@ -153,8 +154,10 @@ test("la nota de lo refutado con un POST que nunca responde: vence el plazo, avi
  await f.command("adopt");
  const ids = roundFindingIds(await f.state());
  await f.action({ action: "verified", findings: ids.map(id => ({ id, disposition: "refuted", reason: MOTIVO })) });
- assert.equal(hung, 1);
+ // Uno al cerrar la ronda y otro de Land, que reintenta la nota antes de mergear: cada uno vence su plazo y avisa.
+ assert.equal(hung, 2);
  assert.ok(f.messages.some(m => /^No se pudo anotar en el PR #42 lo que refutó el corrector \(GitHub no confirmó el comentario\)\./.test(m)), f.messages.join("\n"));
+ assert.ok(f.messages.includes("No se pudo anotar en el PR #42 lo que refutó el corrector (GitHub no confirmó el comentario). El motivo de cada uno está en /omi-progress. Land sigue sin la nota; si esta vez no mergea, el próximo /omi-work land la vuelve a intentar."), f.messages.join("\n"));
  assert.deepEqual(refutedNotes(fixture), []);
  assert.equal(gh.pull.merged, true, "un POST colgado no traba Land");
 });
@@ -275,4 +278,81 @@ test("Dudas = decidir y Al rendirse = frenar: lo refutado en una ronda con commi
  const after = enabled(await f.state()), second = after.corrections?.at(-1);
  assert.equal(after.budget.roundsUsed, 2); assert.equal(second?.scopeSource, "person");
  assert.ok(second?.findings.some(x => x.id === keep), "la ronda de la persona incluye el refutado");
+});
+
+// Revisión de #132: la nota de lo refutado se publica al cerrar la ronda; si GitHub falla o la sesión se corta antes, Land la
+// vuelve a intentar antes de mergear, como el comentario de cada Review. El marcador de la cuenta de OMI evita duplicarla.
+const isRefutedPost = (args: string[], input: string | undefined) => args.includes("POST") && String(JSON.parse(input ?? "{}").body ?? "").startsWith("<!-- omi-development:refuted");
+/** Falla los primeros `failures` POST de la nota con un 502 y anota el orden de notas y merges. */
+function flakyNote({ gh }: Fixture, failures: number): { order: string[]; left: () => number } {
+ const handle = gh.handle, order: string[] = [];
+ gh.handle = (args, input) => {
+  if (isRefutedPost(args, input)) { if (failures > 0) { failures--; return { code: 1, stdout: "HTTP/2.0 502 Bad Gateway\r\nContent-Type: application/json\r\n\r\n{}" }; } order.push("nota"); }
+  if (args.includes("PUT")) order.push("merge");
+  return handle(args, input);
+ };
+ return { order, left: () => failures };
+}
+const NOTE_FAILED = "No se pudo anotar en el PR #42 lo que refutó el corrector (GitHub no confirmó el comentario). El motivo de cada uno está en /omi-progress. Land lo vuelve a intentar antes de mergear.";
+for (const failures of [1, 0]) test(`nota de lo refutado ${failures ? "que falló al cerrar la ronda: Land la publica una sola vez antes de mergear" : "ya publicada: Land no la duplica"}`, async t => {
+ const fixture = await landsAlone(t, { dudas: "preguntar", rendirse: "seguir_salvo_security", incierta: "frenar" }, [{ id: "F1", severity: "medium", message: "Falta cubrir el valor 3" }]);
+ const { f, gh } = fixture, flaky = flakyNote(fixture, failures);
+ await f.command("adopt");
+ await f.action({ action: "verified", findings: roundFindingIds(await f.state()).map(id => ({ id, disposition: "refuted", reason: MOTIVO })) });
+ assert.equal(flaky.left(), 0);
+ assert.equal(f.messages.includes(NOTE_FAILED), failures > 0, f.messages.join("\n"));
+ assert.equal(gh.pull.merged, true);
+ assert.deepEqual(flaky.order, ["nota", "merge"], "una sola nota, antes del merge");
+ assert.equal(refutedNotes(fixture).length, 1);
+});
+test("nota de lo refutado perdida en una ronda con commit y la sesión reabierta con la ronda ya verified: Land la publica una sola vez antes de mergear", async t => {
+ const fixture = await round(t, block => { block.review.provider = { kind: "local" }; block.continuity = { ...autoContinuity, fix: "manual", land: "manual" }; block.land.mode = "auto"; }, { dudas: "preguntar", rendirse: "seguir_salvo_security", incierta: "frenar" });
+ localReview(fixture, [{ id: "M1", severity: "medium", message: "Falta cubrir el valor 3" }, { id: "M2", severity: "medium", message: "Renombrar value" }]); withoutRequiredReviews(fixture);
+ const { f, gh } = fixture, flaky = flakyNote(fixture, 1);
+ await f.command("adopt"); await f.command("fix");
+ const ids = roundFindingIds(await f.state()), state = await f.state();
+ const valor3 = enabled(state).ledger.find(x => ids.includes(x.id) && /valor 3/.test(x.observations.at(-1)?.text ?? ""))?.id ?? "", other = ids.find(id => id !== valor3) ?? "";
+ await coverValue3(fixture);
+ await f.action({ action: "verified", findings: [{ id: valor3, disposition: "corrected" }, { id: other, disposition: "refuted", reason: MOTIVO }] });
+ // /omi-work fix verifica la ronda e intenta la nota (falla); al push le dicen que no: la ronda queda verified sin push.
+ f.remote.confirmations = false; await f.command("fix").catch(() => {});
+ assert.equal(enabled(await f.state()).corrections?.at(-1)?.status, "verified"); assert.equal(f.remote.pushed.get(f.checkout.branch), undefined);
+ assert.ok(f.messages.includes(NOTE_FAILED), f.messages.join("\n"));
+ // Sesión reabierta: /omi-work fix entra con la ronda ya verified y sólo publica el push; la nota la publica Land.
+ await f.attach(); f.remote.confirmations = true;
+ await f.command("fix");
+ assert.ok(f.remote.pushed.get(f.checkout.branch), "el push salió");
+ const pushed = enabled(await f.state());
+ if (!pushed.operations.some(o => o.kind === "review" && o.subjectId === pushed.currentSubject)) await f.command("review");
+ assert.deepEqual(flaky.order, [], "el push no la publica");
+ await f.command("land");
+ assert.equal(gh.pull.merged, true, f.messages.slice(-3).join("\n"));
+ assert.deepEqual(flaky.order, ["nota", "merge"]); assert.equal(refutedNotes(fixture).length, 1);
+});
+// /omi-progress muestra el motivo de cada refutado: es el lugar que nombra el aviso cuando la nota no llega al PR.
+test("lo refutado y su motivo se ven en /omi-progress", async t => {
+ const fixture = await landsAlone(t, { dudas: "preguntar", rendirse: "frenar", incierta: "frenar" }, [{ id: "F1", severity: "high", message: "El test no cubre el valor 4" }]);
+ const { f } = fixture;
+ await f.command("adopt");
+ const [id = ""] = roundFindingIds(await f.state());
+ await f.action({ action: "verified", findings: [{ id, disposition: "refuted", reason: MOTIVO }] });
+ const lines = lifecycleLines(await f.state());
+ assert.ok(lines.includes(`Refutado en la ronda 1: ${id} · high · espera a una persona · motivo: ${MOTIVO}`), lines.join("\n"));
+});
+
+// La salida que da el cierre sin commit («mergeá en GitHub y corré /omi-work land, que lo registra») funciona de punta a punta:
+// con un critical esperando a una persona, el merge externo se registra aunque Land no podría mergear.
+test("cierre sin commit con un critical que espera a una persona: la persona mergea en GitHub y /omi-work land registra el merge", async t => {
+ const fixture = await landsAlone(t, { dudas: "preguntar", rendirse: "seguir_salvo_security", incierta: "frenar" }, [{ id: "C1", severity: "critical", message: "Expone el token en el log" }]);
+ const { f, gh } = fixture;
+ await f.command("adopt");
+ await f.action({ action: "verified", findings: roundFindingIds(await f.state()).map(id => ({ id, disposition: "refuted", reason: MOTIVO })) });
+ assert.equal(pauseOf(await f.state())?.reason, "human-required"); assert.equal(pauseOf(await f.state())?.detail, SAME_HEAD_HELD);
+ assert.equal(gh.pull.merged, false);
+ gh.pull.merged = true; gh.pull.mergeSha = "c".repeat(40);
+ await f.command("land");
+ const s = enabled(await f.state());
+ assert.deepEqual(s.merges?.map(m => [m.mergeSha, m.source]), [["c".repeat(40), "external"]], f.messages.slice(-3).join("\n"));
+ assert.equal(gh.mutations.filter(args => args.includes("PUT")).length, 0, "OMI no mergeó");
+ assert.ok(!["review", "ready", "land"].includes(s.stage), `el lifecycle dejó Land: ${s.stage}`);
 });

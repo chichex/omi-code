@@ -14,6 +14,7 @@ import { readReceiptZip } from "./gha-artifact.ts";
 import type { GhaReviewPorts } from "./lifecycle-gha-review.ts";
 import { lifecycleAssert } from "./lifecycle-invariants.ts";
 import { trustedWorkflow } from "./github-workflow-reference.ts";
+import { prBaseSha } from "./pr-base.ts";
 const ArtifactSchema = Type.Object({ id, name: text(1000), size_in_bytes: Type.Integer({ minimum: 1 }), expired: Type.Boolean(), digest: Type.Optional(Type.Union([Type.String({ pattern: "^sha256:[a-f0-9]{64}$" }), Type.Null()])), workflow_run: Type.Object({ id, head_sha: sha }) });
 /** Resuelve el ref aceptado; un nombre ambiguo branch/tag no elige uno por inferencia. */
 export async function persistGhaReviewRequest(checkout: Workflow["checkout"], issue: number, operationId: string, input: unknown): Promise<void> {
@@ -27,7 +28,8 @@ export async function resolveGhaReviewRequest(original: unknown, operationId: st
  if (op.providerRequest) return checkedGhaRequest(op.providerRequest);
  const workflow = await trustedWorkflow(client, provider.workflow, provider.ref, signal);
  const created = Date.parse(op.history[0]?.at ?? ""); lifecycleAssert(Number.isFinite(created), "reserva sin fecha reconciliable");
- return checkedGhaRequest({ repo: client.repo, pr: subject.number, headSha: subject.headSha, baseSha: subject.baseSha, correlationId: op.correlationId,
+ // El workflow lee `pull.base.sha` al correr: tras un push de OMI con main movido, la que GitHub informó (prBaseSha).
+ return checkedGhaRequest({ repo: client.repo, pr: subject.number, headSha: subject.headSha, baseSha: prBaseSha(s, subject), correlationId: op.correlationId,
   createdAfter: new Date(created - 300000).toISOString(), workflow });
 }
 export function reviewArtifactName(request: GhaReviewRequest, run: GhaRun): string { return `${REVIEW_CONTRACT}-${request.correlationId}-${run.id}-${run.run_attempt}`; }
