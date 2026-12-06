@@ -59,7 +59,7 @@ test("development_accept_risk la persona revisa los hallazgos en la TUI, da el m
 	assert.equal((await f.state()).phase, "pr");
 	await f.action({ action: "publish" });
 	assert.match(f.remote.prBody, /^## Riesgos aceptados por una persona$/m);
-	assert.match(f.remote.prBody, /^ {2}- \*\*Seguridad:\*\* ❌ fail · riesgo aceptado por una persona$/m);
+	assert.match(f.remote.prBody, /^ {2}- \*\*Seguridad:\*\* ⚠️ con observaciones, no bloquea · 1 hallazgo · riesgo aceptado por una persona$/m);
 });
 
 test("development_accept_risk rechaza motivo largo devuelto por un backend sin validador", async (t) => {

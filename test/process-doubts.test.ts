@@ -6,6 +6,7 @@ import { developmentFixture } from "./helpers/development.ts";
 import { renderWorkflowArtifact } from "../src/harness/pr-body.ts";
 import type { InferenceInput } from "../src/harness/model.ts";
 import { ASK_TOOL } from "../src/harness/permissions.ts";
+import { autonomyComment } from "../src/harness/autonomy-markdown.ts";
 
 const AUTO = { arranque: "auto", receta: "auto", push_pr: "auto" } as const;
 const DECIDE = { dudas: "decidir", rendirse: "frenar", incierta: "frenar" } as const;
@@ -108,6 +109,18 @@ test("Dudas = decidir_tras_receta: omi_ask funciona antes de aprobar la receta y
 	assert.equal(entry?.brake, "pause"); assert.equal(entry?.rule, "dudas");
 	assert.match(entry?.detail ?? "", /¿Toco la configuración compartida\? \(recomendada: No tocarla\)/, "anota la pregunta y la recomendada");
 	assert.ok(f.messages.some(m => /OMI decidió sola/.test(m)), "se avisa en la TUI");
+});
+
+test("omi_ask rechazado con Dudas = decidir solo: el comentario del PR lista cada pregunta con su recomendada", async t => {
+	const f = await started(t, DECIDE);
+	const second = { ...question, question: "¿Borro el `cache` viejo?", options: [{ label: "Dejarlo", description: "No cambia nada" }, { label: "Borrarlo", description: "Libera espacio" }] };
+	await f.emit("tool_call", { toolName: ASK_TOOL, toolCallId: "ask2", input: { questions: [question, second] } });
+	const state = await f.state(), entry = state.version === 2 ? state.autonomy?.at(-1) : undefined;
+	assert.ok(entry);
+	// Antes iban en una línea unidas por « · »: con varias preguntas el comentario era un renglón largo.
+	const comment = autonomyComment(entry).split("\n");
+	assert.ok(comment.includes("  - ¿Toco la configuración compartida? (recomendada: No tocarla)"), comment.join("\n"));
+	assert.ok(comment.includes("  - ¿Borro el `cache` viejo? (recomendada: Dejarlo)"), "el código de la pregunta se ve como código");
 });
 
 test("Dudas = decidir solo: omi_ask se rechaza en toda etapa del trabajo; con preguntarte o sin trabajo, sigue igual", async t => {

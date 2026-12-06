@@ -33,7 +33,7 @@ Primer corte para **repos existentes con issues de GitHub**, sobre sesiones y to
 
    Con `arranque: ask`, si decís que no, no se crea issue, worktree, sesión ni trabajo.
 5. Explorar no habilita escrituras. Respondé las preguntas. Por defecto la receta se aprueba sola. Con `receta: ask`, la aprobás completa en la UI. La aprobación autoriza implementación y commits locales, no push ni grants de comandos. La revisión permite inspeccionar los comandos exactos de los casos D, que al ejecutarse siguen Foundations y las confirmaciones independientes. Si volvés/cancelás, el agente puede rehacer la receta conservando exploración y respuestas.
-6. El agente implementa, verifica, publica la rama y abre un PR draft. Con `push_pr: ask` en Foundations, antes pide otro sí, sobre el cuerpo exacto del PR. El cuerpo lleva `Closes #N`: GitHub cierra el issue cuando una persona mergea el PR.
+6. El agente implementa, verifica, publica la rama y abre un PR draft. Con `push_pr: ask` en Foundations, antes pide otro sí, sobre el cuerpo exacto del PR. El cuerpo lleva `Closes #N`: GitHub cierra el issue cuando el PR se mergea. Lo mergea una persona, o OMI si Land está en automático.
 
 **Enter iniciar trabajo** (o **retomar trabajo**) en el panel de Issues y «Trabajar en el issue seleccionado» en la paleta entran por el mismo camino (con `arranque: ask`, piden el mismo sí). Si el issue ya tenía worktree y sesión, se retoman sin reclasificar ni volver a leer sus etiquetas. Un trabajo guardado sigue desde su etapa, sin duplicarse, y el diálogo dice en cuál está. Si estaba pausado, el arranque lo reanuda (el diálogo o el aviso lo dice), como `/omi-work resume`, sin conceder aprobaciones. Si algo falla después de crear el issue, el aviso trae su número: hay que pedir ese issue, no crear otro.
 
@@ -617,7 +617,7 @@ El PR draft lleva su propio cuerpo, en Markdown legible. No es la sección del i
 <!-- omi-development:pr identity=… source=… head=… artifact=… -->
 Closes #60
 
-_PR draft preparado por OMI para el issue #60. Requiere revisión humana y nunca se mergea solo. Crear el draft no cierra el issue: GitHub lo cierra cuando una persona mergea este PR a la rama default._
+_PR draft preparado por OMI para el issue #60. Lo mergea una persona, o OMI si Land está en automático. Crear el draft no cierra el issue: GitHub lo cierra cuando este PR se mergea a la rama default._
 
 ## Resumen
 - **Issue:** #60 · Corregir el formato de los PRs del harness
@@ -630,8 +630,13 @@ _PR draft preparado por OMI para el issue #60. Requiere revisión humana y nunca
 | **D2** Sesión | `node --test test/x.test.ts` | ⬜ sin correr | — |
 
 ## Advertencias
-- **Lentes:** asesoran; …
-  - **Seguridad:** ⚠️ unknown
+- **Lentes:** asesoran: «con observaciones» y «sin veredicto» son avisos …
+  - **Seguridad:** ❔ sin veredicto, no bloquea · 1 hallazgo
+    - Falta el caso del token vencido en `auth.ts:40`
+  - **Calidad:** ⚠️ con observaciones, no bloquea · 30 hallazgos
+    - read-views.ts:43 · la fila fijada corta la ruta con `fit()` y pierde el nombre del…
+    - …
+    - _y 27 más: el texto completo va abajo, en «Hallazgos de los lentes»_
 
 <details>
 <summary>Receta, spec y playbook</summary>
@@ -642,8 +647,9 @@ _PR draft preparado por OMI para el issue #60. Requiere revisión humana y nunca
 - **Arriba, lo que se revisa:** resumen, alcance (con los pasos y sus commits), verificación y advertencias. La verificación lista cada caso D con su última corrida y cada gate con la suya. Un caso que no corrió dice `⬜ sin correr`, no se muestra como pasado. Lleva exit code y HEAD, nunca la salida de los comandos. Si una persona aceptó un riesgo, después de Advertencias va **## Riesgos aceptados por una persona**, con cada contenido, fecha, motivo y hallazgos; sin aceptaciones, el cuerpo queda igual que antes.
 - **En `<details>`:** receta, spec y playbook; inferencias y respuestas; acuerdos del chat; la evidencia completa (reproducción, rojo, verde, verificación y gates); las revisiones de los lentes y el pedido original.
 - **Sin JSON y nada activo:** los datos pasan por el mismo escape que la sección del issue: no enlazan, no mencionan ni referencian. El pedido es Markdown de una persona: va citado en un bloque de código, con una cerca más larga que cualquier racha de backticks. Ejemplo: un pedido con `Closes #999` o `@octocat` se ve tal cual y no cierra ni avisa nada. Un `</details>` de los datos no cierra una sección y un `<!-- omi-development:` de los datos no imita el marcador.
-- **Cierre del issue:** la segunda línea es `Closes #N`, sólo para el issue del trabajo, validado como del mismo repo que el PR (origin y `gh` apuntan ahí). Va fuera de citas y bloques. En un stack la lleva sólo el último PR; los de abajo llevan `Refs #N` (ver «Stack de PRs»). Crear el draft no cierra nada: GitHub cierra el issue cuando una persona mergea el PR a la rama default. OMI no corre `gh issue close` ni mergea, y no hay soporte entre repos.
-- **Límite:** GitHub admite 65.536 caracteres. OMI mide bytes UTF-8 y cuenta el marcador más largo posible. Evidencia, avisos y revisiones se acotan por líneas enteras y lo dicen (`Presentación acotada: se muestran N de M …`). Receta, spec, inferencias, acuerdos y pedido van enteros, o falla pidiendo dividir la tarea.
+- **Cierre del issue:** la segunda línea es `Closes #N`, sólo para el issue del trabajo, validado como del mismo repo que el PR (origin y `gh` apuntan ahí). Va fuera de citas y bloques. En un stack la lleva sólo el último PR; los de abajo llevan `Refs #N` (ver «Stack de PRs»). Crear el draft no cierra nada: GitHub cierra el issue cuando el PR se mergea a la rama default. Publicar el PR no mergea: lo mergea una persona, o Land con su propio permiso (`land.mode`). Por eso el cuerpo, que se arma antes de adoptar el lifecycle y entra en el hash del recibo, dice «Lo mergea una persona, o OMI si Land está en automático». OMI no corre `gh issue close` y no hay soporte entre repos.
+- **Advertencias:** una línea por lente, siempre, con el veredicto en palabras y cuántos hallazgos tiene: «aprobó», «con observaciones, no bloquea», «sin veredicto, no bloquea», «sin resultado», «sin correr» o, sólo para un blocker de seguridad sin aceptar, «bloquea». Debajo, hasta 3 hallazgos en una línea cada uno, cortada en un espacio con «…» y sin el prefijo `parte N/M`. El texto completo de lo demás va en el `<details>` «Hallazgos de los lentes, texto completo». El código entre backticks del modelo se ve como código. Ejemplo: en el #124 se veían 16 de 79 líneas y Calidad y Resiliencia no aparecían; ahora los 5 lentes tienen su línea.
+- **Límite:** GitHub admite 65.536 caracteres. OMI mide bytes UTF-8 y cuenta el marcador más largo posible. Evidencia, el texto completo de los hallazgos y las revisiones se acotan por líneas enteras y lo dicen (`Presentación acotada: se muestran N de M …; el resto queda sólo en el estado local de OMI`, en `.git/omi/development/<N>.json` del clon donde corrió: `/omi-progress` muestra sólo el primer hallazgo de cada lente). Si el cuerpo no entra, se achica todo lo acotable; la línea de cada lente queda siempre. Receta, spec, inferencias, acuerdos y pedido van enteros, o falla pidiendo dividir la tarea.
 - **Hash:** el recibo pendiente guarda el hash del cuerpo del PR único, todo lo que sigue al marcador, `Closes` incluido. El marcador liga trabajo, pedido, HEAD y ese recibo, y su `artifact=` es el hash de todo lo que le sigue en ese PR. En el PR único los dos coinciden. En un stack, cada PR cambia sólo su encabezado, que sale del stack del recibo y del número del PR de abajo, y la recuperación compara su cuerpo exacto.
 
 ### Publicar y recuperar
@@ -676,7 +682,7 @@ Con el PR adoptado, la guía ofrece `/omi-work review` sólo en la etapa Review,
 
 Si falta configurar algo (por ejemplo, el lifecycle), el contexto del agente lo dice y el agente le pasa [`/omi-foundations`](#configurar-el-proceso-omi-foundations) a la persona: no lo configura ni edita la KB.
 
-Caso real: la persona pidió «corré las reviews con GHA» y el agente le pasó un `gh workflow run`. Ahora la respuesta es `/omi-work adopt` y `/omi-work review`: con Review `gha`, OMI dispara el workflow configurado con su permiso (en `chichex/omi-code`, siempre con el sí de la persona). Con el PR adoptado y `continuity.fix` en `auto` o `ask`, el agente no pide `/omi-work fix` para el push: la cadena lo hace al marcar `verified`, con el permiso `push_pr` de Foundations. Con `fix: manual` o sin continuidad, sí lo pide.
+Caso real: la persona pidió «corré las reviews con GHA» y el agente le pasó un `gh workflow run`. Ahora la respuesta es `/omi-work adopt` y `/omi-work review`: con Review `gha`, OMI dispara el workflow configurado con su permiso, en `chichex/omi-code` como en cualquier repo (#115). Con el PR adoptado y `continuity.fix` en `auto` o `ask`, el agente no pide `/omi-work fix` para el push: la cadena lo hace al marcar `verified`, con el permiso `push_pr` de Foundations. Con `fix: manual` o sin continuidad, sí lo pide.
 
 | Comando | Qué hace | Permiso |
 |---|---|---|
@@ -686,7 +692,7 @@ Caso real: la persona pidió «corré las reviews con GHA» y el agente le pasó
 | `/omi-work land` | Marca el PR listo (sale de draft), relee checks, reviews y reglas, y mergea por PR y SHA. Reconoce un merge externo | `land.mode` |
 | `/omi-work ship` | Verifica cada destino aceptado con recibos y provenance; termina en Entregado sólo si todos se verifican. Si el PR se adoptó sin Ship, primero toma la revisión aceptada vigente: así sirve después de `/omi-foundations` | `mode` de cada destino |
 
-Por defecto los permisos de cada efecto son `ask`; no implican continuidad entre etapas. En `chichex/omi-code`, el merge y cualquier dispatch son siempre humanos, aunque la configuración diga `auto`. Cada efecto pasa por el coordinador raíz: actividad, decisión, reserva, una sola invocación y recibo. Un resultado incierto queda como incierto y no se repite solo. Restaurar, recargar o moverse por el árbol de la sesión no ejecuta nada.
+Por defecto los permisos de cada efecto son `ask`; no implican continuidad entre etapas. `chichex/omi-code` no tiene una regla propia (#115): con `land.mode: auto`, Land mergea sin preguntar, y con `review.mode: auto` la Review `gha` se despacha sola, como en cualquier repo. Cada efecto pasa por el coordinador raíz: actividad, decisión, reserva, una sola invocación y recibo. Un resultado incierto queda como incierto y no se repite solo. Restaurar, recargar o moverse por el árbol de la sesión no ejecuta nada.
 
 Ejemplo, con Review por GitHub y Ship por una release:
 
@@ -736,9 +742,9 @@ El bloque opcional `continuity` del lifecycle configura **cuándo continuar**, n
 - `review`, `fix`, `land` y `ship` controlan el siguiente paso de la cadena. `auto` lo intenta si los guardrails permiten; `ask` pide continuar; `manual` espera el comando correspondiente. El sí para continuar no reemplaza el permiso del efecto: por ejemplo, `continuity.review:auto` con `review.mode:ask` sigue preguntando antes de Review.
 - La cadena sólo parte de publicación confirmada, comandos lifecycle explícitos o la verificación de una corrección. No hay timers ni efectos por restore, reload o cambio de sesión. Una confirmación o evaluación tardía del contexto anterior se descarta. Un cambio del pin de entrada no hereda el sí dado a otra configuración.
 
-Con `ask` hay un solo sí de continuidad por etapa. Si el primer efecto de la etapa ya pide un sí humano, ese diálogo lo lleva: agrega «Continuidad en ask: al aceptar, la cadena sigue con …» y el mismo sí autoriza ese efecto y la continuidad. Si el primer efecto corre solo, porque su permiso está en `auto`, la continuidad se pregunta aparte y antes, por ejemplo «Continuidad · Review del PR #8». Nunca se saltea el sí de un efecto: los siguientes de la etapa piden el suyo, como el merge después de «listo para review». En Land con `land.mode: auto`, OMI lee antes en GitHub si el PR sigue en draft. Si una persona ya lo sacó de draft, el primer efecto es el merge: en `chichex/omi-code` la continuidad viaja en su diálogo. `auto` sigue sin conceder permisos. Si la predicción falla (por ejemplo, el pin fresco de la etapa dejó el efecto en `auto`), la continuidad se pregunta antes de ese efecto. Un no a cualquiera de esos diálogos pausa la cadena como rechazo y no ejecuta nada.
+Con `ask` hay un solo sí de continuidad por etapa. Si el primer efecto de la etapa ya pide un sí humano, ese diálogo lo lleva: agrega «Continuidad en ask: al aceptar, la cadena sigue con …» y el mismo sí autoriza ese efecto y la continuidad. Si el primer efecto corre solo, porque su permiso está en `auto`, la continuidad se pregunta aparte y antes, por ejemplo «Continuidad · Review del PR #8». Nunca se saltea el sí de un efecto: los siguientes de la etapa piden el suyo, como el merge después de «listo para review». En Land con `land.mode: auto`, OMI lee antes en GitHub si el PR sigue en draft. Si una persona ya lo sacó de draft, el primer efecto es el merge, y si pregunta depende de lo que se lee después: la continuidad se pregunta aparte y antes. `auto` sigue sin conceder permisos. Si la predicción falla (por ejemplo, el pin fresco de la etapa dejó el efecto en `auto`), la continuidad se pregunta antes de ese efecto. Un no a cualquiera de esos diálogos pausa la cadena como rechazo y no ejecuta nada.
 
-Ejemplo en `chichex/omi-code`, con todo en `ask`, Review por GitHub, el PR en draft y Ship que no aplica:
+Ejemplo con todo en `ask`, Review por GitHub, el PR en draft y Ship que no aplica:
 
 ```text
 /omi-work adopt → sí · Habilitar Review, Land y Ship en el PR #8
@@ -793,6 +799,19 @@ Son [preguntas en tanda](#preguntas-en-tanda), con las mismas teclas. Reglas de 
 | Ship · si falla | Fix-forward, si hay Ship configurado | Fix-forward, si hay Ship configurado | — |
 
 Ninguno toca quién revisa, los intentos, el método, los checks, el destino de Ship ni los modelos. Sin Intentos configurado, «Asumir que falló y repetir» repite una operación tantas veces como el «después» del bloque Intentos (las rondas post-PR, 2 por defecto). Con «Frenar» no repite ninguna, como siempre. Ejemplo: en un repo que nunca configuró Intentos, `f` → `2` → `1` muestra «Intentos: 3 antes / 2 después · sin reintentos de operaciones → 3 antes / 2 después».
+
+«Anotarlo en el PR»: antes de publicarlo, la decisión va en «Decisiones que tomó OMI» del cuerpo; después, en un comentario. Su primera línea es el marcador `<!-- omi-development:autonomy id=autonomy:N -->`: antes de comentar, OMI lo busca entre los comentarios de su cuenta y no lo repite. Dice qué pasó, la regla aplicada y el próximo paso, y lista un ítem por hallazgo (nombre corto, severidad y una línea cortada en un espacio) o por pregunta de `omi_ask` (con su recomendada). Si no entran todos, el último dice cuántos faltan. Ejemplo:
+
+```md
+**OMI decidió sola** · Intentos agotados
+
+- **Qué pasó:** se agotaron las rondas de corrección.
+- **Regla aplicada:** «Al rendirse: seguir», de Foundations
+- **Próximo paso:** pasar a Land con los hallazgos que quedan anotados
+- **Quedan 10 hallazgos anotados en el PR, para después del merge:**
+  - land-confirm-check-states · alta · En la confirmación de Land, cualquier estado de check distinto de…
+  - y 2 más
+```
 
 #### Dudas por etapa
 
