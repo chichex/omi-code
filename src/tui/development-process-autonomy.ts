@@ -24,8 +24,9 @@ const DOUBTS_DETAIL = [
 	"• una inferencia con confianza menor a 80, irreversible o sin referencias;",
 	"• un cambio de alcance sin cita;",
 	"• un hallazgo que pide a una persona, o una corrección que el evaluador no da por segura;",
-	"• que el agente quiera pausar.",
+	"• que el agente quiera pausar o preguntarte con omi_ask.",
 	"Al decidir solo, elige la opción recomendada y la anota en el PR.",
+	"«Preguntar hasta aprobar la receta»: te pregunta el pedido ambiguo y las inferencias; desde la receta aprobada (también después del PR) decide sola.",
 ].join("\n");
 const GIVE_UP_DETAIL = [
 	"«Seguir» según el caso:",
@@ -48,7 +49,7 @@ function rulesPicks(config: ProcessConfig) {
 	const rules = readRules(config);
 	const entries = <K extends string>(labels: Record<K, string>, descriptions: Record<K, string>): Choice<K>[] => (Object.keys(labels) as K[]).map((value) => ({ label: labels[value], description: descriptions[value], value }));
 	const current = <K extends string>(labels: Record<K, string>, descriptions: Record<K, string>, value: K) => ({ value, label: labels[value], description: descriptions[value] });
-	const doubts = { preguntar: "Te pregunta y espera tu respuesta", decidir: "Elige la opción recomendada, sigue y la anota en el PR" };
+	const doubts = { preguntar: "Te pregunta y espera tu respuesta", decidir_tras_receta: "Te pregunta mientras arma la receta; aprobada, elige la recomendada y la anota en el PR", decidir: "Elige la opción recomendada, sigue y la anota en el PR" };
 	const giveUp = { frenar: "Para y te cuenta qué quedó sin resolver", seguir: "Sigue con lo que quedó y lo anota en el PR", seguir_salvo_security: "Como «Seguir», pero un blocker de security frena" };
 	const uncertain = { frenar: "Para y te avisa; no repite nada a ciegas", repetir: "La da por fallida y la vuelve a correr" };
 	return [

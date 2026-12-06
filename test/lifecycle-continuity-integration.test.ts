@@ -235,8 +235,9 @@ test("auto fix con un hallazgo ambiguo y Dudas = preguntarte: pregunta con el mo
  assert.equal(f.remote.pushed.size, 0);
 });
 
-test("auto fix con un hallazgo ambiguo y Dudas = decidir solo: corrige sin preguntar y lo anota en el PR", async t => {
- const { f, gh, head } = await continuityFixture(t, { historical: true, rules: { dudas: "decidir", rendirse: "frenar", incierta: "frenar" }, change: block => {
+// Después del PR la receta ya está aprobada: decidir_tras_receta decide igual que decidir solo.
+for (const dudas of ["decidir", "decidir_tras_receta"] as const) test(`auto fix con un hallazgo ambiguo y Dudas = ${dudas}: corrige sin preguntar y lo anota en el PR`, async t => {
+ const { f, gh, head } = await continuityFixture(t, { historical: true, rules: { dudas, rendirse: "frenar", incierta: "frenar" }, change: block => {
   block.continuity = { ...autoContinuity }; block.review.mode = "auto"; block.corrections.mode = "auto";
  } });
  gh.inline.push({ id: 501, body: "Tal vez hay que migrar infraestructura compartida; falta información", commit_id: head, path: "value.cjs", line: 1 });

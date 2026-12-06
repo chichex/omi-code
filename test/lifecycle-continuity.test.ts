@@ -309,6 +309,8 @@ test("human-required lee Dudas: preguntarte pausa; decidir solo corrige y lo mar
  const i = reviewed(); humanRequired(i);
  pause(i, "human-required"); pause({ ...i, rules: rules() }, "human-required");
  assert.deepEqual(select({ ...i, rules: rules({ dudas: "decidir" }) }), { kind: "action", action: "fix", stage: "fix", mode: "auto", doubt: "human-required" });
+ // Después del PR la receta ya está aprobada: «preguntar hasta aprobar la receta» decide como decidir solo.
+ assert.deepEqual(select({ ...i, rules: rules({ dudas: "decidir_tras_receta" }) }), { kind: "action", action: "fix", stage: "fix", mode: "auto", doubt: "human-required" });
 });
 test("rounds-exhausted y budget-exhausted leen Al rendirse: frenar pausa; seguir pasa a Land; salvo security frena ante un crítico", () => {
  const i = reviewed(); finding(i); const s = enabled(i);

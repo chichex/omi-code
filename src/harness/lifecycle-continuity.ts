@@ -124,7 +124,8 @@ function reviewOrFix(input: ContinuityInput, s: EnabledLifecycle, config: Lifecy
  if (!observedReview(s, input.reviewObserved)) return unobservedReview(s);
  const rules = input.rules ?? LEGACY_RULES, findings = findingStatus(s);
  // #115: un hallazgo que pide una persona es una duda; con Dudas = decidir solo se corrige (la recomendada) y se anota.
- if (findings === "human" && !decidesAlone(rules)) return pause("human-required");
+ // Después del PR la receta ya está aprobada: decidir_tras_receta también decide.
+ if (findings === "human" && !decidesAlone(rules, true)) return pause("human-required");
  if (findings !== "clear") {
   const offered = offer(config, "fix", "fix"), fix = findings === "human" && offered.kind === "action" ? { ...offered, doubt: "human-required" as const } : offered;
   // En la cadena, corrections auto no abre «Ya corregidos» (fixLifecycle): sin rondas no queda acción. A mano sí los confirma.

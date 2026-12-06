@@ -264,7 +264,7 @@ el historial y la edición siguen usando el renderer de Pi; no hay un segundo pr
 | Ctrl 3 o `/omi-prs` | PRs abiertos de GitHub |
 | Ctrl 4 o `/omi-changes` | Cambios locales |
 | Ctrl 5 o `/omi-platform` | OMI: proyecto, servicios, ambientes, Foundations, lifecycle, continuidad y lo que falta configurar |
-| **f** en OMI, «Foundations» en Ctrl K o `/omi-foundations` | Configurar el proceso del repo en una pasada: primero el camino (en detalle, todo automático o todo con tu sí) y después autonomía, comandos, Review, intentos, Land, Ship y modelos; un solo Guardar escribe todo. Ejemplo: `f` → `2` → `1` deja todo en automático ([detalle](docs/development-harness.md#configurar-el-proceso-omi-foundations)) |
+| **f** en OMI, «Foundations» en Ctrl K o `/omi-foundations` | Configurar el proceso del repo en una pasada: primero el camino (en detalle, todo automático, de punta a punta o todo con tu sí) y después autonomía, comandos, Review, intentos, Land, Ship y modelos; un solo Guardar escribe todo. Ejemplo: `f` → `2` → `1` deja todo en automático ([detalle](docs/development-harness.md#configurar-el-proceso-omi-foundations)) |
 | Ctrl 6 o `/omi-workflow` | Progreso: recorrido completo del harness y modo previsto/real por etapa |
 | Ctrl K o `/omi` | Paleta de comandos (Ctrl K reemplaza borrar hasta fin de línea en el editor) |
 | F4 o `/omi-sidebar` | Mostrar / ocultar lateral |
