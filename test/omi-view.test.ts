@@ -345,6 +345,19 @@ test("omi_view: Ship manual, no aplica o mixto y un lifecycle sin continuidad se
 	assert.match(prose(section(render(view({ reading: { kind: "unavailable", key, reason: "sin KB" } })), "LIFECYCLE")), /Última aceptada en esta máquina: sólo para observar, no inicia efectos\./);
 });
 
+// #122: una revisión de la KB sin aceptar en esta máquina no inicia efectos; sus permisos se ven, pero no como vigentes.
+test("omi_view: con el lifecycle pendiente de aceptar, la tabla de permisos avisa antes de las filas que todavía no rigen", () => {
+	const NOTE = /Sin aceptar en esta máquina: estos permisos todavía no rigen y no inician efectos\. Aceptalos con \/omi-foundations\./;
+	const older = accepted(fullConfig((block) => { block.review.mode = "ask"; }));
+	for (const lifecycleLocal of [{ kind: "missing" } as const, older]) for (const width of [132, 80]) {
+		const table = section(render(view({ lifecycleLocal }), { width }), "LIFECYCLE");
+		assert.match(prose(table), /◷ Pendiente de aceptar/); assert.match(prose(table), NOTE, table.join("\n"));
+		const note = table.findIndex((line) => /Sin aceptar en esta máquina/.test(line)), firstRow = table.findIndex((line) => /^ Review /.test(line));
+		assert.ok(note > 0 && firstRow > note, `el aviso va entre el estado y las filas\n${table.join("\n")}`);
+	}
+	for (const config of [view(), view({ reading: { kind: "unavailable", key, reason: "sin KB" } })]) assert.doesNotMatch(prose(section(render(config), "LIFECYCLE")), NOTE, "aceptada u observada: no es una revisión pendiente");
+});
+
 test("omi_view: «sin proyecto OMI vinculado» se dice una sola vez y es opcional, no un fallo", () => {
 	const toned = { fg: (role: string, value: string) => `<${role}>${value}</${role}>`, bold: (value: string) => value, style: (value: string) => value, getColorMode: () => "truecolor" } as unknown as Theme;
 	for (const width of [132, 80, 40]) {

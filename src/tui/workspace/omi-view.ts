@@ -90,6 +90,8 @@ function lifecycleLines(t: Theme, shown: ConfigSnapshot, width: number): string[
 	const summary = lifecycleSummary(shown.lifecycle), { headline } = summary;
 	const lines = hang(`${mark(t, headline.kind, headline.label)} ${muted(t, `· ${headline.note}`)}`, width);
 	if (summary.observeOnly) lines.push(...wrapped(["Última aceptada en esta máquina: sólo para observar, no inicia efectos."], width).map((line) => t.fg("warning", line)));
+	// Una revisión sin aceptar se muestra para decidir si aceptarla, no como permiso vigente: el aviso va antes de sus filas.
+	if (summary.unaccepted) lines.push(...wrapped(["Sin aceptar en esta máquina: estos permisos todavía no rigen y no inician efectos. Aceptalos con /omi-foundations."], width).map((line) => t.fg("warning", line)));
 	for (const row of summary.stages ?? []) lines.push(...labeled(t, STAGE_NAMES[row.stage], effectValue(t, row), width));
 	return lines;
 }

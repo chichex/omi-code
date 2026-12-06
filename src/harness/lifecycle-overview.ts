@@ -104,13 +104,15 @@ export interface LifecycleSummary {
 	headline: { kind: "ok" | "waiting" | "unknown" | "failed" | "empty" | "na"; label: string; note: string };
 	/** Viene de la última aceptación local, no de la KB: sirve para observar, no inicia efectos. */
 	observeOnly: boolean;
+	/** Es la revisión de la KB que esta máquina todavía no aceptó: sus permisos no rigen y no inician efectos (acceptedPin la rechaza). */
+	unaccepted: boolean;
 	stages: LifecycleStageRow[] | null;
 	/** Entrada tras el PR draft; null si no hay bloque de continuidad. */
 	entry: ContinuityMode | null;
 }
 /** Lo mismo que lifecycleOverviewLines, pero estructurado para tabular: estado, permiso de cada etapa y continuidad aparte. */
 export function lifecycleSummary(input: LifecycleOverview | null): LifecycleSummary {
-	if (!input) return { headline: { kind: "na", label: "No aplica", note: "hace falta un repo de GitHub con producto en la KB" }, observeOnly: false, stages: null, entry: null };
+	if (!input) return { headline: { kind: "na", label: "No aplica", note: "hace falta un repo de GitHub con producto en la KB" }, observeOnly: false, unaccepted: false, stages: null, entry: null };
 	const view = shown(input), { state, reading, local } = input;
 	const deferred = local.kind === "valid" && state.revision !== null && local.record.deferred?.revision === state.revision ? " · postergado (Más adelante)" : "";
 	let headline: LifecycleSummary["headline"];
@@ -123,7 +125,7 @@ export function lifecycleSummary(input: LifecycleOverview | null): LifecycleSumm
 		default: { const unknown: never = state.status; throw new Error(`Estado lifecycle desconocido: ${String(unknown)}`); }
 	}
 	headline = { ...headline, note: `${headline.note}${deferred}` };
-	if (!view) return { headline, observeOnly: false, stages: null, entry: null };
+	if (!view) return { headline, observeOnly: false, unaccepted: false, stages: null, entry: null };
 	const { review, corrections, land, ship, continuity } = view.block;
 	const modes = ship.status === "configured" ? ship.targets.map((target) => target.mode) : [];
 	const autos = modes.filter((mode) => mode === "auto").length;
@@ -131,7 +133,8 @@ export function lifecycleSummary(input: LifecycleOverview | null): LifecycleSumm
 		: ship.status === "not-applicable" ? { effect: "na", note: "" } : ship.status === "unconfigured" ? { effect: "unset", note: "" }
 		: autos === 0 || autos === modes.length ? { effect: autos ? "auto" : "ask", note: count(modes.length, "destino", "destinos") }
 		: { effect: "auto", label: `automático en ${autos} de ${modes.length} destinos`, note: ship.targets.map((target) => `${target.id}: ${target.mode === "auto" ? "automático" : "requiere confirmación"}`).join(", ") };
-	return { headline, observeOnly: view.source === "local", entry: continuity?.entry ?? null, stages: [
+	// Pendiente: las filas son de la KB, pero esta máquina no las aceptó; la pantalla lo avisa para que no se lean como vigentes.
+	return { headline, observeOnly: view.source === "local", unaccepted: view.source === "kb" && state.status === "pending", entry: continuity?.entry ?? null, stages: [
 		{ stage: "review", effect: review.mode, note: "", continuity: continuity?.review ?? null },
 		{ stage: "fix", effect: corrections.mode, note: `hasta ${count(corrections.maxRounds, "ronda", "rondas")}`, continuity: continuity?.fix ?? null },
 		{ stage: "land", effect: land.mode, note: `base ${land.base} · ${land.method}`, continuity: continuity?.land ?? null },
