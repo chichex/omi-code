@@ -1,4 +1,4 @@
-// El recorrido de /omi-foundations: primero el camino (en detalle, todo automático o todo con tu sí), después los
+// El recorrido de /omi-foundations: primero el camino (en detalle, todo automático, de punta a punta o todo con tu sí), después los
 // 7 bloques con su puerta Mantener · Cambiar, y al final el resumen con sólo lo que cambió. Los caminos rápidos van
 // directo al resumen: f → 2 → 1 deja todo en automático. Esc sale sin escribir (FlowCancelled). Sin I/O: el caller
 // muestra las tandas con `ask` y, si vuelve «save», escribe todo con un solo Guardar.
@@ -21,7 +21,7 @@ type Next = "save" | "detail" | "back" | "discard";
 export interface FlowInput { before: ProcessDraft; facts: ProcessFacts; ask: Ask; pending: readonly string[]; notice?: string | undefined }
 export type FlowResult = { kind: "save"; draft: ProcessDraft; changes: string[] } | { kind: "unchanged" } | { kind: "discarded" };
 
-const PRESETS: Record<ProcessPreset, string> = { auto: "Todo automático", ask: "Todo con tu sí" };
+const PRESETS: Record<ProcessPreset, string> = { auto: "Todo automático", "end-to-end": "De punta a punta", ask: "Todo con tu sí" };
 const KEPT = "Sin cambios: quién revisa, intentos, método, checks, destino de Ship y modelos.";
 
 async function askPath(input: FlowInput): Promise<Path> {
@@ -29,6 +29,7 @@ async function askPath(input: FlowInput): Promise<Path> {
 	const choices: Choice<Path>[] = [
 		{ label: "Configurar en detalle", description: "Recorrés los 7 bloques: autonomía, comandos, Review, intentos, Land, Ship y modelos", value: "detail" },
 		{ label: PRESETS.auto, description: "Avanza sin preguntarte, decide las dudas y sigue al rendirse, anotando todo en el PR. Vas directo al resumen", value: "auto" },
+		{ label: PRESETS["end-to-end"], description: "Como Todo automático, pero te pregunta las dudas hasta aprobar la receta y un blocker de security frena al rendirse. Vas directo al resumen", value: "end-to-end" },
 		{ label: PRESETS.ask, description: "Te pide el sí antes de cada etapa y ante cada duda, y frena al rendirse. Vas directo al resumen", value: "ask" },
 	];
 	// Mixta: va primero «en detalle», sin marca de actual.

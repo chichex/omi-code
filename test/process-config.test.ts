@@ -120,6 +120,26 @@ test("Todo con tu sí fija lo contrario y vuelve a encender las reglas de comand
 	assert.equal(readPreset(config()), "mixed", "un lifecycle por defecto está en manual: va primero Configurar en detalle");
 });
 
+// «De punta a punta»: Todo automático, pero pregunta las dudas hasta aprobar la receta y un blocker de security frena.
+test("De punta a punta es Todo automático con dudas por fase y rendirse salvo security; se lee como ese preset y no como otro", () => {
+	const before = config(foundations(), lifecycle(withShip));
+	const end = applyPreset(before, "end-to-end"), auto = applyPreset(before, "auto");
+	assert.deepEqual(Object.values(readAutonomy(end)), Array(7).fill("auto"));
+	assert.deepEqual(end.foundations.reglas, { dudas: "decidir_tras_receta", rendirse: "seguir_salvo_security", incierta: "repetir" });
+	assert.deepEqual({ ...end.foundations, reglas: null }, { ...auto.foundations, reglas: null }, "fuera de las reglas, lo mismo que Todo automático");
+	assert.deepEqual(end.lifecycle, auto.lifecycle);
+	assert.equal(readPreset(end), "end-to-end");
+	assert.equal(readPreset(auto), "auto", "Todo automático no se confunde con el nuevo");
+	assert.equal(readPreset(applyRules(end, { rendirse: "seguir" })), "mixed", "con una sola regla distinta es mixto");
+	assert.equal(readPreset(applyRules(auto, { dudas: "decidir_tras_receta" })), "mixed");
+	// Ida y vuelta por la KB: se guarda, se relee y sigue siendo el mismo preset.
+	const body = composeProcessPerillas(undefined, "app", end);
+	const parsed = parseFoundations(body, repo), stored = parseLifecycleConfig(body, repo);
+	assert.ok(parsed.status === "valid" && stored.status === "valid");
+	assert.equal(readPreset(processConfig(repo, parsed.block, stored.block)), "end-to-end");
+	assert.ok(processChanges(auto, end).includes("Autonomía · dudas: Decidir solo y anotarlo en el PR → Preguntar hasta aprobar la receta, decidir después"), processChanges(auto, end).join("\n"));
+});
+
 test("Intentos: un número para antes y después del PR, presupuesto derivado; hoy se lee 3 antes / 2 después, sin reintentos", () => {
 	const today = config(foundations(), lifecycle(withShip));
 	assert.deepEqual(readAttempts(today), { kind: "split", before: 3, after: 2, retries: 0 });
