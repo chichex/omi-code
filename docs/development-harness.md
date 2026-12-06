@@ -742,7 +742,7 @@ Sólo cambia el texto: el schema `omi-review-v1` es el mismo. El workflow arma e
 | low | Un comentario poco claro |
 ```
 
-Antes de publicar, OMI busca el marcador entre los comentarios de su cuenta de `gh`: si ya está, no lo repite; el de otra cuenta no cuenta. Si no puede leer el PR, no comenta y avisa. Anotar no autoriza nada: si GitHub falla, avisa y la cadena sigue, y `/omi-work land` lo vuelve a intentar antes de mergear, sin duplicarlo: antes de esperar el CI, así anotar nunca se mete entre la última lectura de GitHub y el merge. Con Review `github` no comenta: los comentarios de los revisores ya están en el PR.
+Antes de publicar, OMI busca el marcador entre los comentarios de su cuenta de `gh`: si ya está, no lo repite; el de otra cuenta no cuenta. Si no puede leer el PR, no comenta y avisa. Anotar no autoriza nada: si GitHub falla, avisa y la cadena sigue, y `/omi-work land` lo vuelve a intentar antes de mergear, sin duplicarlo: antes de esperar el CI, así anotar nunca se mete entre la última lectura de GitHub y el merge. Si también falla en Land, el aviso lo dice: Land sigue sin él y sólo lo reintenta el próximo `/omi-work land`, si esta vez no mergea. Con Review `github` no comenta: los comentarios de los revisores ya están en el PR.
 
 Cada comentario que OMI publica en el PR (el de cada Review, lo que decidió sola y lo refutado) tiene un plazo de 15 s, como cada lectura de GitHub. Un `gh api` colgado se corta al vencer y cuenta como cualquier fallo: avisa y la cadena sigue. Si el comentario sí había llegado, el marcador evita repetirlo en el próximo intento. Ejemplo: si GitHub no responde al publicar el comentario de la Review, a los 15 s sale «No se pudo anotar en el PR #42 la Review 1 de OMI (GitHub no confirmó el comentario)…» y la cadena sigue a Land.
 
@@ -897,7 +897,9 @@ Qué cae de cada lado con `decidir_tras_receta`:
 
 Cuando decide, `omi_ask` y `pause` se rechazan con el motivo («No se preguntó…», «No se pausó…»), la duda queda anotada para el PR con el freno «El agente quería pausar» y el agente sigue con la opción recomendada. La guía del agente deja de ofrecerle `omi_ask` en esas etapas.
 
-Un OMI anterior a este valor lee el bloque como inválido y sigue con su última revisión aceptada: actualizá todas las máquinas antes de guardarlo.
+Un OMI anterior a este valor lee el bloque como inválido y, en una máquina que todavía no lo aceptó, sigue con su última revisión aceptada: actualizá todas las máquinas antes de guardarlo.
+
+Ojo al bajar de versión: en una máquina que ya aceptó `decidir_tras_receta`, un OMI anterior a este valor no sigue con la revisión de antes. El registro local guarda sólo la última aceptada y esa versión no la puede leer: rige el default (nada pregunta) hasta que aceptes Foundations de nuevo, con un valor de Dudas que esa versión entienda.
 
 **Los 7 bloques en detalle.** Cada uno arranca con una puerta, «Land · hoy: sólo riesgo bajo · squash · sin checks extra · base main» → **Mantener** · **Cambiar**. Si no cambiás nada, son 7 Enter y sale con «Sin cambios», sin pedir Guardar.
 

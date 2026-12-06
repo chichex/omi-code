@@ -6,6 +6,7 @@ import type { Workflow, WorkflowV2 } from "../src/harness/model.ts";
 import type { LifecycleConfig } from "../src/harness/lifecycle-config.ts";
 import { omiAuthored } from "../src/harness/github-findings.ts";
 import { REVIEW_MARKER } from "../src/harness/review-comment.ts";
+import { LAND_NOTE_RETRY, REVIEW_NOTE_RETRY } from "../src/tui/development-review-comment.ts";
 import { persistGhaReviewRequest } from "../src/harness/gha-review-io.ts";
 import { autonomyComment } from "../src/tui/development-autonomy.ts";
 import { autonomyEntry } from "./helpers/autonomy.ts";
@@ -137,9 +138,18 @@ test("D · el POST del comentario de la Review nunca responde: vence el plazo, a
  gh.handle = (args, input) => args.includes("POST") && REVIEW_MARKER.test(String(JSON.parse(input ?? "{}").body ?? "")) ? (hung++, { stdout: "", hang: true }) : handle(args, input);
  await f.command("adopt");
  assert.equal(hung, 2, "la Review y el reintento de Land: cada uno vence y la cadena sigue");
- assert.equal(f.messages.filter(m => /^No se pudo anotar en el PR #42 la Review 1 de OMI \(GitHub no confirmó el comentario\)\./.test(m)).length, 2, f.messages.join("\n"));
+ // Cada aviso dice dónde se reintenta, y es cierto: tras la Review, Land; en Land, que acá mergea, nadie.
+ assert.deepEqual(f.messages.filter(m => m.startsWith("No se pudo anotar")), [
+  "No se pudo anotar en el PR #42 la Review 1 de OMI (GitHub no confirmó el comentario). La cadena sigue y Land lo vuelve a intentar antes de mergear.",
+  "No se pudo anotar en el PR #42 la Review 1 de OMI (GitHub no confirmó el comentario). Land sigue sin él; si esta vez no mergea, el próximo /omi-work land lo vuelve a intentar.",
+ ]);
  assert.equal(reviewNotes(gh).length, 0);
  assert.equal(gh.pull.merged, true, "un POST colgado no traba Land");
+});
+
+// Los dos avisos ponen el reintento después de un punto: cada texto es una oración. Antes, el de Land empezaba en minúscula.
+test("D · los textos de reintento del comentario de la Review son oraciones: mayúscula inicial y punto final", () => {
+ for (const retry of [REVIEW_NOTE_RETRY, LAND_NOTE_RETRY]) assert.match(retry, /^\p{Lu}[^]*\.$/u, retry);
 });
 
 // D con la espera de Land (#128): el reintento del comentario va antes de esperar el CI. Ej.: la Review no pudo publicarlo

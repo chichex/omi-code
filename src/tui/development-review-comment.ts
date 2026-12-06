@@ -8,8 +8,10 @@ import { markedByOmi, postComment, type CommentSession } from "./development-pr-
 import type { DevelopmentSession } from "./development-session.ts";
 
 type Session = Pick<DevelopmentSession, "current" | "offline"> & CommentSession;
-/** Dónde se reintenta el comentario de una Review que no llegó al PR, para el aviso tras la Review. */
-export const REVIEW_NOTE_RETRY = "Land lo vuelve a intentar antes de mergear.";
+/** Qué pasa con el comentario de una Review que no llegó al PR, para el aviso. Van después de un punto: son oraciones.
+ * Tras la Review, Land lo reintenta antes de mergear. En Land, sólo si esta vez no mergea: después del merge, nadie. */
+export const REVIEW_NOTE_RETRY = "La cadena sigue y Land lo vuelve a intentar antes de mergear.";
+export const LAND_NOTE_RETRY = "Land sigue sin él; si esta vez no mergea, el próximo /omi-work land lo vuelve a intentar.";
 
 /** Publica el comentario de la Review `operationId` (por defecto, la última que salió bien en el HEAD actual) si todavía no
  * está. Sólo cuenta el que publicó la cuenta de `gh` (markedByOmi). Nunca lanza: sin poder leer el PR no comenta, para no
@@ -21,7 +23,7 @@ export async function noteReviewInPr(session: Session, ctx: ExtensionContext, op
 		if (state.version !== 2 || state.lifecycle.status !== "enabled" || session.offline) return;
 		const id = options.operationId ?? latestReviewOperation(state.lifecycle), comment = id ? reviewComment(state.lifecycle, id) : null;
 		if (!comment) return;
-		failed = (why) => ctx.ui.notify(`No se pudo anotar en el PR #${comment.number} la ${comment.title} (${why}). La cadena sigue; ${options.retry}`, "warning");
+		failed = (why) => ctx.ui.notify(`No se pudo anotar en el PR #${comment.number} la ${comment.title} (${why}). ${options.retry}`, "warning");
 		const repo = state.lifecycle.root.repo, commented = await markedByOmi(session, state.checkout.root, repo, comment.number, REVIEW_MARKER);
 		if (!commented) { failed("GitHub no dejó leer la cuenta o los comentarios del PR"); return; }
 		if (commented.has(comment.id)) return;
