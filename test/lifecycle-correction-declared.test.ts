@@ -276,3 +276,20 @@ test("Dudas = decidir y Al rendirse = frenar: lo refutado en una ronda con commi
  assert.equal(after.budget.roundsUsed, 2); assert.equal(second?.scopeSource, "person");
  assert.ok(second?.findings.some(x => x.id === keep), "la ronda de la persona incluye el refutado");
 });
+
+// La salida que da el cierre sin commit («mergeá en GitHub y corré /omi-work land, que lo registra») funciona de punta a punta:
+// con un critical esperando a una persona, el merge externo se registra aunque Land no podría mergear.
+test("cierre sin commit con un critical que espera a una persona: la persona mergea en GitHub y /omi-work land registra el merge", async t => {
+ const fixture = await landsAlone(t, { dudas: "preguntar", rendirse: "seguir_salvo_security", incierta: "frenar" }, [{ id: "C1", severity: "critical", message: "Expone el token en el log" }]);
+ const { f, gh } = fixture;
+ await f.command("adopt");
+ await f.action({ action: "verified", findings: roundFindingIds(await f.state()).map(id => ({ id, disposition: "refuted", reason: MOTIVO })) });
+ assert.equal(pauseOf(await f.state())?.reason, "human-required"); assert.equal(pauseOf(await f.state())?.detail, SAME_HEAD_HELD);
+ assert.equal(gh.pull.merged, false);
+ gh.pull.merged = true; gh.pull.mergeSha = "c".repeat(40);
+ await f.command("land");
+ const s = enabled(await f.state());
+ assert.deepEqual(s.merges?.map(m => [m.mergeSha, m.source]), [["c".repeat(40), "external"]], f.messages.slice(-3).join("\n"));
+ assert.equal(gh.mutations.filter(args => args.includes("PUT")).length, 0, "OMI no mergeó");
+ assert.ok(!["review", "ready", "land"].includes(s.stage), `el lifecycle dejó Land: ${s.stage}`);
+});
