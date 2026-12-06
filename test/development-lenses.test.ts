@@ -65,7 +65,7 @@ test("development_lenses un unknown o fail de un lente asesor queda como aviso: 
 	assert.ok(progress.warnings.some((w) => /reliability/.test(w) && /fail/.test(w) && /caso 0/.test(w)));
 	await f.action({ action: "publish" });
 	assert.equal((await f.state()).phase, "done");
-	assert.match(f.remote.prBody, /^## Advertencias$/m); assert.match(f.remote.prBody, /^ {2}- \*\*Cumplimiento:\*\* ⚠️ unknown$/m); assert.match(f.remote.prBody, /^ {2}- \*\*Confiabilidad:\*\* ❌ fail\n {4}- test\.cjs:1 · falta el caso 0$/m);
+	assert.match(f.remote.prBody, /^## Advertencias$/m); assert.match(f.remote.prBody, /^ {2}- \*\*Cumplimiento:\*\* ❔ sin veredicto, no bloquea · 1 hallazgo$/m); assert.match(f.remote.prBody, /^ {2}- \*\*Confiabilidad:\*\* ⚠️ con observaciones, no bloquea · 1 hallazgo\n {4}- test\.cjs:1 · falta el caso 0$/m);
 });
 
 test("development_lenses un fail del lente de seguridad sí bloquea Verificar", async (t) => {
@@ -222,9 +222,9 @@ test("development_lenses sin resultado tras 3 intentos: unknown con la causa por
 	await f.invoke("omi_workflow_lens", { lens: "quality" });
 	assert.equal((await f.state()).reviews.filter((r) => r.lens === "quality").length, 2);
 	await f.action({ action: "verified" }); await f.action({ action: "publish" });
-	assert.match(f.remote.prBody, /^ {2}- \*\*Calidad:\*\* ⚠️ unknown · sin resultado\n {4}- Sin resultado del lente: conexión \(3 intentos\)$/m);
-	assert.match(f.remote.prBody, /^ {2}- \*\*Cumplimiento:\*\* ⚠️ unknown$/m);
-	assert.match(f.remote.body, /^- \*\*Calidad:\*\* ⚠️ unknown · sin resultado$/m, "la sección del issue también lo distingue");
+	assert.match(f.remote.prBody, /^ {2}- \*\*Calidad:\*\* ❔ sin resultado \(no llegó a juzgar\), no bloquea · 1 hallazgo\n {4}- Sin resultado del lente: conexión \(3 intentos\)$/m);
+	assert.match(f.remote.prBody, /^ {2}- \*\*Cumplimiento:\*\* ❔ sin veredicto, no bloquea · 1 hallazgo$/m);
+	assert.match(f.remote.body, /^- \*\*Calidad:\*\* ❔ sin resultado \(no llegó a juzgar\), no bloquea · 1 hallazgo$/m, "la sección del issue también lo distingue");
 	assert.doesNotMatch(JSON.stringify(await f.state()) + f.remote.prBody + f.remote.body, /OAuth|Unable to connect/, "el error crudo del proveedor no se guarda ni se publica");
 });
 
@@ -258,7 +258,7 @@ test("development_lenses security con sólo avisos no frena Verificar: el progre
 	assert.equal(verifyStage(f), "warning");
 	await f.action({ action: "verified" }); assert.equal((await f.state()).phase, "pr");
 	await f.action({ action: "publish" });
-	assert.match(f.remote.prBody, /^ {2}- \*\*Seguridad:\*\* ❌ fail\n {4}- aviso · value\.cjs:1 · el valor queda en el log$/m);
+	assert.match(f.remote.prBody, /^ {2}- \*\*Seguridad:\*\* ⚠️ con observaciones, no bloquea · 1 hallazgo\n {4}- aviso · value\.cjs:1 · el valor queda en el log$/m);
 });
 
 // Review del incidente (ronda 2, prompt-2-riesgo-aceptado-fuera-del-modelo): el modelo de amenazas ponía «un riesgo aceptado»

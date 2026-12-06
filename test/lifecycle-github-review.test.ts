@@ -5,6 +5,7 @@ import { Value } from "typebox/value";
 import { GitHubReadClient, readGitHubReview, readGitHubMergeReview, MAX_GITHUB_READ_BYTES } from "../src/harness/lifecycle-github-review.ts";
 import { LandFactsSchema, LandFindingSchema } from "../src/harness/land-schema.ts";
 import { autonomyComment } from "../src/tui/development-autonomy.ts";
+import { autonomyEntry } from "./helpers/autonomy.ts";
 import { findFixForwardIssue, fixForwardMarker } from "../src/harness/fix-forward-issue.ts";
 
 const head = "b".repeat(40), base = "a".repeat(40), repo = "acme/app";
@@ -208,8 +209,8 @@ test("Link malformado no disfraza una primera página completa como colección t
 test("sólo un revisor configurado escribe hallazgos: las notas de OMI y los comentarios ajenos no lo son, en Review ni en Land", async () => {
  const f = fixture();
  f.routes.set(`repos/${repo}/issues/42/comments`, () => ({ body: [
-  note(901, "author", autonomyComment("autonomy:1", "Siguió sin rondas")), note(902, "mallory", "Yo no mergearía"),
-  note(903, "ADA", "Falta el caso del valor 3"), note(904, "ada", autonomyComment("autonomy:2", "Una nota de OMI con la cuenta de ada")),
+  note(901, "author", autonomyComment(autonomyEntry("autonomy:1", "Siguió sin rondas"))), note(902, "mallory", "Yo no mergearía"),
+  note(903, "ADA", "Falta el caso del valor 3"), note(904, "ada", autonomyComment(autonomyEntry("autonomy:2", "Una nota de OMI con la cuenta de ada"))),
  ] }));
  f.routes.set(`repos/${repo}/pulls/42/comments`, () => ({ body: [{ ...comment(905), user: { login: "mallory" } }, comment(906)] }));
  f.routes.set(`repos/${repo}/pulls/42/reviews`, () => ({ body: [approved(1), { ...approved(2, "COMMENTED", head, "mallory"), body: "Opinión de quien no revisa" }] }));

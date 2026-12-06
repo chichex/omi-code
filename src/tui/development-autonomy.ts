@@ -2,16 +2,17 @@
 // se anota en un comentario del PR. Anotar no es un efecto que autorice nada: si GitHub falla, queda pendiente y se avisa.
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { autonomyLine, autonomyNotice, markAutonomyNoted, recordAutonomy, type AutonomyInput } from "../harness/autonomy.ts";
+import { autonomyNotice, markAutonomyNoted, recordAutonomy, type AutonomyInput } from "../harness/autonomy.ts";
+import { autonomyComment } from "../harness/autonomy-markdown.ts";
 import { GitHubReadClient } from "../harness/lifecycle-github-read.ts";
-import { text } from "../harness/markdown.ts";
 import { issueRepository, type WorkflowV2 } from "../harness/model.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 
 const GH_ENV = { GH_HOST: "github.com", GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" };
+// El marcador identifica la decisión: antes de comentar se busca en el PR, así el mismo comentario no se escribe dos
+// veces. autonomyComment (autonomy-markdown.ts) lo pone en la primera línea; se reexporta para quien ya lo importaba de acá.
 const MARKER = /^<!-- omi-development:autonomy id=(autonomy:\d+) -->/;
-/** El marcador identifica la decisión: antes de comentar se busca en el PR, así el mismo comentario no se escribe dos veces. */
-export const autonomyComment = (id: string, line: string): string => `<!-- omi-development:autonomy id=${id} -->\n**OMI decidió sola** · ${text(line)}`;
+export { autonomyComment };
 // Sólo el cuerpo y el autor: un comentario largo de otra persona (una review) no invalida la lectura.
 const CommentSchema = Type.Object({ id: Type.Integer({ minimum: 1 }), body: Type.String(), user: Type.Optional(Type.Union([Type.Null(), Type.Object({ login: Type.String() })])) });
 
@@ -46,7 +47,7 @@ export async function notePendingAutonomy(session: DevelopmentSession, ctx: Exte
 	if (!commented) { failed(); return; }
 	for (const entry of pending) {
 		if (!commented.has(entry.id)) {
-			const body = autonomyComment(entry.id, autonomyLine(entry));
+			const body = autonomyComment(entry);
 			const result = await runner.run("gh", ["api", "--hostname", "github.com", "--method", "POST", `repos/${repo}/issues/${pr.number}/comments`, "--input", "-"],
 				{ cwd: state.checkout.root, input: JSON.stringify({ body }), env: GH_ENV, signal: session.lifecycle.signal }).catch(() => undefined);
 			if (result?.code !== 0) { failed(); return; }

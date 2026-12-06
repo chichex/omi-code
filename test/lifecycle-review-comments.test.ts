@@ -7,6 +7,7 @@ import type { LifecycleConfig } from "../src/harness/lifecycle-config.ts";
 import { omiAuthored } from "../src/harness/github-findings.ts";
 import { persistGhaReviewRequest } from "../src/harness/gha-review-io.ts";
 import { autonomyComment } from "../src/tui/development-autonomy.ts";
+import { autonomyEntry } from "./helpers/autonomy.ts";
 import type { LifecyclePorts } from "../src/tui/development-lifecycle.ts";
 import { autoContinuity, continuityFixture } from "./helpers/lifecycle-continuity.ts";
 import { fakeRunner } from "./helpers/runner.ts";
@@ -21,7 +22,7 @@ function enabled(state: Workflow) {
 
 test("Todo automático: la nota de OMI en el PR y el comentario de quien no revisa no traban la cadena; llega a Land y mergea", async t => {
  const { f, gh, head } = await continuityFixture(t, { rules, change: allAuto });
- gh.comments.push({ id: 701, login: "author", body: autonomyComment("autonomy:7", "Siguió sin preguntar") });
+ gh.comments.push({ id: 701, login: "author", body: autonomyComment(autonomyEntry("autonomy:7", "Siguió sin preguntar")) });
  gh.comments.push({ id: 702, login: "mallory", body: "Yo no mergearía esto todavía" });
  gh.reviews.push({ id: 601, login: "ada", state: "APPROVED", commit_id: head, body: "" });
  await f.command("pr");

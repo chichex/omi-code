@@ -354,7 +354,12 @@ test("Al rendirse = seguir: sin rondas, los hallazgos quedan anotados y Land mer
  assert.equal(s.ledger[0]?.dispositions.at(-1)?.status, "deferred", "el hallazgo queda para después, no se pierde");
  assert.equal(gh.pull.merged, true, "pasa a Land y mergea con su permiso");
  assert.equal(state.version === 2 && state.autonomy?.[0]?.brake, "rounds-exhausted");
- assert.ok(gh.notes.some(n => /Intentos agotados \(Al rendirse: seguir\)/.test(n)), "lo anota en el PR");
+ // El comentario dice qué pasó, la regla y el próximo paso, y lista el hallazgo con su nombre corto (#124).
+ const note = gh.notes.find(n => n.startsWith("<!-- omi-development:autonomy id=autonomy:1 -->\n**OMI decidió sola** · Intentos agotados\n"));
+ assert.ok(note, "lo anota en el PR");
+ assert.match(note, /^- \*\*Regla aplicada:\*\* «Al rendirse: seguir», de Foundations$/m);
+ assert.match(note, /^- \*\*Queda 1 hallazgo anotado en el PR, para después del merge:\*\*\n {2}- comentario 501 · sin severidad · Renombrar la variable para que se lea mejor$/m);
+ assert.doesNotMatch(note, /review:/, "sin review:<uuid>:");
 });
 
 test("Al rendirse = frenar: sin rondas pausa como siempre y no mergea", async t => {
