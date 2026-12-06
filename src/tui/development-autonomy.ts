@@ -5,8 +5,43 @@ import { Type } from "typebox";
 import { autonomyLine, autonomyNotice, markAutonomyNoted, recordAutonomy, type AutonomyInput } from "../harness/autonomy.ts";
 import { GitHubReadClient } from "../harness/lifecycle-github-read.ts";
 import { text } from "../harness/markdown.ts";
-import { issueRepository, type WorkflowV2 } from "../harness/model.ts";
+import { issueRepository, type Workflow, type WorkflowV2 } from "../harness/model.ts";
+import { decidesAlone, type ProcessRules } from "../harness/process-rules.ts";
+import { isApproved } from "../harness/state.ts";
 import type { DevelopmentSession } from "./development-session.ts";
+
+/** ¿Rige decidir sola en la etapa del trabajo? Con decidir_tras_receta, sólo con la receta vigente aprobada. */
+export const decidesNow = (rules: ProcessRules, state: Workflow): boolean => decidesAlone(rules, isApproved(state));
+/** La regla que hizo decidir, para el motivo que lee el agente. decidir conserva el texto de siempre. */
+export const decideRule = (rules: ProcessRules): string => rules.dudas === "decidir_tras_receta" ? "Dudas = preguntar hasta aprobar la receta y decidir después, y la receta ya está aprobada" : "Dudas = decidir solo";
+const ASK_DECIDED = (rules: ProcessRules) => `No se preguntó: Foundations tiene ${decideRule(rules)}. Elegí la opción recomendada de cada pregunta, seguí con el flujo y dejá el motivo en la respuesta; OMI ya anotó la duda para el PR.`;
+const plain = (value: string) => value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim();
+/** Las preguntas de omi_ask con su recomendada (la primera opción), en una línea. El input todavía no se validó. */
+function askedQuestions(input: Record<string, unknown>): string {
+	const questions: unknown[] = Array.isArray(input.questions) ? input.questions : [];
+	const lines = questions.flatMap((q) => {
+		if (!q || typeof q !== "object" || !("question" in q) || typeof q.question !== "string") return [];
+		const first: unknown = "options" in q && Array.isArray(q.options) ? q.options[0] : undefined;
+		const label = first && typeof first === "object" && "label" in first && typeof first.label === "string" ? ` (recomendada: ${first.label})` : "";
+		return [`${q.question}${label}`];
+	});
+	return plain(lines.join(" · ")) || "omi_ask sin preguntas legibles";
+}
+/** omi_ask con Dudas en decidir no frena a esperar a la persona: se rechaza con el motivo y la duda se anota con el freno
+ * existente `pause` (el agente quería parar a preguntar), sin sumar frenos al esquema persistido. Fuera de un trabajo
+ * activo, o con preguntar, devuelve undefined y omi_ask sigue igual. Ej.: con decidir_tras_receta y la receta aprobada,
+ * «¿Toco la configuración compartida?» se rechaza y el PR anota la recomendada. */
+export async function decideAsk(session: DevelopmentSession, ctx: ExtensionContext, input: Record<string, unknown>): Promise<{ block: true; reason: string } | undefined> {
+	const state = session.state;
+	if (!state || session.lockedReason || state.status !== "active") return undefined;
+	// Sin poder leer las reglas rige lo de siempre: preguntar.
+	const rules = await session.foundations.rules(ctx, state).catch(() => undefined);
+	if (!rules || !decidesNow(rules, state)) return undefined;
+	// Anotar no autoriza nada: si falla, el rechazo vale igual y se avisa.
+	try { await decideAlone(session, ctx, { brake: "pause", rule: "dudas", choice: "no preguntar con omi_ask: seguir con la opción recomendada", detail: askedQuestions(input) }); }
+	catch { ctx.ui.notify("No se pudo anotar la duda que OMI decidió sola; omi_ask se rechazó igual.", "warning"); }
+	return { block: true, reason: ASK_DECIDED(rules) };
+}
 
 const GH_ENV = { GH_HOST: "github.com", GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" };
 const MARKER = /^<!-- omi-development:autonomy id=(autonomy:\d+) -->/;

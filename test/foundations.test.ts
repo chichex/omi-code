@@ -200,6 +200,23 @@ test("foundations v2: hash canónico independiente del orden y formato, sensible
 	]) assert.notEqual(foundationsHash(validated(next)), base);
 });
 
+// Dudas por fase: el tercer valor es parte del esquema cerrado, sin subir la versión del bloque. Ejemplo: un bloque con
+// decidir_tras_receta se valida, su hash no depende del orden y vuelve igual de la KB.
+test("foundations v2: Dudas = decidir_tras_receta valida, hashea estable y vuelve igual por composePerillas", () => {
+	const reglas = { dudas: "decidir_tras_receta", rendirse: "seguir_salvo_security", incierta: "repetir" } as const;
+	const next = validated({ ...block(), reglas });
+	const reordered = validated({ reglas: { incierta: "repetir", rendirse: "seguir_salvo_security", dudas: "decidir_tras_receta" }, politica: block().politica, confirmar: [...block().confirmar].reverse(), repo: REPO, version: 2 });
+	assert.equal(foundationsHash(reordered), foundationsHash(next), "el orden de claves y reglas no cambia la identidad");
+	for (const dudas of ["preguntar", "decidir"] as const) assert.notEqual(foundationsHash(validated({ ...block(), reglas: { ...reglas, dudas } })), foundationsHash(next), dudas);
+	assert.match(reason({ ...block(), reglas: { ...reglas, dudas: "decidir_despues" } }), /esquema/, "el enum sigue cerrado");
+	const composed = composePerillas(doc(), "omi-code", REPO, next);
+	const parsed = parseFoundations(composed, REPO);
+	assert.ok(parsed.status === "valid");
+	assert.deepEqual(parsed.block, next); assert.equal(parsed.hash, foundationsHash(next));
+	assert.equal(parsed.block.version, 2, "no sube la versión del bloque");
+	assert.match(renderFoundationsBlock(next), /"dudas": "decidir_tras_receta"/);
+});
+
 test("foundations v2: diferencia vertical de reglas que piden confirmación, no catálogo permitido", () => {
 	const previous = validated(block({ confirmar: ["git tag *", "git push *"] }));
 	const next = validated(block({ confirmar: ["git push *", "npm publish"], politica: { arranque: "auto", receta: "auto", push_pr: "auto" } }));

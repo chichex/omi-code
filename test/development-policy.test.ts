@@ -137,6 +137,29 @@ test("development_policy ante una decisión se pregunta en la TUI, no se pausa; 
 	assert.doesNotMatch(developmentInstructions({ ...workflow(), phase: "implement" }), /pause y preguntar/, "una inferencia nueva se pregunta en la TUI, no con una pausa");
 });
 
+// Dudas por fase: con Dudas en decidir para la etapa, OMI rechaza omi_ask y pause; la guía no puede recomendarlos.
+test("development_policy con Dudas en decidir para la etapa, ningún texto recomienda omi_ask ni pausar para preguntar", () => {
+	for (const phase of ["approve", "implement", "verify", "explore"] as const) {
+		const text = developmentInstructions({ ...workflow(), phase }, [], false, false, "", true);
+		assert.doesNotMatch(text, /podés preguntar con omi_ask|preguntala en la TUI con omi_ask|omi_ask para elegir entre alternativas|preguntá qué ajustar con omi_ask/, phase);
+		assert.match(text, /Foundations decide las dudas en esta etapa: no preguntes con omi_ask/, phase);
+	}
+	for (const phase of ["implement", "verify"] as const) {
+		const text = developmentInstructions({ ...workflow(), phase }, [], false, false, "", true);
+		assert.match(text, /No preguntes con omi_ask ni pauses para esperar a la persona: OMI rechaza los dos/, phase);
+		assert.doesNotMatch(text, /pause es sólo para lo que nadie puede decidir/, phase);
+		assert.doesNotMatch(text, /pausá/, `${phase}: ninguna frase pide pausar, OMI lo rechazaría`);
+		assert.match(developmentInstructions({ ...workflow(), phase }), /pausá|pause es sólo/, `${phase}: sin decidir, la guía de siempre`);
+	}
+	const verify = developmentInstructions({ ...workflow(), phase: "verify" }, [], false, false, "", true);
+	assert.match(verify, /si es un D, el comando lo fija la receta: seguí con retry; al agotar las vueltas decide Al rendirse\./);
+	assert.match(verify, /no aplica \(ya estaba en main[^)]*\), no pauses, que OMI lo rechaza: dejá el motivo en la respuesta y seguí con retry/);
+	assert.match(developmentInstructions({ ...workflow(), phase: "implement" }, [], false, false, "", true), /Una inferencia nueva bajo umbral es una duda y Foundations la decide/);
+	assert.match(developmentInstructions({ ...workflow(), phase: "approve" }, [], false, false, "", true), /Si la persona dice que no, ajustá lo que dijo en el chat/);
+	assert.match(developmentInstructions({ ...workflow(), phase: "approve" }), /preguntá qué ajustar con omi_ask/, "sin decidir, la guía de siempre");
+	assert.match(developmentInstructions({ ...workflow(), phase: "implement" }), /preguntala en la TUI con omi_ask/, "sin decidir, la guía de siempre");
+});
+
 test("development_policy Resolver inferencias: la respuesta de ask ya es la decisión de la persona y no se confirma de nuevo", () => {
 	const text = developmentInstructions({ ...workflow(), phase: "decide" });
 	assert.match(text, /La respuesta de la persona a ask ya es su decisión: incorporala a la receta tal cual/);

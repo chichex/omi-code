@@ -22,7 +22,8 @@ import { developmentProfileRouter } from "./development-profile-routing.ts";
 import { beginCommand, BEGIN_SUBCOMMAND, holdSessionSwitch, revokeDevelopmentTicket, sessionSwitchOwner, takeDevelopmentTicket } from "./development-tickets.ts";
 import { restoreIssueTriage } from "./workspace/issue-triage.ts";
 import { IssuePreparationBusyError } from "./workspace/issue-registry.ts";
-import { effectivePolicy, foundationsLines } from "./development-foundations.ts";
+import { effectivePolicy, effectiveRules, foundationsLines } from "./development-foundations.ts";
+import { decideAsk, decidesNow } from "./development-autonomy.ts";
 import { HeldLoadout } from "./development-loadout.ts";
 import { syncWorkStack } from "./development-stack.ts";
 import { adoptLifecycle, landLifecycle, LIFECYCLE_COMMANDS, LifecycleDeclined, reviewLifecycle } from "./development-lifecycle.ts";
@@ -223,7 +224,9 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 				// Lo que la pestaña OMI ya diagnosticó, sin leer la KB en el turno.
 				const file = ctx.sessionManager.getSessionFile(), view = file ? sessionConfigView(file) : undefined;
 				const missing = configGuide(view?.status === "ready" ? view.snapshot.diagnosis : undefined);
-				event.systemPromptOptions.sections.omi_development = developmentInstructions(state, foundations.command.block?.confirmar ?? [], foundations.command.accepted, singlePr, missing);
+				// Con Dudas en decidir para esta etapa, la guía no ofrece omi_ask ni pause: OMI los rechazaría.
+				const decides = decidesNow(effectiveRules(session.foundations.current(ctx), state), state);
+				event.systemPromptOptions.sections.omi_development = developmentInstructions(state, foundations.command.block?.confirmar ?? [], foundations.command.accepted, singlePr, missing, decides);
 			}
 		});
 		pi.on("tool_call", async (event, ctx) => {
@@ -231,6 +234,8 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 			if (pendingBegin) return { block: true, reason: "Hay un pedido de desarrollo esperando la confirmación de la persona. Terminá el turno sin otras tools." };
 			if (!session.state && !session.lockedReason) return;
 			if (session.lockedReason && !["read", "grep", "find", "ls", ASK_TOOL, ...WORKFLOW_TOOLS].includes(event.toolName)) return { block: true, reason: session.lockedReason };
+			// omi_ask no tiene la sesión: acá se rechaza cuando Foundations decide las dudas de esta etapa, y se anota.
+			if (event.toolName === ASK_TOOL) { const decided = await decideAsk(session, ctx, event.input); if (decided) return decided; }
 			// Después del draft, omi_workflow_check tampoco corre: el motivo manda a los comandos /omi-work de la persona.
 			if (session.state && !workflowToolAllowed(session.state, event.toolName, event.input)) return { block: true, reason: afterDraft(session.state) ? afterDraftToolBlock(session.state, event.toolName) : writeWithoutStep(session.state, event.toolName) || `Harness: ${event.toolName} no está habilitada en esta etapa. Usá omi_workflow y omi_workflow_check; no eludas la receta, evidencia ni permisos.` };
 			if (session.state && event.toolName === "read" && typeof event.input.path === "string") {

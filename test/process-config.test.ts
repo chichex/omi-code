@@ -10,7 +10,7 @@ import { applyAttempts, applyCommands, applyGitHubReviewers, applyLandAllowance,
 import { composeProcessPerillas, describeProcess, processChanges, reviewerText } from "../src/harness/process-summary.ts";
 import { reviewBlock } from "../src/tui/development-process-review.ts";
 import type { ProcessFacts } from "../src/tui/development-process-draft.ts";
-import { LEGACY_RULES, operationRetries, processRules } from "../src/harness/process-rules.ts";
+import { decidesAlone, LEGACY_RULES, operationRetries, processRules, type DoubtRule } from "../src/harness/process-rules.ts";
 import { commandAuthorization } from "../src/harness/authorization.ts";
 import { createWorkflow } from "../src/harness/state.ts";
 import { sourceHash } from "../src/harness/model.ts";
@@ -46,6 +46,15 @@ test("sin reglas guardadas rige lo de siempre: preguntar, frenar y no repetir", 
 	assert.deepEqual(processRules(undefined), LEGACY_RULES);
 	assert.deepEqual(processRules(foundations()), LEGACY_RULES);
 	assert.deepEqual(readRules(applyRules(config(), { dudas: "decidir" })), { dudas: "decidir", rendirse: "frenar", incierta: "frenar", intentos: null });
+});
+
+test("Dudas por fase: decidir siempre decide, preguntar nunca y decidir_tras_receta sólo con la receta aprobada", () => {
+	const rules = (dudas: DoubtRule) => ({ ...LEGACY_RULES, dudas });
+	assert.deepEqual([decidesAlone(rules("decidir"), false), decidesAlone(rules("decidir"), true)], [true, true]);
+	assert.deepEqual([decidesAlone(rules("preguntar"), false), decidesAlone(rules("preguntar"), true)], [false, false]);
+	assert.deepEqual([decidesAlone(rules("decidir_tras_receta"), false), decidesAlone(rules("decidir_tras_receta"), true)], [false, true]);
+	assert.equal(decidesAlone(LEGACY_RULES, true), false, "un repo sin configurar pregunta como siempre");
+	assert.deepEqual(readRules(applyRules(config(), { dudas: "decidir_tras_receta" })).dudas, "decidir_tras_receta");
 });
 
 test("el mapeo de cada etapa a sus perillas, en los dos sentidos", () => {
