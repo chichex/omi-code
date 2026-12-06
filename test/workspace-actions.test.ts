@@ -5,6 +5,7 @@ import { getThemeByName } from "../node_modules/@earendil-works/pi-coding-agent/
 import { actionRunLine, actionsPanel, readActionRuns, runAge, type ActionRun } from "../src/tui/workspace/github-actions.ts";
 import type { GitSnapshot } from "../src/tui/workspace/data.ts";
 import { actionsDetail } from "../src/tui/workspace/details.ts";
+import { SEMANTICS, type Semantic } from "../src/tui/workspace/semantics.ts";
 
 const now = Date.parse("2026-11-10T12:00:00Z");
 const run: ActionRun = { id: 42, name: "feat/herdr-status", status: "completed", conclusion: "success", createdAt: "2026-11-10T11:18:00Z", url: "https://github.com/test/repo/actions/runs/42" };
@@ -61,6 +62,19 @@ test("workspace_Actions conserva edad a la derecha, estados reales y ancho con U
 		assert.match(empty, /Sin ejecuciones/); assert.match(empty, /Consultando/);
 	}
 	for (const [date, expected] of [["invalid", "—"], ["2026-11-10T12:01:00Z", "ahora"], ["2026-11-10T11:18:00Z", "42m"], ["2026-11-10T10:00:00Z", "2h"], ["2026-11-06T12:00:00Z", "4d"]]) assert.equal(runAge(date!, now), expected);
+});
+
+// #122: el mismo estado usa el mismo símbolo y color en todas las vistas (design/README.md): Actions no es la excepción.
+test("workspace_Actions pinta cada estado con el símbolo y el color del vocabulario común, también ◷ en espera", () => {
+	for (const name of ["dark", "light"]) {
+		const theme = getThemeByName(name)!;
+		const cases: [string, string, Semantic][] = [["queued", "", "waiting"], ["waiting", "", "waiting"], ["pending", "", "waiting"], ["requested", "", "waiting"], ["in_progress", "", "running"], ["completed", "success", "ok"], ["completed", "failure", "failed"], ["completed", "timed_out", "failed"]];
+		for (const [status, conclusion, semantic] of cases) {
+			const row = actionRunLine(theme, { ...run, status, conclusion }, 50, now); const look = SEMANTICS[semantic];
+			assert.ok(row.startsWith(theme.fg(look.color, look.symbol)), `${name} ${status}/${conclusion}: ${look.symbol} con el color ${look.color}`);
+		}
+	}
+	assert.notEqual(getThemeByName("dark")!.fg("warning", "◷"), getThemeByName("dark")!.fg("accent", "◷"), "acento y advertencia se distinguen en el tema");
 });
 
 // #122: varias Claude Review del mismo PR ocupan una fila, sin perder estados, conteos ni cada corrida en el detalle.

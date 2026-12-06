@@ -1,7 +1,8 @@
-import type { Theme } from "@earendil-works/pi-coding-agent";
+import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { readCommand, type GitSnapshot, type ReadCommand } from "./data.ts";
 import { align, fit, sidebarSection, text } from "./presentation.ts";
+import { SEMANTICS, type Semantic } from "./semantics.ts";
 
 export const ACTION_GROUPS = [
 	{ id: "reviews", label: "Claude reviews", workflow: "claude-review.yml" },
@@ -32,10 +33,13 @@ export function runAge(date: string, now = Date.now()): string {
 	return minutes < 1 ? "ahora" : minutes < 60 ? `${minutes}m` : minutes < 1440 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`;
 }
 const FAILED = ["failure", "timed_out", "startup_failure", "action_required"];
-function runLook(run: ActionRun): readonly [string, "accent" | "success" | "error" | "dim"] {
-	return run.status !== "completed" ? [run.status === "in_progress" ? "●" : "◷", "accent"] as const
-		: run.conclusion === "success" ? ["✓", "success"] as const
-		: FAILED.includes(run.conclusion) ? ["✗", "error"] as const : ["−", "dim"] as const;
+// Símbolo y color salen del vocabulario común: ◷ en espera va con el color de advertencia, como en Progreso e Issues.
+// Lo terminado sin éxito ni fallo (cancelado, omitido, neutral) sigue como − tenue: no es un estado del vocabulario.
+const look = (semantic: Semantic): readonly [string, ThemeColor] => [SEMANTICS[semantic].symbol, SEMANTICS[semantic].color] as const;
+function runLook(run: ActionRun): readonly [string, ThemeColor] {
+	return run.status !== "completed" ? look(run.status === "in_progress" ? "running" : "waiting")
+		: run.conclusion === "success" ? look("ok")
+		: FAILED.includes(run.conclusion) ? look("failed") : ["−", "dim"] as const;
 }
 function actionRunStatus(theme: Theme, run: ActionRun): string {
 	const [icon, color] = runLook(run);
