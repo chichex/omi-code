@@ -3,6 +3,7 @@
 import { Type, type Static } from "typebox";
 import { LifecycleContinuitySchema } from "./lifecycle-schema.ts";
 import type { Workflow, WorkflowV2 } from "./model.ts";
+import { heldOnClosedHead, SAME_HEAD_HELD } from "./correction-round.ts";
 
 /** Los elige el selector puro con el estado y la configuración vigentes. */
 export const SELECTED_PAUSES = ["workflow-paused", "workflow-waiting", "workflow-blocked", "publication-required", "entry-trigger-required",
@@ -40,8 +41,12 @@ function currentSubject(state: WorkflowV2): string | undefined {
 }
 const lastOperation = (state: WorkflowV2): string | undefined => state.lifecycle.status === "enabled" ? state.lifecycle.operations.at(-1)?.id : undefined;
 
+/** human-required sobre el HEAD de una ronda cerrada sin commit: el texto de siempre manda a decidir y el detalle dice cómo,
+ * porque /omi-work fix lo rechaza y /omi-work review sólo relee. En cualquier otro estado, nada. */
+const heldDetail = (state: WorkflowV2, cause: PauseCause): string | undefined =>
+ cause.reason === "human-required" && state.lifecycle.status === "enabled" && heldOnClosedHead(state.lifecycle) ? SAME_HEAD_HELD : undefined;
 export function continuityPauseRecord(state: WorkflowV2, cause: PauseCause, at: string): ContinuityPauseRecord {
- const subjectId = currentSubject(state), lastOperationId = lastOperation(state), detail = cause.detail?.trim().slice(0, 1000);
+ const subjectId = currentSubject(state), lastOperationId = lastOperation(state), detail = (cause.detail ?? heldDetail(state, cause))?.trim().slice(0, 1000);
  const stackPulls = cause.reason === "stack-unsupported" && state.publication.status === "opened" ? state.publication.stack?.length : undefined;
  return { reason: cause.reason, ...(cause.stage ? { stage: cause.stage } : {}), ...(subjectId ? { subjectId } : {}),
   ...(lastOperationId ? { lastOperationId } : {}), ...(detail ? { detail } : {}), ...(stackPulls ? { stackPulls } : {}), at };

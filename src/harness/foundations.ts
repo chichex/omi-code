@@ -12,7 +12,9 @@ const PolicySchema = Type.Object({ arranque: Mode, receta: Mode, push_pr: Mode }
 // Qué hace OMI ante una duda, al rendirse y ante una acción incierta que no se puede leer. Ausente: el comportamiento
 // de siempre (preguntar y frenar). Vive acá porque vale antes y después del PR, también sin lifecycle configurado.
 // decidir_tras_receta: pregunta mientras se desambigua el pedido y decide sola desde la receta aprobada. Es un valor más
-// del mismo bloque v2: un OMI anterior lo lee como bloque inválido y sigue con su última revisión aceptada.
+// del mismo bloque v2: un OMI anterior lo lee como bloque inválido. En otra máquina sigue con su última revisión aceptada.
+// En la que ya lo aceptó, no: el registro local guarda sólo la última aceptada, el OMI anterior no la puede leer (esquema
+// cerrado) y rige el default (nada pregunta) hasta aceptar de nuevo un Foundations que entienda.
 const RulesSchema = Type.Object({
 	dudas: Type.Union([Type.Literal("preguntar"), Type.Literal("decidir"), Type.Literal("decidir_tras_receta")]),
 	rendirse: Type.Union([Type.Literal("frenar"), Type.Literal("seguir"), Type.Literal("seguir_salvo_security")]),
