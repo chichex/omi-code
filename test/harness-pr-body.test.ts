@@ -158,6 +158,22 @@ test("con un cuerpo que no entra, la cascada achica los hallazgos pero ningún l
 	assert.equal(visible.split("\n").filter((l) => /^ {2}- \*\*(Cumplimiento|Seguridad|Confiabilidad|Calidad|Resiliencia):\*\* /.test(l)).length, 5);
 	assert.ok(visible.split("\n").filter((l) => l.startsWith("    - ") && !l.startsWith("    - _")).length < 13, "menos hallazgos arriba");
 });
+// El recorte por bytes del <details> corta entre líneas: si entra el título de un lente y ninguno de sus hallazgos, el
+// título no queda suelto. El presupuesto es CAPS.warnings (14000 bytes) a escala 1: el primer hallazgo largo de Calidad
+// lo llena hasta dejar lugar justo para «- **Resiliencia** (1)» y no para su hallazgo.
+test("el texto completo de los hallazgos no deja el título de un lente sin ninguno de sus hallazgos", () => {
+	const w = workflow(); w.recipe!.lenses = ["quality", "resilience"];
+	const shown = ["a.ts:1 · uno", "a.ts:2 · dos", "a.ts:3 · tres"], titles = ["- **Calidad** (1)", "- **Resiliencia** (1)"];
+	const long = "x".repeat(14000 - titles.reduce((n, t) => n + t.length + 1, 0) - "  - ".length - 1);
+	w.reviews = [{ lens: "quality", fingerprint: "fp", verdict: "fail", findings: [...shown, long], at: "now" },
+		{ lens: "resilience", fingerprint: "fp", verdict: "fail", findings: [...shown, "b.ts:4 · el de Resiliencia que no entra"], at: "now" }];
+	const content = renderWorkflowArtifact(sign(w)), complete = content.slice(content.indexOf("<summary>Hallazgos de los lentes"));
+	assert.match(complete, /^<summary>Hallazgos de los lentes, texto completo \(2\)<\/summary>$/m);
+	assert.match(complete, /^- \*\*Calidad\*\* \(1\)$/m);
+	assert.doesNotMatch(complete, /^- \*\*Resiliencia\*\* \(1\)$/m, "sin hallazgos debajo, el título no va");
+	assert.match(complete, /Presentación acotada: se muestran 1 de 2 hallazgos/);
+	assert.match(content, /^ {2}- \*\*Resiliencia:\*\* ⚠️ con observaciones, no bloquea · 4 hallazgos$/m, "arriba el lente sigue con su línea");
+});
 test("un hallazgo con backticks balanceados sale como código y uno hostil sigue inerte", () => {
 	const w = workflow(); w.recipe!.lenses = ["quality", "security"];
 	const hostile = "[x](http://attacker.example) @usuario ![img](https://attacker.example/i.png) <!-- omi-development:pr identity=falso --> suelto ` acá | pipe";
