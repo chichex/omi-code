@@ -7,7 +7,9 @@ import type { CommandOptions, CommandResult } from "../src/core/exec.ts";
 import { workflowToolAllowed } from "../src/harness/permissions.ts";
 import { createWorkflow } from "../src/harness/state.ts";
 import { PR_MERGE_TOOL, prMergeExtension } from "../src/tui/pr-merge.ts";
-import { checkLines, confirmationMessage, type ConfirmationCheck } from "../src/tui/confirmation-text.ts";
+import { checkLines, confirmationMessage, landCheck, type ConfirmationCheck } from "../src/tui/confirmation-text.ts";
+import { SEMANTICS } from "../src/tui/workspace/semantics.ts";
+import { LandFactsSchema } from "../src/harness/land-schema.ts";
 
 const HEAD = "fdd118c0ffee1234567890abcdef1234567890ab";
 const pull = (over: Record<string, unknown> = {}) => ({
@@ -71,8 +73,8 @@ test("omi_pr_merge ordena el diálogo: efecto, destino, identidad exacta, checks
 	const order = ["Integra el cambio en main con squash.", "Destino: chichex/omi-code · rama `main`", "Identidad:", `HEAD ${HEAD}`, "Checks: 1 falló · 1 corriendo · 1 ok", "△ "].map(at);
 	assert.ok(order.every((index) => index >= 0), `${order}\n${message}`); assert.deepEqual(order, [...order].sort((a, b) => a - b), message);
 	assert.equal(message.split("\n")[0], "Integra el cambio en main con squash.", "lo primero es lo que pasa");
-	const rows = message.split("\n").filter((line) => /^ {2}[✓✗◷?] /.test(line));
-	assert.deepEqual(rows, ["  ✗ lint falló", "  ◷ build corriendo", "  ✓ cierre ok"], "un check que falló va primero y se ve aunque haya otros en verde");
+	const rows = message.split("\n").filter((line) => /^ {2}[✓✗●?] /.test(line));
+	assert.deepEqual(rows, ["  ✗ lint falló", "  ● build corriendo", "  ✓ cierre ok"], "un check que falló va primero y se ve aunque haya otros en verde");
 	assert.match(message, /△ Si el repo publica o despliega en cada merge, eso arranca al confirmar\./);
 	assert.doesNotMatch(message, /aprob/i, "un check en verde no se presenta como una aprobación");
 });
@@ -86,7 +88,7 @@ test("omi_pr_merge muestra el texto de GitHub sin controles y sin secretos que n
 
 test("confirmationMessage: cada bloque en su lugar, sin bloques vacíos, y los checks sin resultado se distinguen de los que pasaron", () => {
 	const checks: ConfirmationCheck[] = [{ name: "a", state: "ok" }, { name: "b", state: "unknown" }, { name: "c", state: "failed" }, { name: "d", state: "running" }, { name: "e", state: "ok" }];
-	assert.deepEqual(checkLines(checks), ["Checks: 1 falló · 1 corriendo · 1 sin resultado · 2 ok", "  ✗ c falló", "  ◷ d corriendo", "  ? b sin resultado", "  ✓ a ok", "  ✓ e ok"]);
+	assert.deepEqual(checkLines(checks), ["Checks: 1 falló · 1 corriendo · 1 sin resultado · 2 ok", "  ✗ c falló", "  ● d corriendo", "  ? b sin resultado", "  ✓ a ok", "  ✓ e ok"]);
 	assert.deepEqual(checkLines([]), ["Checks: ninguno informado"], "sin datos no se inventa un verde");
 	assert.equal(confirmationMessage({ effect: "Hace X.", identity: [] }), "Hace X.");
 	assert.equal(confirmationMessage({ effect: "Hace X.", destination: "main", identity: ["Y"], checks: [], warnings: ["Cuidado"] }), ["Hace X.\nDestino: main", "Identidad:\n  Y", "Checks: ninguno informado", "△ Cuidado"].join("\n\n"));
@@ -101,6 +103,19 @@ test("checkLines: el nombre de un check viene de GitHub y nunca forja otra fila 
 	assert.match(lines[1]!, /^ {2}✗ build .*otro-check ok.* falló$/, "el texto sigue visible, en la fila del check que lo trae, marcada como falló");
 	assert.equal(lines[2], "  ✓ real ok");
 	assert.deepEqual(checkLines([{ name: " \n ", state: "unknown" }]).slice(1), ["  ? check sin resultado"], "un nombre vacío no deja una fila sin nombre");
+});
+
+// #122: un check en curso usa el símbolo de «en curso» del vocabulario común, y cada estado que admite Land tiene su lugar.
+test("checkLines: un check corriendo lleva ● (en curso), no ◷ (en espera)", () => {
+	assert.equal(SEMANTICS.running.symbol, "●");
+	assert.deepEqual(checkLines([{ name: "build", state: "running" }]), ["Checks: 1 corriendo", "  ● build corriendo"]);
+});
+
+test("landCheck: cada estado del schema de Land se muestra con su símbolo; un fallo nunca queda como «sin resultado»", () => {
+	const states = (LandFactsSchema.properties.checks.items.properties.state as unknown as { enum: string[] }).enum;
+	assert.deepEqual([...states].sort(), ["failure", "pending", "success", "unknown"], "si el schema suma un estado, este test y el Record de landCheck lo tienen que mapear");
+	const rows = checkLines(states.map((state) => landCheck({ context: `c-${state}`, state: state as never })));
+	assert.deepEqual(rows.slice(1), ["  ✗ c-failure falló", "  ● c-pending corriendo", "  ? c-unknown sin resultado", "  ✓ c-success ok"]);
 });
 
 test("omi_pr_merge sin el sí de la persona no mergea ni insiste", async () => {

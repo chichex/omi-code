@@ -32,7 +32,7 @@ import { createLocalReviewCall, localReviewer, type LocalReviewer } from "./deve
 import { HARNESS_KB_URL } from "./defaults.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 import type { ChainConsent } from "./development-lifecycle-chain.ts";
-import { checkLines, type ConfirmationCheck } from "./confirmation-text.ts";
+import { checkLines, landCheck } from "./confirmation-text.ts";
 import { settleAbandonedActivities } from "./development-lifecycle-settle.ts";
 import { reconcileLandOrReady } from "./development-lifecycle-land-reconcile.ts";
 import { assertReviewMaterialReady, ghaReviewOutcome, reconcileGhaReview } from "./development-lifecycle-review-gha.ts";
@@ -302,7 +302,7 @@ export async function landLifecycle(session: DevelopmentSession, ctx: ExtensionC
 	// Con reintentos de operaciones (#115: Intentos, o Acción incierta = repetir), repetir un merge que GitHub rechazó no pide otro sí; sin ellos, como siempre.
 	const retries = operationRetries(await session.foundations.rules(ctx, state), config.corrections.maxRounds);
 	// Las advertencias de la readiness van primero (un test lo fija); después la identidad exacta (SHA entero) y cada check con su símbolo, los que fallaron primero.
-	const landChecks = observed.facts.checks.map((c): ConfirmationCheck => ({ name: c.context, state: c.state === "success" ? "ok" : c.state === "failure" ? "failed" : c.state === "pending" ? "running" : "unknown" }));
+	const landChecks = observed.facts.checks.map(landCheck);
 	const description = [...readiness.attention.flatMap(reason => [`${reason}.`, ""]), `${client.repo} PR #${subject.number} · ${config.land.method} → ${subject.base}`, `HEAD ${subject.headSha}`, ...checkLines(landChecks), `Reviews: ${observed.facts.reviews.map(r => `${r.user?.login ?? "?"} ${r.state}`).join(", ") || "ninguna"}`, "", "Mergear integra el cambio; no lo entrega. Ship se verifica después."].join("\n");
 	try {
 		await operate(session, ctx, intent, activity => decide(session, ctx, intent, s, `Mergear el PR #${subject.number}`, description, { mode: config.land.mode, human: landIsHuman(readiness.auto, retries > 0 ? null : intent.retryOf), effectHash: readiness.hash, activity, chain }),

@@ -6,6 +6,7 @@ import { GitHubReadClient, readGitHubReview, readGitHubMergeReview, MAX_GITHUB_R
 import { LandFactsSchema, LandFindingSchema } from "../src/harness/land-schema.ts";
 import { autonomyComment } from "../src/tui/development-autonomy.ts";
 import { findFixForwardIssue, fixForwardMarker } from "../src/harness/fix-forward-issue.ts";
+import { checkLines, landCheck } from "../src/tui/confirmation-text.ts";
 
 const head = "b".repeat(40), base = "a".repeat(40), repo = "acme/app";
 const expected = { repo, number: 42, headSha: head, baseSha: base, branch: "feat/work", base: "main", contentHash: "c".repeat(64) };
@@ -133,6 +134,17 @@ test("requiredChecks suplementan reglas con appId; app errónea y ausencia no so
 for (const conclusion of ["failure", "timed_out", "cancelled", "neutral", "skipped", null]) test(`check ${conclusion} no se vuelve success`, async () => {
  const f = fixture(); f.routes.set(`repos/${repo}/commits/${head}/check-runs`, () => ({ body: { total_count: 1, check_runs: [{ ...check(), conclusion }] } }));
  assert.notEqual((await f.read()).checkState, "success");
+});
+
+// #122: lo que GitHub da como error, cancelado o vencido llega a la confirmación de Land como fallo, no como «sin resultado».
+test("un status error y un check timed_out, cancelled, action_required o startup_failure se ven como ✗ falló en la confirmación de Land", async () => {
+ const f = fixture(); const failed = ["timed_out", "cancelled", "action_required", "startup_failure"];
+ f.routes.set(`repos/${repo}/commits/${head}/statuses`, () => ({ body: [{ id: 1, context: "deploy", state: "error", created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" }] }));
+ f.routes.set(`repos/${repo}/commits/${head}/check-runs`, () => ({ body: { total_count: failed.length + 1, check_runs: [...failed.map((conclusion, i) => ({ ...check(i + 2, conclusion), name: conclusion })), { ...check(9), name: "en-curso", status: "in_progress", conclusion: null }] } }));
+ const rows = checkLines((await f.read()).checks.map(landCheck));
+ assert.equal(rows[0], "Checks: 5 falló · 1 corriendo");
+ for (const name of ["deploy", ...failed]) assert.ok(rows.includes(`  ✗ ${name} falló`), `${name}\n${rows.join("\n")}`);
+ assert.ok(rows.includes("  ● en-curso corriendo"), rows.join("\n"));
 });
 
 test("errores de protección y reglas no soportadas son unknown, nunca protecciones vacías", async () => {
