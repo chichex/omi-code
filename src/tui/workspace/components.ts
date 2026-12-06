@@ -38,10 +38,15 @@ export class ReadView implements Component {
 		if (this.input(data)) return;
 		if (matchesKey(data, "up")) this.offset = Math.max(0, this.offset - 1);
 		else if (matchesKey(data, "down")) this.offset++;
-		else if (matchesKey(data, "pageUp")) this.offset = Math.max(0, this.offset - 10);
-		else if (matchesKey(data, "pageDown")) this.offset += 10;
+		else if (matchesKey(data, "pageUp")) this.offset = Math.max(0, this.offset - this.page());
+		else if (matchesKey(data, "pageDown")) this.offset += this.page();
 		else if (matchesKey(data, "home")) this.offset = 0;
 		this.redraw();
+	}
+	/** Una página son 10 líneas, salvo que el cuerpo (la altura sin las filas fijas) sea más chico: así PgDn no saltea líneas sin mostrarlas. */
+	private page(): number {
+		const height = Math.max(1, this.height()); const pin = Math.max(0, Math.min(Math.floor(this.pinned?.() ?? 0), height - 1));
+		return Math.min(10, height - pin);
 	}
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined { if (event.type === "wheel") { this.offset = Math.max(0, this.offset + (event.wheelDelta ?? 0)); this.redraw(); return { handled: true }; } return undefined; }
 	/** Las filas fijas ceden: siempre queda al menos una fila de cuerpo, y nunca se fija más de lo que hay. */

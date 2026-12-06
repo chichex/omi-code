@@ -138,6 +138,20 @@ test("workspace_ReadView fija las primeras filas y desplaza el resto sin pasarse
 	assert.deepEqual(plain(make(6, () => 0)), lines.slice(0, 6));
 });
 
+// #122: con filas fijas el cuerpo es más chico; PgDn nunca salta líneas que no se vieron.
+test("workspace_ReadView: PgDn y PgUp avanzan a lo sumo lo que mide el cuerpo, sin saltear líneas", () => {
+	const lines = Array.from({ length: 30 }, (_, i) => `l${i}`);
+	const view = new ReadView(() => lines, () => false, () => {}, () => 8, () => 3);
+	const seen = new Set<string>(); let body = view.render(20).slice(3); body.forEach((line) => seen.add(line));
+	assert.deepEqual(body, ["l3", "l4", "l5", "l6", "l7"]);
+	for (let i = 0; i < 10; i++) { view.handleInput("\x1b[6~"); body = view.render(20).slice(3); body.forEach((line) => seen.add(line)); }
+	assert.deepEqual(lines.slice(3).filter((line) => !seen.has(line)), [], "recorriendo con PgDn se ve cada línea del cuerpo");
+	view.offset = 0; view.render(20); view.handleInput("\x1b[6~"); assert.deepEqual(view.render(20).slice(3), ["l8", "l9", "l10", "l11", "l12"], "una página de cuerpo (5), no 10");
+	view.handleInput("\x1b[5~"); assert.deepEqual(view.render(20).slice(3), ["l3", "l4", "l5", "l6", "l7"]);
+	const tall = new ReadView(() => Array.from({ length: 100 }, (_, i) => `l${i}`), () => false, () => {}, () => 40, () => 3);
+	tall.render(20); tall.handleInput("\x1b[6~"); assert.equal(tall.offset, 10, "con cuerpo amplio la página sigue siendo de 10 líneas");
+});
+
 test("workspace_cada tipo de cambio tiene letra, texto y color propios, también los códigos de dos letras de Git", () => {
 	const expected: [string, ChangeKind][] = [["??", "added"], ["A ", "added"], ["AM", "added"], [" M", "modified"], ["M ", "modified"], ["MM", "modified"], [" D", "deleted"], ["D ", "deleted"], ["MD", "deleted"],
 		["R ", "renamed"], ["RM", "renamed"], ["C ", "copied"], [" T", "typechange"], ["UU", "conflict"], ["AA", "conflict"], ["DD", "conflict"], ["DU", "conflict"], ["", "unknown"], ["  ", "unknown"], ["!!", "unknown"]];
