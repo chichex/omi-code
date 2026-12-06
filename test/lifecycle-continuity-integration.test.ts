@@ -567,16 +567,80 @@ for (const state of ["behind", "clean"] as const) test(`strict y el PR atrás de
  assert.deepEqual(pause && { reason: pause.reason, stage: pause.stage, detail: pause.detail }, { reason: "land-not-ready", stage: "land", detail: "Land no está listo: El PR está atrás de main: actualizá la rama con main" });
 });
 
-test("la base del PR cambia sin un push de OMI (alguien la re-apuntó): no mergea y pausa «Land no listo» con la causa", async t => {
+// La base del PR cambió sin un push de OMI: volver a correr land no lo arregla. La pausa dice la salida que sí existe
+// (mergear en GitHub y registrarlo con /omi-work land, o /omi-work stop) y no promete que alcanza con volver a correr.
+const EXIT = "Para mergearlo, mergeá en GitHub y corré /omi-work land, que registra el merge externo; si no, /omi-work stop.";
+const changedText = (what: string) => `El PR #42 cambió en GitHub fuera de OMI (${what}). ${EXIT}`;
+const short = (sha: string) => sha.slice(0, 12);
+function assertChangedPause(pause: ReturnType<typeof pauseOf>, detail: string, stage = "land"): void {
+ assert.deepEqual(pause && { reason: pause.reason, stage: pause.stage, detail: pause.detail }, { reason: "land-risk-exceeded", stage, detail });
+ const line = continuityPauseLine(pause!);
+ assert.doesNotMatch(line, /alcanza con volver a correr|efecto incierto/); assert.match(line, /mergealo vos en GitHub y corré \/omi-work land para registrarlo/);
+}
+test("la base del PR cambia sin un push de OMI durante la espera: no mergea, corta en esa lectura y pausa con la salida real", async t => {
+ let base = "";
  const { f, gh, polls } = await landWaitFixture(t, (gh, poll) => {
-  if (poll === 1) { gh.main = MAIN; gh.pull.base = MAIN; gh.checks[0]!.status = "completed"; gh.checks[0]!.conclusion = "success"; gh.mergeableState = "clean"; }
+  if (poll === 1) { base = gh.pull.base; gh.main = MAIN; gh.pull.base = MAIN; gh.checks[0]!.status = "completed"; gh.checks[0]!.conclusion = "success"; gh.mergeableState = "clean"; }
  });
  gh.checks[0]!.status = "in_progress"; gh.checks[0]!.conclusion = null; gh.mergeableState = "blocked";
  await f.command("adopt");
- const pause = pauseOf(await f.state());
- assert.equal(gh.pull.merged, false); assert.equal(puts(gh).length, 0); assert.equal(polls(), 3, "tolera dos lecturas fallidas y corta en la tercera");
- assert.equal(pause?.reason, "land-not-ready");
- assert.match(pause?.detail ?? "", /^Land no está listo: Lectura Land incompleta: Cambió la identidad\/HEAD\/base del PR/);
+ assert.equal(gh.pull.merged, false); assert.equal(puts(gh).length, 0); assert.equal(polls(), 1, "esperar no lo arregla: no tolera más lecturas");
+ assertChangedPause(pauseOf(await f.state()), changedText(`base ${short(MAIN)}, OMI espera ${short(base)}`));
+});
+test("la base del PR ya cambió al correr /omi-work land: no abre el paso a listo ni el merge y dice la salida real", async t => {
+ const { f, gh, head } = await continuityFixture(t, { historical: true, change: block => { block.continuity = { ...autoContinuity, entry: "manual", land: "manual" }; block.review.mode = "auto"; block.land.mode = "auto"; } });
+ gh.reviews.push({ id: 601, login: "ada", state: "APPROVED", commit_id: head, body: "" });
+ await f.command("adopt");
+ const base = gh.pull.base; gh.main = MAIN; gh.pull.base = MAIN;
+ const operations = enabled(await f.state()).operations.length, mutations = gh.mutations.length, before = f.messages.length;
+ await f.command("land");
+ assert.ok(f.messages.slice(before).includes(changedText(`base ${short(MAIN)}, OMI espera ${short(base)}`)), f.messages.slice(before).join("\n"));
+ assert.equal(enabled(await f.state()).operations.length, operations, "ni ready ni land: la lectura ya sabe que no coincide");
+ assert.equal(gh.mutations.length, mutations); assert.equal(gh.pull.merged, false); assert.equal(gh.pull.draft, true);
+});
+
+// El recibo del push con la base vieja (revisión de #132): el push se confirma por el HEAD; si GitHub todavía informa la base
+// anterior y la pone al día después, el recibo quedaba sin `:base:` y Review y Land del HEAD nuevo fallaban siempre.
+async function pushedWithMainMoved(t: Parameters<typeof continuityFixture>[0], baseLag: number, review: "auto" | "manual") {
+ const fixture = await continuityFixture(t, { historical: true, foundations: { arranque: "auto", receta: "auto", push_pr: "auto" }, lifecycle: { pushReadDelays: [1, 1, 1, 1] },
+  change: block => { block.continuity = { ...autoContinuity, review, land: "manual" }; block.review.mode = "auto"; block.corrections.mode = "ask"; block.land.mode = "auto"; } });
+ const { f, gh, head } = fixture;
+ gh.inline.push({ id: 501, body: "Falta cubrir el valor 3", commit_id: head, path: "value.cjs", line: 1 });
+ await f.command("adopt");
+ const adopted = gh.pull.base; gh.main = MAIN; gh.baseLag = baseLag;
+ const newHead = await correctValue(f);
+ gh.inline.length = 0; gh.reviews.push({ id: 602, login: "ada", state: "APPROVED", commit_id: newHead, body: "" });
+ await f.action(correctedAll(await f.state()));
+ const push = enabled(await f.state()).operations.find(o => o.kind === "push");
+ return { ...fixture, adopted, newHead, receipt: push?.status === "confirmed" ? push.receipt.externalId : undefined };
+}
+test("GitHub informa la base nueva un rato después del push: OMI relee con las esperas del push y el recibo la guarda", async t => {
+ // Dos lecturas del HEAD nuevo con la base vieja: la que confirma el push y la del recibo; la primera relectura ya la ve.
+ const { f, gh, newHead, receipt } = await pushedWithMainMoved(t, 2, "auto");
+ assert.equal(receipt, `pull:42:${newHead}:base:${MAIN}`);
+ await f.command("land");
+ assert.equal(gh.pull.merged, true); assert.deepEqual(puts(gh).map(args => args.find(a => a.startsWith("sha="))), [`sha=${newHead}`]);
+});
+test("GitHub informa la base nueva recién después de confirmar el push: Review y Land no abren operaciones, dicen la salida real y el merge externo se registra", async t => {
+ // Seis lecturas con la base vieja: la que confirma el push, la del recibo y las cuatro relecturas. La séptima ya la trae.
+ const { f, gh, adopted, newHead, receipt } = await pushedWithMainMoved(t, 6, "auto");
+ assert.equal(receipt, `pull:42:${newHead}`, "agotadas las relecturas, el recibo queda sin base nueva");
+ const text = changedText(`base ${short(MAIN)}, OMI espera ${short(adopted)}`);
+ const s = enabled(await f.state()), subject = s.subjects.find(x => x.id === s.currentSubject);
+ assert.ok(!s.operations.some(o => o.kind === "review" && o.subjectId === subject?.id), "la Review del HEAD nuevo no se reservó");
+ assertChangedPause(pauseOf(await f.state()), text, "review");
+ for (const command of ["review", "land"]) {
+  const before = f.messages.length;
+  await f.command(command);
+  assert.ok(f.messages.slice(before).includes(text), `${command}: ${f.messages.slice(before).join("\n")}`);
+ }
+ const after = enabled(await f.state());
+ assert.deepEqual(after.operations.map(o => o.kind), s.operations.map(o => o.kind), "ni Review ni ready ni land: sin operaciones que se cierran como fallidas");
+ // La salida que da el texto: la persona mergea en GitHub y /omi-work land lo registra.
+ gh.pull.merged = true; gh.pull.mergeSha = "e".repeat(40);
+ await f.command("land");
+ assert.equal(enabled(await f.state()).merges?.length, 1, "registra el merge externo");
+ assert.equal(puts(gh).length, 0, "OMI no mergeó");
 });
 
 // Land sólo leyó: una lectura que falla no deja ningún efecto incierto. Pausa «Land no listo» con la causa, no «error».

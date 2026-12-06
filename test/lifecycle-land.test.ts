@@ -326,7 +326,7 @@ test("lecturas reales Land por transporte fake verifican autor/permisos/base/loc
 // base del PR y usa la punta real sólo para saber si el PR está atrás (strict). Ej.: base del PR `aaa…`, main en `999…`.
 const tip = "9".repeat(40);
 /** GitHub falso de Land. `main`: punta de la rama base; `pullBase`: lo que el PR dice de su base; `fail`: HTTP por endpoint. */
-function landGitHub(options: { main?: string; pullBase?: string; strict?: boolean; fail?: (path: string) => number | undefined } = {}) {
+function landGitHub(options: { main?: string; pullBase?: string; strict?: boolean; rewritten?: boolean; fail?: (path: string) => number | undefined } = {}) {
  const compared: string[] = [];
  const runner = fakeRunner((_command, args) => {
   const endpoint = args.find(a => a.startsWith("repos/")); assert.ok(endpoint); const path = new URL(`https://api.github.com/${endpoint}`).pathname;
@@ -341,7 +341,8 @@ function landGitHub(options: { main?: string; pullBase?: string; strict?: boolea
   else if (path.endsWith("/branches/main")) body = { name: "main", protected: true, commit: { sha: options.main ?? base } };
   else if (path.endsWith("/collaborators/ada/permission")) body = { user: { login: "ada" }, permission: "write" };
   // El PR sale de `base`: comparado con otra punta de main, está atrás.
-  else if (path.includes("/compare/")) { compared.push(path.split("/compare/")[1]!); body = path.includes(`/compare/${base}...`) ? { status: "ahead", ahead_by: 1, behind_by: 0 } : { status: "diverged", ahead_by: 1, behind_by: 2 }; }
+  // `rewritten`: main se reescribió y su punta ya no contiene la base del PR.
+  else if (path.includes("/compare/")) { compared.push(path.split("/compare/")[1]!); body = path.includes(`/compare/${base}...`) && !(options.rewritten && !path.endsWith(`...${head}`)) ? { status: "ahead", ahead_by: 1, behind_by: 0 } : { status: "diverged", ahead_by: 1, behind_by: 2 }; }
   else throw new Error(`Unknown fixture ${path}`);
   return { code: 0, stdout: `HTTP/2.0 200 Status\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(body)}` };
  });
@@ -363,12 +364,27 @@ test("main sin mover: los hechos Land son los de antes, campo por campo, y la co
 for (const strict of [false, true]) test(`main avanzó y strict=${strict}: los hechos siguen atados a la base del PR; la punta real sólo decide si está atrás`, async () => {
  const { client, compared } = landGitHub({ main: tip, strict }), r = workflow();
  const result = await readGitHubLand(client, r, landOptions()); assert.ok(result.status === "observed", result.status === "unknown" ? result.reason : "");
- assert.deepEqual(compared, [`${tip}...${head}`], "compara con la punta real de main");
+ assert.deepEqual(compared, [`${base}...${tip}`, `${tip}...${head}`], "la punta contiene la base del PR y se compara con el HEAD");
  assert.equal(result.facts.baseSha, base); assert.equal(result.facts.pull.base.sha, base); assert.equal(result.facts.baseUpToDate, false);
  const readiness = landReadiness(r, result.facts, risk(r)), verdict = landWaitVerdict(r, result.facts, { blockedGrace: true });
  if (!strict) { assert.equal(readiness.ready, true, readiness.reasons.join("; ")); assert.equal(verdict.status, "listo"); return; }
  assert.equal(readiness.ready, false); assert.deepEqual(readiness.reasons, ["El PR está atrás de main: actualizá la rama con main"]);
  assert.deepEqual(verdict, { status: "fallo", reason: "El PR está atrás de main: actualizá la rama con main" }, "esperar no lo arregla");
+});
+
+// Que el PR cambió fuera de OMI se dice con un dato aparte (`changed`), no con el texto: esperar o releer no lo arregla.
+// Ej.: la base del PR pasó a 999…, o main se reescribió y su punta ya no contiene la base del PR (un squash metería
+// cambios que la Review no vio).
+for (const [label, options, changed] of [
+ ["la base del PR cambió sin un push de OMI", { main: tip, pullBase: tip }, `base ${tip.slice(0, 12)}, OMI espera ${base.slice(0, 12)}`],
+ ["main se reescribió: su punta no contiene la base del PR", { main: tip, rewritten: true }, `main se reescribió: su punta ${tip.slice(0, 12)} ya no contiene la base del PR ${base.slice(0, 12)}`],
+] as const) test(`Land lee que el PR cambió fuera de OMI: ${label}`, async () => {
+ const result = await readGitHubLand(landGitHub(options).client, workflow(), landOptions());
+ assert.ok(result.status === "unknown"); assert.equal(result.changed, changed);
+});
+test("una lectura que falla por la red no dice que el PR cambió", async () => {
+ const result = await readGitHubLand(landGitHub({ fail: path => path.includes("/compare/") ? 502 : undefined }).client, workflow(), landOptions());
+ assert.ok(result.status === "unknown"); assert.equal(result.changed, undefined);
 });
 
 // Lo que la persona lee cuando Land no pudo leer: la causa, corta, sin rutas absolutas ni tokens.

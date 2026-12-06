@@ -8,6 +8,7 @@ import { continuityPauseRecord, type PauseCause } from "../harness/continuity-pa
 import { continuityPauseLine } from "../harness/continuity-pause-text.ts";
 import type { Workflow } from "../harness/model.ts";
 import type { LifecycleConfig } from "../harness/lifecycle-schema.ts";
+import { PrChangedOutside } from "../harness/pr-changed.ts";
 import { acceptedPin, adoptLifecycle, freshPin, githubClient, LandNotReady, landLifecycle, LifecycleDeclined, readPull, reviewLifecycle, type ObservedLifecycleReview } from "./development-lifecycle.ts";
 import { shipLifecycle } from "./development-lifecycle-ship.ts";
 import { fixLifecycle, pushLifecycleCorrection } from "./development-lifecycle-fix.ts";
@@ -172,7 +173,7 @@ export class LifecycleContinuityHost {
      // #115: sólo el fallo confirmado de una operación que cerró este intento se repite mientras queden Intentos; lo incierto
      // nunca. Un no de la persona, Land no listo o el presupuesto no cierran ninguna: pausan con su motivo, no son de OMI.
      const after = this.session.current(ctx);
-     if (error instanceof LifecycleDeclined || error instanceof LandNotReady || !(after.version === 2 && after.lifecycle.status === "enabled" && failedInAttempt(settled, after.lifecycle, rules))) throw error;
+     if (error instanceof LifecycleDeclined || error instanceof LandNotReady || error instanceof PrChangedOutside || !(after.version === 2 && after.lifecycle.status === "enabled" && failedInAttempt(settled, after.lifecycle, rules))) throw error;
      await decideAlone(this.session, ctx, { brake: "operation-failed", rule: "intentos", choice: `repetir ${selection.action}`, detail: error instanceof Error ? error.message : "falló" });
     }
     trigger = "advance";
@@ -181,7 +182,8 @@ export class LifecycleContinuityHost {
    // Nunca reintentar: incluso un error puede representar un efecto remoto incierto.
    if (!signal.aborted && this.session.observationOrigin()?.epoch === origin?.epoch) {
     // El texto libre del rechazo o del error va como detalle de un código genérico, nunca como el motivo.
-    const reason = error instanceof LifecycleDeclined ? "declined" : error instanceof LandNotReady ? error.reason : "error";
+    // El PR cambió fuera de OMI: la pausa de Land que da la salida real (mergear en GitHub y registrarlo), sin efecto incierto.
+    const reason = error instanceof LifecycleDeclined ? "declined" : error instanceof LandNotReady ? error.reason : error instanceof PrChangedOutside ? "land-risk-exceeded" : "error";
     await this.pause(ctx, { reason, stage, ...(error instanceof Error ? { detail: error.message } : {}) });
    }
   } finally { this.running = false; }

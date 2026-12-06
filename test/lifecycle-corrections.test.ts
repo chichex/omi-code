@@ -13,7 +13,7 @@ import * as life from "../src/harness/lifecycle-state.ts";
 import { fakeRunner } from "./helpers/runner.ts";
 import { Value } from "typebox/value";
 import { CorrectionPushRequestSchema, type DeclaredFinding } from "../src/harness/correction-schema.ts";
-import { pushPostPrCorrection, acceptCorrectionPush, reconcileCorrectionPush, closeUnclaimedPush } from "../src/harness/correction-push.ts";
+import { pushPostPrCorrection, acceptCorrectionPush, reconcileCorrectionPush, closeUnclaimedPush, settledPushedPr } from "../src/harness/correction-push.ts";
 import { reconcilePushByRemote } from "../src/harness/push-reconcile.ts";
 import { prBaseSha } from "../src/harness/pr-base.ts";
 import { markDraftReady } from "../src/harness/draft-ready.ts";
@@ -172,6 +172,36 @@ for (const moved of [false, true]) test(`push confirmado con la base del PR ${mo
  await assert.rejects(ready(moved ? base : "8".repeat(40)), /PR\/HEAD ajeno antes de ready/);
  assert.equal((await ready(observedBase)).status, "ready");
 });
+// GitHub fija la base del PR con el push, pero puede informarla después que el HEAD nuevo. Antes de dar el recibo sin base
+// nueva, OMI relee con las mismas esperas del push, sólo si main se movió y la lectura todavía trae la base anterior.
+const prWith = (sha: string, ref = "main") => ({ number: 42, state: "open", draft: false, merged: false, merge_commit_sha: null, head: { sha: nextHead, ref: "feat/work", repo: { full_name: repo } }, base: { sha, ref, repo: { full_name: repo } } });
+function settling(reads: unknown[], tip: string | Error = "9".repeat(40)) {
+ const log = { reads: 0, tips: 0, waits: [] as number[] };
+ const deps = { signal: new AbortController().signal, delays: [500, 1000, 2000, 4000], wait: async (ms: number) => { log.waits.push(ms); },
+  readPr: async () => { const next = reads[Math.min(log.reads++, reads.length - 1)]; if (next instanceof Error) throw next; return next; },
+  baseTip: async () => { log.tips++; if (tip instanceof Error) throw tip; return tip; } };
+ return { deps, log };
+}
+test("tras el push: con la base nueva ya informada, o con main sin mover, no relee", async () => {
+ const moved = settling([]); assert.deepEqual(await settledPushedPr(prWith("9".repeat(40)), base, moved.deps), prWith("9".repeat(40)));
+ assert.deepEqual(moved.log, { reads: 0, tips: 0, waits: [] }, "la base ya cambió: ni la punta lee");
+ const still = settling([], base); assert.deepEqual(await settledPushedPr(prWith(base), base, still.deps), prWith(base));
+ assert.deepEqual(still.log, { reads: 0, tips: 1, waits: [] }, "main en la base anterior: la base vieja es la correcta");
+ const unknownTip = settling([], new Error("sin red")); assert.deepEqual(await settledPushedPr(prWith(base), base, unknownTip.deps), prWith(base));
+ assert.deepEqual(unknownTip.log.waits, [], "sin la punta no hay evidencia de demora: sigue como siempre");
+});
+test("tras el push con main movido: relee con las esperas del push hasta ver la base nueva, y si no llega sigue con la vieja", async () => {
+ const late = settling([new Error("502"), prWith(base), prWith("9".repeat(40))]);
+ assert.deepEqual(await settledPushedPr(prWith(base), base, late.deps), prWith("9".repeat(40)));
+ assert.deepEqual(late.log.waits, [500, 1000, 2000], "corta apenas la ve; una lectura fallida no corta");
+ const never = settling([prWith(base)]);
+ assert.deepEqual(await settledPushedPr(prWith(base), base, never.deps), prWith(base));
+ assert.deepEqual(never.log.waits, [500, 1000, 2000, 4000]); assert.equal(never.log.reads, 4);
+ // Otra rama base u otro HEAD en la relectura no es la base del push: no se toma.
+ const foreign = settling([prWith("9".repeat(40), "release"), { ...prWith("9".repeat(40)), head: { sha: "f".repeat(40), ref: "feat/work", repo: { full_name: repo } } }]);
+ assert.deepEqual(await settledPushedPr(prWith(base), base, foreign.deps), prWith(base));
+});
+
 test("un recibo de push con otra forma, de otro HEAD o de un push fallido no cambia la base esperada", () => {
  const s = pushing().lifecycle; assert.ok(s.status === "enabled"); const subject = s.subjects.find(x => x.id === "subject2")!;
  const op = s.operations.find(o => o.id === "push1")!;

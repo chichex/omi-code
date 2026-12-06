@@ -59,6 +59,9 @@ export interface FakeGitHub {
 	main: string | undefined;
 	/** `required_status_checks.strict` de la protección de main: el PR tiene que incluir su punta. Por defecto false. */
 	strict: boolean;
+	/** Lecturas del PR que, tras un push con main movido, todavía informan la base anterior: GitHub la pone al día después.
+	 * Por defecto 0 (al día enseguida). Ej.: 2 → las dos primeras lecturas del HEAD nuevo traen la base vieja. */
+	baseLag: number;
 	/** `hang`: esa llamada a `gh` nunca responde; sólo la corta el abort de su signal. */
 	handle: (args: string[], input: string | undefined) => { code?: number; stdout: string; hang?: true } | undefined;
 }
@@ -67,10 +70,14 @@ const json = (body: unknown, status = 200) => ({ code: status === 200 ? 0 : 1, s
 export function fakeGitHub(repo: string, root: string, pull: Omit<FakePull, "head" | "base"> & { head?: () => string }): FakeGitHub {
 	const base = execFileSync("git", ["rev-parse", "main"], { cwd: root, encoding: "utf8" }).trim();
 	const head = pull.head ?? (() => execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim());
-	const gh: FakeGitHub = { pull: { ...pull, head, base }, inline: [], reviews: [], comments: [], checks: [{ id: 1001, name: "cierre", app: 15368, conclusion: "success" }], mergeable: true, mergeableState: "clean", mutations: [], reads: [], drop: { merge: false, ready: false }, notes: [], issues: [], afterIssue: undefined, mergeAs: undefined, permissions: {}, main: undefined, strict: false, handle: () => undefined };
-	// GitHub fija `pull.base.sha` con cada push al PR: un HEAD nuevo toma la punta de main de ese momento.
-	let seenHead: string | undefined;
-	const sync = () => { const now = gh.pull.head(); if (seenHead !== undefined && now !== seenHead && gh.main) gh.pull.base = gh.main; seenHead = now; return now; };
+	const gh: FakeGitHub = { pull: { ...pull, head, base }, inline: [], reviews: [], comments: [], checks: [{ id: 1001, name: "cierre", app: 15368, conclusion: "success" }], mergeable: true, mergeableState: "clean", mutations: [], reads: [], drop: { merge: false, ready: false }, notes: [], issues: [], afterIssue: undefined, mergeAs: undefined, permissions: {}, main: undefined, strict: false, baseLag: 0, handle: () => undefined };
+	// GitHub fija `pull.base.sha` con cada push al PR: un HEAD nuevo toma la punta de main de ese momento (tras `baseLag` lecturas).
+	let seenHead: string | undefined, pendingBase: string | undefined;
+	const sync = () => {
+		const now = gh.pull.head(); if (seenHead !== undefined && now !== seenHead && gh.main) pendingBase = gh.main; seenHead = now;
+		if (pendingBase !== undefined) { if (gh.baseLag > 0) gh.baseLag--; else { gh.pull.base = pendingBase; pendingBase = undefined; } }
+		return now;
+	};
 	const pr = () => { const headSha = sync(); return { number: gh.pull.number, state: gh.pull.merged ? "closed" : "open", draft: gh.pull.draft, merged: gh.pull.merged, merge_commit_sha: gh.pull.mergeSha, merged_at: gh.pull.merged ? AT : null, mergeable: gh.mergeable, mergeable_state: gh.mergeableState, user: { login: "author" },
 		head: { sha: headSha, ref: gh.pull.branch, repo: { full_name: repo } }, base: { sha: gh.pull.base, ref: "main", repo: { full_name: repo } } }; };
 	gh.handle = (args, input) => {

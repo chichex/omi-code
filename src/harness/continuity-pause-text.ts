@@ -64,7 +64,9 @@ export function continuityPauseGuide(reason: ContinuityPause, stage?: Stage, sta
   // Land comprueba todo antes del merge: si algo falta, no hubo efecto y no hay nada que reconciliar. Lo que sólo había
   // que esperar (un check en curso) no pide nada más: Land vuelve a leer y a esperar desde cero.
   case "land-not-ready": return { message: "Land no está listo y no se mergeó nada", next: "cuando se resuelva lo que dice el detalle, alcanza con volver a correr /omi-work land" };
-  case "land-risk-exceeded": return { message: "La receta tiene más riesgo del que Land acepta y no se mergeó nada", next: "mergealo vos en GitHub y corré /omi-work land para registrarlo" };
+  // Land no mergea este PR por su cuenta: la receta tiene más riesgo del que acepta, o el PR cambió en GitHub fuera de OMI.
+  // Esperar no lo arregla; el detalle dice cuál de los dos. La salida es la misma: mergear en GitHub y registrarlo.
+  case "land-risk-exceeded": return { message: "Land no mergea este PR por su cuenta y no se mergeó nada", next: "mergealo vos en GitHub y corré /omi-work land para registrarlo" };
   case "error": return { message: "La cadena se cortó por un error y puede haber un efecto incierto", next: reconcileCommand(stage) ?? `no se reintenta sola; revisá /omi-progress y GitHub antes de repetir${stage ? ` con ${command}` : ""}` };
   default: { const unhandled: never = reason; throw new Error(`Motivo de pausa desconocido: ${String(unhandled)}`); }
  }

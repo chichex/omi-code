@@ -14,7 +14,12 @@ const TOLERATED_UNKNOWN_READS = 2;
 /** La lectura completa no se pudo hacer (GitHub, el checkout). Land sólo leyó: no hay efecto que reconciliar. Quien llama
  * lo distingue de una cancelación o de una sesión que cambió, que no son lecturas fallidas. */
 export class LandUnreadable extends Error {}
-export type LandRead = { status: "observed"; facts: LandFacts } | { status: "unknown"; reason: string };
+/** La lectura dice que el PR cambió fuera de OMI (otro HEAD, otra base, main reescrito): ni esperar ni releer lo arreglan.
+ * Corta en esa lectura, sin tolerarla. El mensaje es qué cambió; quien llama da la salida (mergear en GitHub o salir). */
+export class LandPrChanged extends Error {}
+/** `changed`: qué cambió del PR fuera de OMI, si la lectura no se completó por eso. */
+export type LandRead = { status: "observed"; facts: LandFacts } | { status: "unknown"; reason: string; changed?: string };
+const unreadable = (read: { reason: string; changed?: string }) => read.changed ? new LandPrChanged(read.changed) : new LandUnreadable(read.reason);
 export interface LandWaitPorts {
  signal: AbortSignal;
  /** Tira si la sesión cambió o se canceló. Se llama después de cada espera y de cada lectura. */
@@ -39,7 +44,7 @@ export function landWaitExpired(outcome: LandWaitOutcome, policy: Pick<LandWaitP
 export async function awaitLandFacts(policy: LandWaitPolicy, ports: LandWaitPorts): Promise<LandWaitOutcome> {
  // La primera lectura sin resultado corta como siempre: todavía no hay nada que esperar.
  // Antes, el guard: una lectura cortada por cancelar o por otra sesión no es una lectura fallida.
- const first = await ports.readFull(); ports.guard(); if (first.status !== "observed") throw new LandUnreadable(first.reason);
+ const first = await ports.readFull(); ports.guard(); if (first.status !== "observed") throw unreadable(first);
  const started = policy.now(), deadline = started + policy.limitMs;
  let facts = first.facts, grace = true, unknown = 0, verdict = ports.classify(facts, grace);
  while (verdict.status === "pendiente") {
@@ -53,6 +58,7 @@ export async function awaitLandFacts(policy: LandWaitPolicy, ports: LandWaitPort
   if (quick?.status === "pendiente") { verdict = quick; continue; }
   const again = await ports.readFull(); ports.guard();
   if (again.status !== "observed") {
+   if (again.changed) throw unreadable(again);
    // Un PR cerrado o mergeado afuera ya no se relee completo (la lectura exige un PR abierto). El fallo del sondeo
    // alcanza para pausar: un fallo nunca habilita el merge, y landReadiness lo rechaza igual con esos hechos.
    if (light && quick?.status === "fallo") return { facts: light, verdict: quick, expired: false };

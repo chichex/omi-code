@@ -1,7 +1,7 @@
 // Land espera a GitHub con plazo (#119, #122): el bucle con reloj falso, sin red ni sesión.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { awaitLandFacts, landWaitExpired, LandUnreadable, LAND_WAIT_POLICY, type LandRead, type LandWaitPolicy, type LandWaitPorts } from "../src/harness/land-wait.ts";
+import { awaitLandFacts, landWaitExpired, LandPrChanged, LandUnreadable, LAND_WAIT_POLICY, type LandRead, type LandWaitPolicy, type LandWaitPorts } from "../src/harness/land-wait.ts";
 import type { LandFacts } from "../src/harness/land-schema.ts";
 import type { LandWaitVerdict } from "../src/harness/lifecycle-land.ts";
 
@@ -114,6 +114,15 @@ test("una lectura que no se pudo hacer corta con LandUnreadable y su motivo; can
   cancelled.ports.readFull = async () => { const out = await read(); if (out.status === "unknown") cancelled.controller.abort(); return out; };
   await assert.rejects(awaitLandFacts(cancelled.wait, cancelled.ports), (error: unknown) => !(error instanceof LandUnreadable));
  }
+});
+
+// El PR cambió fuera de OMI (HEAD, base o rama base): releer no lo arregla. Corta en esa lectura, sin tolerarla, con
+// LandPrChanged y lo que cambió; quien llama da la salida real (mergear en GitHub o /omi-work stop).
+test("una lectura que dice que el PR cambió corta enseguida con LandPrChanged, también durante la espera", async () => {
+ const changed: LandRead = { status: "unknown", reason: "Lectura Land incompleta: Cambió la identidad/HEAD/base del PR", changed: "base 999999999999, OMI espera aaaaaaaaaaaa" };
+ const first = harness([changed]), during = harness([seen("pendiente"), changed, seen("listo")], [undefined]);
+ for (const h of [first, during]) await assert.rejects(awaitLandFacts(h.wait, h.ports), (error: unknown) => error instanceof LandPrChanged && error.message === changed.changed);
+ assert.equal(during.log.full, 2, "no tolera otra lectura");
 });
 
 test("PR mergeado afuera durante la espera: el sondeo muestra el fallo aunque la lectura completa ya no pueda releerlo", async () => {
