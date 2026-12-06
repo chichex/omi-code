@@ -18,6 +18,9 @@ import { reconcilePushByRemote } from "../src/harness/push-reconcile.ts";
 import { adoptPostPrWorkflow, preparePostPrCorrection, activatePostPrCorrection, verifyPostPrCorrection, retryPostPrCorrection } from "../src/harness/lifecycle-corrections.ts";
 import { SECURITY_ACCEPTED_REPEAT } from "../src/harness/security-convergence.ts";
 import { workflowToolAllowed, workflowToolListed, writeWithoutStep } from "../src/harness/permissions.ts";
+import { selectLifecycleContinuation } from "../src/harness/lifecycle-continuity.ts";
+import { openFindings } from "../src/tui/development-lifecycle-giveup.ts";
+import { pending } from "../src/tui/development-lifecycle-fix.ts";
 const at = "2026-01-01T00:00:00Z", repo = "acme/app", base = "a".repeat(40), head = "b".repeat(40), nextHead = "d".repeat(40), fingerprint = "c".repeat(64), nextFingerprint = "e".repeat(64);
 const plan: Plan = { classification: { type: "add", size: "small", risk: "low", riskAreas: [], causeKnown: true }, objective: "Feature", approach: "Extend", scope: ["app"], outOfScope: ["new functionality"], cases: [{ id: "D1", description: "works", command: "npm test" }], lenses: [], executor: { mode: "inline", writers: 0 } };
 const send = (r: WorkflowV2, event: Parameters<typeof transition>[1]) => transition(r, event, at);
@@ -51,8 +54,8 @@ function committed(start = reviewing()) {
  r = send(r, { type: "evidence", evidence: evidence("red", "post-red", step.id, head, nextFingerprint) }); r = send(r, { type: "evidence", evidence: evidence("green", "post-green", step.id, head, nextFingerprint) }); r = send(r, { type: "step_completed", id: step.id, commit: nextHead, fingerprint: nextFingerprint });
  return r;
 }
-function verified() {
- let r = committed();
+function verified(start = reviewing()) {
+ let r = committed(start);
  r = send(r, { type: "evidence", evidence: evidence("verification", "post-verification", null, nextHead, nextFingerprint) }); r = send(r, { type: "verified", fingerprint: nextFingerprint });
  return r;
 }
@@ -388,4 +391,83 @@ test("ref remoto: ls-remote con el mismo transporte privado y destino fijo; una 
  const call = ok.runner.commands.find(c => c.args.includes("ls-remote")); assert.ok(call); assert.ok(call.args.includes(destination) && call.args.includes("refs/heads/feat/work")); assert.ok(!call.args.some(a => a.startsWith("+") || a === "--force" || a === "push"));
  assert.equal(call.env?.GIT_CONFIG_NOSYSTEM, "1"); assert.ok(call.args.includes("credential.helper=!gh auth git-credential"));
  assert.deepEqual(await run("").read(), { kind: "absent" }); assert.equal((await run("", 128).read()).kind, "unreadable"); assert.equal((await run("basura\n").read()).kind, "unreadable");
+});
+
+// #122: cada ronda pasa el PR a un HEAD nuevo y los hallazgos se leen contra el sujeto actual. Lo resuelto en el HEAD
+// anterior se arrastra al verificar la ronda; si no, tras el push de la ronda 2 lo corregido en la 1 volvía a «quedan».
+const thirdHead = "9".repeat(40), thirdFingerprint = "8".repeat(64);
+const third = () => ({ ...subject(), id: "subject3", headSha: thirdHead, contentHash: thirdFingerprint });
+function enabledOf(r: WorkflowV2) { assert.ok(r.lifecycle.status === "enabled"); return r.lifecycle; }
+/** El push de la ronda verificada, como lo deja el host: reserva, request reclamado y el PR ya en el HEAD nuevo. */
+function pushRound(r: WorkflowV2, n: number): WorkflowV2 {
+ const s = enabledOf(r), round = s.corrections?.at(-1); assert.ok(round?.status === "verified");
+ const before = s.subjects.find(x => x.id === round.subjectId); assert.ok(before); const id = `push${n}`, correlationId = `${id}-correlation`;
+ const lifecycle = life.reserveLifecycleOperation(s, { id, key: id, kind: "push", subjectId: round.newSubjectId, targetId: null, correlationId, retryOf: null }, { id: `${id}-decision`, kind: "push", subjectId: round.newSubjectId, targetId: null, configHash: s.pinHash, source: "person", at }, "process", at);
+ const op = lifecycle.operations.find(o => o.id === id); assert.ok(op);
+ op.pushRequest = { repo, pr: 42, branch: "feat/work", base: "main", beforeHead: before.headSha, head: round.head, fingerprint: round.fingerprint, correctionId: round.operationId, correlationId };
+ return acceptCorrectionPush({ ...r, lifecycle }, id, prAt(round.head), at);
+}
+/** Review local confirmada sobre el sujeto actual; cada hallazgo es una entrada nueva del ledger (su clave lleva la operación). */
+function reviewAgain(r: WorkflowV2, n: number, findings: string[]): WorkflowV2 {
+ const s = enabledOf(r), subjectId = s.currentSubject, id = `review${n}`, correlationId = `${id}-correlation`; assert.ok(subjectId);
+ let lifecycle = life.reserveLifecycleOperation(s, { id, key: id, kind: "review", subjectId, targetId: null, correlationId, retryOf: null }, { id: `${id}-decision`, kind: "review", subjectId, targetId: null, configHash: s.pinHash, source: "person", at }, "process", at);
+ lifecycle = life.confirmLifecycleOperation(lifecycle, { operationId: id, correlationId, subjectId, targetId: null, verifiedSubjectId: subjectId, externalId: `${id}:1`, outcome: "succeeded", at });
+ for (const finding of findings) lifecycle = life.ingestLifecycleFinding(lifecycle, { id: finding, provider: "local", externalId: finding, operationId: id, subjectId, text: `Hallazgo ${finding}`, severity: "medium", resolved: false, outdated: false, at });
+ return { ...r, lifecycle };
+}
+function dispose(r: WorkflowV2, findingId: string, status: "accepted" | "deferred", reason: string): WorkflowV2 {
+ const s = enabledOf(r), f = s.ledger.find(x => x.id === findingId), o = f?.observations.at(-1); assert.ok(o && s.currentSubject);
+ return { ...r, lifecycle: life.disposeLifecycleFinding(s, { findingId, subjectId: s.currentSubject, observationHash: o.hash, status, evidenceIds: [], reason, at }) };
+}
+/** Ronda 2 sobre subject2: agrupa F2, corrige con TDD y todos los D y la verifica sobre subject3. */
+function secondRound(start: WorkflowV2): WorkflowV2 {
+ let r = preparePostPrCorrection(start, { operationId: "correction2", findingIds: ["F2"], scope: { source: "person", scopeHash: recipeApprovalHash(start), withinScope: true, risk: "low" }, at });
+ const s = enabledOf(r);
+ const lifecycle = life.reserveLifecycleOperation(s, { id: "correction2", key: "correction2", kind: "correction", subjectId: "subject2", targetId: null, correlationId: "correction2-correlation", retryOf: null }, { id: "correction2-decision", kind: "correction", subjectId: "subject2", targetId: null, configHash: s.pinHash, source: "person", at }, "process", at);
+ r = activatePostPrCorrection({ ...r, lifecycle }, "correction2", at); const step = r.steps.at(-1); assert.ok(step);
+ r = send(r, { type: "step_started", id: step.id });
+ r = send(r, { type: "evidence", evidence: evidence("red", "round2-red", step.id, nextHead, thirdFingerprint) }); r = send(r, { type: "evidence", evidence: evidence("green", "round2-green", step.id, nextHead, thirdFingerprint) });
+ r = send(r, { type: "step_completed", id: step.id, commit: thirdHead, fingerprint: thirdFingerprint });
+ r = send(r, { type: "evidence", evidence: evidence("verification", "round2-verification", null, thirdHead, thirdFingerprint) }); r = send(r, { type: "verified", fingerprint: thirdFingerprint });
+ return verifyPostPrCorrection(r, "correction2", third(), { clean: true, ancestor: true }, at);
+}
+const roundOne = (start = reviewing()) => verifyPostPrCorrection(verified(start), "correction1", corrected(), { clean: true, ancestor: true }, at);
+/** Los cuatro lectores de «qué queda»: /omi-work fix, Al rendirse, Land y el selector de continuidad (este, aparte). */
+function open(r: WorkflowV2) { const s = enabledOf(r); return { openFindings: openFindings(s).map(f => f.id), pending: pending(s).map(f => f.id), blocks: life.lifecycleFindingBlocks(s) }; }
+
+test("#122: lo corregido en la ronda 1 sigue resuelto después del push de la ronda 2", () => {
+ let r = pushRound(roundOne(), 1);
+ r = dispose(reviewAgain(r, 2, ["F2"]), "F2", "accepted", "validado");
+ r = secondRound(r);
+ assert.deepEqual(open(r), { openFindings: [], pending: [], blocks: [] }, "al verificar la ronda 2");
+ r = reviewAgain(pushRound(r, 2), 3, []);
+ const s = enabledOf(r); assert.equal(s.currentSubject, "subject3");
+ assert.deepEqual(open(r), { openFindings: [], pending: [], blocks: [] }, "tras el push de la ronda 2 y su Review");
+ // El selector lee lo mismo: sin nada abierto, la Review vacía del HEAD nuevo lleva a Land (manual por defecto), no a fix.
+ assert.deepEqual(selectLifecycleContinuation({ workflow: r, config: null, trigger: "advance", reviewObserved: { operationId: "review3", subjectId: "subject3" } }), { kind: "pause", reason: "manual", stage: "land" });
+ // El arrastre: corregido en el HEAD nuevo con la verificación de esta ronda (los D pasaron sobre él), y lo dice.
+ const carried = s.ledger.find(f => f.id === "F1")?.dispositions.at(-1); assert.ok(carried);
+ assert.deepEqual([carried.status, carried.subjectId, carried.evidenceIds], ["corrected", "subject3", ["verification:correction2"]]); assert.match(carried.reason, /Arrastre/);
+ assert.equal(s.ledger.find(f => f.id === "F2")?.dispositions.at(-1)?.reason, "TDD y todos los D verificados sobre el commit de corrección", "lo corregido en la ronda no es arrastre");
+});
+
+test("#122: un hallazgo diferido sigue diferido, tal cual, después de verificar y pushear la corrección", () => {
+ const reason = "Al rendirse = seguir: se agotaron las rondas de corrección; queda anotado en el PR";
+ let start = reviewing();
+ start = { ...start, lifecycle: life.ingestLifecycleFinding(enabledOf(start), { id: "F0", provider: "local", externalId: "F0", operationId: "review", subjectId: "subject", text: "Renombrar la variable", severity: "low", resolved: false, outdated: false, at }) };
+ start = dispose(start, "F0", "deferred", reason);
+ const r = roundOne(start);
+ assert.deepEqual(open(r), { openFindings: [], pending: [], blocks: [] }, "al verificar");
+ assert.deepEqual(open(pushRound(r, 1)), { openFindings: [], pending: [], blocks: [] }, "tras el push");
+ const kept = enabledOf(r).ledger.find(f => f.id === "F0")?.dispositions.at(-1); assert.ok(kept);
+ assert.deepEqual([kept.status, kept.subjectId, kept.evidenceIds, kept.reason], ["deferred", "subject2", [], reason]);
+});
+
+test("#122: no se arrastra lo que no estaba resuelto en el HEAD del que parte la ronda", () => {
+ let start = reviewing();
+ start = { ...start, lifecycle: life.ingestLifecycleFinding(enabledOf(start), { id: "F0", provider: "local", externalId: "F0", operationId: "review", subjectId: "subject", text: "Pide una persona", severity: "high", resolved: false, outdated: false, at }) };
+ start = dispose(start, "F0", "accepted", "validado pero fuera de la ronda");
+ const r = roundOne(start), f0 = enabledOf(r).ledger.find(f => f.id === "F0"); assert.ok(f0);
+ assert.deepEqual(f0.dispositions.map(d => [d.status, d.subjectId]), [["accepted", "subject"]]);
+ assert.deepEqual(open(r).pending, ["F0"], "sigue pendiente en el HEAD nuevo");
 });

@@ -79,6 +79,22 @@ export function activatePostPrCorrection(original: unknown, operationId: string,
  lifecycle.corrections[index] = { ...round, status: "coding", stepId }; state.phase = "implement"; return finish(state, "Corrección autorizada: exige rojo, verde, commit y verificación nueva", at);
 }
 const VerifiedGitSchema = Type.Object({ clean: Type.Boolean(), ancestor: Type.Boolean() }, { additionalProperties: false });
+// Arrastre (#122): verificar la ronda pasa el PR a un sujeto nuevo, y todo lector de hallazgos exige una disposición de ese
+// sujeto. Sin esto, lo resuelto en el HEAD anterior volvía a contar como abierto: 5 corregidos en la ronda 1 reaparecían
+// como «quedan» tras el push de la ronda 2. Pasa sólo lo resuelto en el HEAD del que parte la ronda y sobre la última
+// observación del hallazgo: si otra Review lo volvió a observar, se decide de nuevo. corrected se acredita con la
+// verificación de esta ronda (todos los D pasaron sobre el HEAD nuevo); deferred sigue igual. refuted-with-evidence no
+// pasa: su evidencia es de otro sujeto (hoy el host no lo emite).
+function carryResolved(original: EnabledLifecycle, round: CorrectionRound, subjectId: string, evidenceId: string, at: string): EnabledLifecycle {
+ let changed = original;
+ for (const f of original.ledger) {
+  const o = f.observations.at(-1), d = f.dispositions.at(-1);
+  if (!o || !d || round.findings.some(ref => ref.id === f.id) || d.subjectId !== round.subjectId || d.observationHash !== o.hash || d.observationSequence !== f.observations.length) continue;
+  if (d.status === "corrected") changed = disposeLifecycleFinding(changed, { findingId: f.id, subjectId, observationHash: o.hash, status: "corrected", evidenceIds: [evidenceId], reason: `Arrastre: ya estaba corregido en ${round.subjectId}; todos los D volvieron a pasar sobre el commit de esta ronda`, at });
+  else if (d.status === "deferred") changed = disposeLifecycleFinding(changed, { findingId: f.id, subjectId, observationHash: o.hash, status: "deferred", evidenceIds: [], reason: d.reason, at });
+ }
+ return changed;
+}
 export function verifyPostPrCorrection(original: unknown, operationId: string, input: unknown, observedGit: unknown, at: string): WorkflowV2 {
  const { state, lifecycle, subject } = current(original); lifecycleAssert(Value.Check(SubjectSchema, input) && Value.Check(VerifiedGitSchema, observedGit), "snapshot Git de corrección inválido");
  const index = lifecycle.corrections?.findIndex(r => r.operationId === operationId) ?? -1, round = lifecycle.corrections?.[index];
@@ -93,6 +109,7 @@ export function verifyPostPrCorrection(original: unknown, operationId: string, i
  changed = confirmLifecycleOperation(changed, { operationId, correlationId: op.correlationId, subjectId: op.subjectId, targetId: null, verifiedSubjectId: input.id, externalId: `commit:${input.headSha}`, outcome: "succeeded", at });
  changed = registerLifecycleEvidence(changed, { id: `verification:${operationId}`, subjectId: input.id, operationId, kind: "verification", outcome: "pass", at });
  for (const finding of round.findings) changed = disposeLifecycleFinding(changed, { findingId: finding.id, subjectId: input.id, observationHash: finding.hash, status: "corrected", evidenceIds: [`verification:${operationId}`], reason: "TDD y todos los D verificados sobre el commit de corrección", at });
+ changed = carryResolved(changed, round, input.id, `verification:${operationId}`, at);
  lifecycleAssert(changed.corrections, "ronda perdida"); changed.corrections[index] = { ...round, status: "verified", newSubjectId: input.id, head: input.headSha, fingerprint: input.contentHash };
  state.lifecycle = changed; return finish(state, "Corrección verificada; falta permiso de push independiente al mismo PR", at);
 }
