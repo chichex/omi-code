@@ -29,7 +29,9 @@ function currentGroup(state: WorkflowV2) {
  if (!isApproved(state) || state.status !== "active" || state.phase !== "review" || state.lifecycle.status !== "enabled" || state.lifecycle.stage !== "review") throw new Error("Falta receta aprobada y Review activa");
  const s = state.lifecycle, subject = s.subjects.find(sub => sub.id === s.currentSubject);
  if (!subject || subject.mergedSha) throw new Error("Sujeto actual inválido");
- const findings = s.ledger.filter(f => { const o = f.observations.at(-1), d = f.dispositions.at(-1); return !(o && d && d.subjectId === subject.id && d.observationHash === o.hash && d.observationSequence === o.sequence && ["corrected", "refuted-with-evidence"].includes(d.status)); });
+ // El mismo grupo que agrupa /omi-work fix (pending): un diferido no se corrige. Arrastrado de un HEAD anterior (#122), su
+ // observación es de otro sujeto y hacía fallar el grupo entero con «Grupo obsoleto».
+ const findings = s.ledger.filter(f => { const o = f.observations.at(-1), d = f.dispositions.at(-1); return !(o && d && d.subjectId === subject.id && d.observationHash === o.hash && d.observationSequence === o.sequence && ["corrected", "refuted-with-evidence", "deferred"].includes(d.status)); });
  if (!findings.length) throw new Error("No hay grupo actual para evaluar");
  for (const f of findings) {
   const o = f.observations.at(-1), d = f.dispositions.at(-1), op = s.operations.find(op => op.id === o?.operationId);
