@@ -198,7 +198,7 @@ test("D: una Review local con sólo hallazgos low pasa el chequeo de review de L
   const r = workflow(); assert.ok(r.lifecycle.status === "enabled"); r.lifecycle.approvals = [];
   r.lifecycle = recordLifecycleReview(r.lifecycle, { operationId: "review1", provider: "local", at, checks: [], approval: { reviewer: "fixture/reviewer", state: "changes-requested", externalId: "local:review1" },
    findings: severities.map((severity, index) => ({ externalId: `F${index}`, text: `Hallazgo ${index}`, severity, resolved: false, outdated: false })) });
-  const readiness = landReadiness(r, facts(), risk(r)), medium = severities.at(-1) === "medium";
+  const readiness = landReadiness(r, typedFacts(), risk(r)), medium = severities.at(-1) === "medium";
   assert.equal(readiness.ready, !medium, `${severities.join("+")}: ${readiness.reasons.join("; ")}`);
   if (medium) assert.deepEqual(readiness.reasons, ["Lifecycle: hay hallazgos pendientes/humano/evidencia obsoleta"]);
  }

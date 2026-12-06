@@ -67,10 +67,12 @@ function passingGhaReview(checkout: Parameters<typeof persistGhaReviewRequest>[0
  };
 }
 /** Todo automático con Review por GHA: ningún comentario de GitHub es hallazgo. ada aprueba el HEAD, como pide la rama.
- * `onReview` corre con el id de cada operación Review antes de leer su run; por ejemplo, para sembrar un comentario con su marcador. */
-async function allAutoWithGha(t: Parameters<typeof continuityFixture>[0], findings: ArtifactFinding[] = [], onReview?: (operationId: string) => void) {
- let ports: LifecyclePorts["ghaReview"];
- const fixture = await continuityFixture(t, { historical: true, rules, lifecycle: { ghaReview: (state, id) => { onReview?.(id); return ports?.(state, id); } }, change: block => {
+ * `onReview` corre con el id de cada operación Review antes de leer su run; por ejemplo, para sembrar un comentario con su marcador.
+ * `onLandPoll` corre en cada sondeo de la espera de Land (#128), con un reloj falso: cada sondeo avanza 20 s sin dormir. */
+async function allAutoWithGha(t: Parameters<typeof continuityFixture>[0], findings: ArtifactFinding[] = [], hooks: { onReview?: (operationId: string) => void; onLandPoll?: (poll: number) => void } = {}) {
+ let ports: LifecyclePorts["ghaReview"], clock = 0, polls = 0;
+ const landWait: LifecyclePorts["landWait"] = { pollMs: 20_000, limitMs: 30 * 60_000, now: () => clock, sleep: async (ms, signal) => { signal.throwIfAborted(); clock += ms; hooks.onLandPoll?.(++polls); } };
+ const fixture = await continuityFixture(t, { historical: true, rules, lifecycle: { monotonic: () => clock, landWait, ghaReview: (state, id) => { hooks.onReview?.(id); return ports?.(state, id); } }, change: block => {
   allAuto(block); block.review.provider = { kind: "gha", workflow: "claude-review.yml", ref: "main", contract: "omi-review-v1" };
  } });
  ports = passingGhaReview(fixture.f.checkout, findings);
@@ -127,14 +129,35 @@ for (const failure of ["el POST falla", "el POST sale pero se pierde la respuest
  assert.equal(reviewNotes(gh).length, failure === "no se puede leer la cuenta" ? 0 : 1, "sin leer el PR no comenta; si puede, Land lo publica una vez");
 });
 
+// D con la espera de Land (#128): el reintento del comentario va antes de esperar el CI. Ej.: la Review no pudo publicarlo
+// y `cierre` sigue en curso; Land lo publica, recién después espera, y mergea cuando `cierre` pasa a verde.
+test("D · Land reintenta el comentario de la Review antes de esperar el CI, y mergea cuando GitHub termina", async t => {
+ let gh: Awaited<ReturnType<typeof allAutoWithGha>>["gh"] | undefined, notesAtFirstPoll = -1, polls = 0;
+ const fixture = await allAutoWithGha(t, [artifactFinding("L1", "low", "Renombrar la variable")], { onLandPoll: poll => {
+  polls = poll;
+  if (poll === 1) notesAtFirstPoll = reviewNotes(gh!).length;
+  if (poll === 2) { gh!.checks[0]!.status = "completed"; gh!.checks[0]!.conclusion = "success"; gh!.mergeableState = "clean"; }
+ } });
+ gh = fixture.gh;
+ gh.checks[0]!.status = "in_progress"; gh.checks[0]!.conclusion = null; gh.mergeableState = "blocked";
+ const handle = gh.handle; let failures = 1;
+ gh.handle = (args, input) => args.includes("POST") && REVIEW_MARKER.test(String(JSON.parse(input ?? "{}").body ?? "")) && failures-- > 0 ? { code: 1, stdout: "" } : handle(args, input);
+ await fixture.f.command("adopt");
+ assert.equal(failures, -1, "la Review falló al publicar y Land lo publicó");
+ assert.equal(polls, 2, "Land esperó a `cierre`");
+ assert.equal(notesAtFirstPoll, 1, "el comentario ya estaba en el PR al empezar a esperar");
+ assert.equal(reviewNotes(gh).length, 1);
+ assert.equal(gh.pull.merged, true);
+});
+
 // D (M4): el marcador sólo cuenta si el comentario es de la cuenta de OMI. Ej.: mallory copia `<!-- omi-development:review
 // id=… -->` de esa Review; OMI igual publica el suyo. Si el comentario ya es de OMI ("author" en el fake), no lo repite.
 for (const [who, login] of [["de otra persona", "mallory"], ["de la cuenta de OMI", "author"]] as const) test(`D · ya hay un comentario ${who} con el marcador exacto de la Review: ${login === "author" ? "no lo duplica" : "OMI publica el suyo igual"}`, async t => {
  const seeded = new Set<string>(); let gh: Awaited<ReturnType<typeof allAutoWithGha>>["gh"] | undefined;
- const fixture = await allAutoWithGha(t, [artifactFinding("L1", "low", "Renombrar la variable")], id => {
+ const fixture = await allAutoWithGha(t, [artifactFinding("L1", "low", "Renombrar la variable")], { onReview: id => {
   if (seeded.has(id)) return; seeded.add(id);
   gh!.comments.push({ id: 900 + seeded.size, login, body: `<!-- omi-development:review id=${id} -->\nYa lo anoté yo` });
- });
+ } });
  gh = fixture.gh;
  await fixture.f.command("adopt");
  assert.equal(seeded.size, 1, "una sola Review");

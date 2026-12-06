@@ -304,7 +304,8 @@ export async function landLifecycle(session: DevelopmentSession, ctx: ExtensionC
 		ctx.ui.notify(`Merge externo observado: Land hecho, la entrega todavía no está verificada. /omi-work ship.\n${session.status()}`, "info"); return true;
 	}
 	// Si el comentario de la Review no llegó al PR (GitHub falló al publicarlo), se reintenta antes del merge: lo anotado
-	// tiene que verse en el PR. El marcador evita duplicarlo y un fallo no frena Land.
+	// tiene que verse en el PR. El marcador evita duplicarlo y un fallo no frena Land. Va antes de esperar el CI: nunca se
+	// mete entre la última lectura de GitHub (waitForLand) y el merge, ni suma tiempo a esa espera.
 	await noteReviewInPr(session, ctx, { retry: "el próximo /omi-work land lo vuelve a intentar." });
 	const blocks = lifecycleBlocks(state);
 	if (blocks.length) throw new Error(`Land bloqueado por hallazgos u operaciones pendientes: ${blocks.join("; ")}. Usá /omi-work fix o /omi-work review.`);
