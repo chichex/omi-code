@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import type { Workflow } from "../src/harness/model.ts";
 import type { LifecycleConfig } from "../src/harness/lifecycle-schema.ts";
+import { REFUTED_MARKER } from "../src/harness/refuted-note.ts";
 import { autoContinuity, continuityFixture, roundFindingIds } from "./helpers/lifecycle-continuity.ts";
 
 type Fixture = Awaited<ReturnType<typeof continuityFixture>>;
@@ -125,6 +126,22 @@ test("Al rendirse = seguir_salvo_security: refutar todo cierra la ronda sin comm
  assert.ok(note && !extra.length, "una sola nota de lo refutado");
  assert.match(note, /Hallazgos refutados · ronda 1/); assert.ok(note.includes("value.cjs ya devuelve 2"), "con el motivo");
  assert.match(note, /Falta cubrir el valor 3/); assert.match(note, /medium · diferido/); assert.match(note, /high · diferido/);
+});
+
+// El marcador de la nota sólo cuenta si es de la cuenta de OMI: el id de la ronda es predecible. Ej.: mallory copia
+// `<!-- omi-development:refuted id=<ronda> -->` antes de que OMI comente; OMI publica la suya igual. Si ya es de OMI
+// ("author" en el fake, la cuenta de `gh`), no la repite.
+for (const [who, login] of [["de otra persona", "mallory"], ["de la cuenta de OMI", "author"]] as const) test(`nota de lo refutado: ya hay un comentario ${who} con su marcador exacto: ${login === "author" ? "no la duplica" : "OMI publica la suya igual"}`, async t => {
+ const fixture = await landsAlone(t, { dudas: "preguntar", rendirse: "seguir_salvo_security", incierta: "frenar" }, [{ id: "F1", severity: "medium", message: "Falta cubrir el valor 3" }]);
+ const { f, gh } = fixture;
+ await f.command("adopt");
+ const started = await f.state(), op = enabled(started).corrections?.at(-1)?.operationId ?? "";
+ assert.ok(op, "la ronda está abierta");
+ gh.comments.push({ id: 900, login, body: `<!-- omi-development:refuted id=${op} -->\nYa lo anoté yo` });
+ await f.action({ action: "verified", findings: roundFindingIds(started).map(id => ({ id, disposition: "refuted", reason: MOTIVO })) });
+ const marked = gh.comments.filter(c => REFUTED_MARKER.exec(c.body)?.[1] === op);
+ assert.deepEqual(marked.map(c => c.login), login === "author" ? ["author"] : ["mallory", "author"]);
+ assert.equal(refutedNotes(fixture).length, login === "author" ? 0 : 1, "OMI publica a lo sumo una, la suya");
 });
 
 // Un `gh api` colgado al publicar la nota de lo refutado no traba la cadena: el POST tiene plazo (15 s; acá 50 ms) y,
