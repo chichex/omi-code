@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { defaultLifecycleConfig, checkLifecycleConfig, lifecycleHash, parseLifecycleConfig, renderLifecycleBlock } from "../src/harness/lifecycle-config.ts";
-import { initializeLifecycle, bindLifecycleSubject, reserveLifecycleOperation, confirmLifecycleOperation, ingestLifecycleFinding, lifecycleFindingBlocks } from "../src/harness/lifecycle-state.ts";
+import { initializeLifecycle, bindLifecycleSubject, reserveLifecycleOperation, confirmLifecycleOperation, ingestLifecycleFinding, lifecycleFindingBlocks, disposeLifecycleFinding, registerLifecycleEvidence } from "../src/harness/lifecycle-state.ts";
 import { recordLifecycleReview, type ReviewFinding } from "../src/harness/lifecycle-review-facts.ts";
 import { createWorkflow } from "../src/harness/state.ts";
 import { sourceHash } from "../src/harness/model.ts";
@@ -405,6 +405,18 @@ test("D: una Review con sólo hallazgos low los deja diferidos al ingerir; no ab
  // Registrar la misma Review otra vez no agrega disposiciones ni cambia el camino.
  i.workflow.lifecycle = recordLifecycleReview(s, { operationId: "review1", provider: "gha", at, findings: [reviewFinding("L1", "low"), reviewFinding("L2", "low")], checks: [], approval: null });
  assert.deepEqual(enabled(i).ledger.map(f => f.dispositions.length), [1, 1]); action(i, "land");
+});
+// D (M2): diferir al ingerir no pisa lo ya decidido sobre esa observación en ese HEAD. Ej.: una persona marcó el low
+// human-required, o quedó corrected con verificación; registrar otra vez la misma Review no lo vuelve deferred.
+test("D: registrar otra vez la Review no pisa un low ya decidido en ese HEAD (human-required, corrected)", () => {
+ for (const status of ["human-required", "corrected"] as const) {
+  const i = recorded([reviewFinding("L1", "low")]); let s = enabled(i);
+  const f = s.ledger[0]!, hash = f.observations.at(-1)!.hash;
+  if (status === "corrected") s = registerLifecycleEvidence(s, { id: "verified1", subjectId: "head1", operationId: "review1", kind: "verification", outcome: "pass", at });
+  s = disposeLifecycleFinding(s, { findingId: f.id, subjectId: "head1", observationHash: hash, status, evidenceIds: status === "corrected" ? ["verified1"] : [], reason: `Decidido: ${status}`, at });
+  s = recordLifecycleReview(s, { operationId: "review1", provider: "gha", at, findings: [reviewFinding("L1", "low")], checks: [], approval: null });
+  assert.deepEqual(s.ledger[0]!.dispositions.map(d => d.status), ["deferred", status], `${status}: sigue siendo la última, sin otro deferred encima`);
+ }
 });
 test("D: low + medium abre ronda sólo por el medium; unknown, medium, high y critical abren ronda como hoy", () => {
  const i = recorded([reviewFinding("L1", "low"), reviewFinding("M1", "medium")]), s = enabled(i);
