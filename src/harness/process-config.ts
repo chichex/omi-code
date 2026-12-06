@@ -18,7 +18,8 @@ export type StageChoice = "auto" | "ask" | "manual";
 /** mixed: las perillas de la etapa no coinciden entre sí. */
 export type StageReading = StageChoice | "mixed";
 export interface ProcessConfig { repo: string; foundations: FoundationsBlock; lifecycle: LifecycleConfig | null }
-export type ProcessPreset = "auto" | "ask";
+/** auto: Todo automático · end-to-end: De punta a punta · ask: Todo con tu sí. */
+export type ProcessPreset = "auto" | "end-to-end" | "ask";
 
 const FOUNDATIONS_STAGES: ReadonlySet<ProcessStage> = new Set(["arranque", "receta", "push_pr"]);
 const isPolicyPoint = (stage: ProcessStage): stage is PolicyPoint => FOUNDATIONS_STAGES.has(stage);
@@ -101,14 +102,21 @@ export function applyStageChoice(original: ProcessConfig, stage: ProcessStage, c
 	return checkedProcess(config);
 }
 
-/** Todo automático y Todo con tu sí. No tocan quién revisa, los intentos, el método, los checks, el destino de Ship ni los modelos. */
+// Las reglas de cada preset automático. De punta a punta es Todo automático con dos frenos: pregunta las dudas mientras se
+// desambigua el pedido (hasta aprobar la receta) y un blocker de security frena al rendirse. Ej.: una inferencia de
+// Resolver te pregunta; un pause de Implementar no.
+const AUTO_RULES = {
+	auto: { dudas: "decidir", rendirse: "seguir", incierta: "repetir" },
+	"end-to-end": { dudas: "decidir_tras_receta", rendirse: "seguir_salvo_security", incierta: "repetir" },
+} as const satisfies Record<Exclude<ProcessPreset, "ask">, NonNullable<FoundationsBlock["reglas"]>>;
+/** Todo automático, De punta a punta y Todo con tu sí. No tocan quién revisa, los intentos, el método, los checks, el destino de Ship ni los modelos. */
 export function applyPreset(original: ProcessConfig, preset: ProcessPreset): ProcessConfig {
 	let config = checkedProcess(original);
-	const choice: StageChoice = preset === "auto" ? "auto" : "ask";
+	const choice: StageChoice = preset === "ask" ? "ask" : "auto";
 	for (const stage of PROCESS_STAGES) if (isPolicyPoint(stage) || config.lifecycle) config = applyStageChoice(config, stage, choice);
 	const foundations = config.foundations;
-	if (preset === "auto") {
-		foundations.reglas = { dudas: "decidir", rendirse: "seguir", incierta: "repetir" };
+	if (preset !== "ask") {
+		foundations.reglas = { ...AUTO_RULES[preset] };
 		foundations.confirmar_apagado = true;
 		if (config.lifecycle) {
 			config.lifecycle.land.maxRisk = "high-despite-warnings";
@@ -128,8 +136,8 @@ function explicitRules(config: ProcessConfig): ProcessConfig {
 	return checked;
 }
 const same = (a: ProcessConfig, b: ProcessConfig) => JSON.stringify(explicitRules(a)) === JSON.stringify(explicitRules(b));
+const PRESETS: readonly ProcessPreset[] = ["auto", "end-to-end", "ask"];
 /** El camino vigente: el preset que no cambiaría nada. Si ninguno, mixed (va primero «Configurar en detalle»). */
 export function readPreset(config: ProcessConfig): ProcessPreset | "mixed" {
-	if (same(applyPreset(config, "auto"), config)) return "auto";
-	return same(applyPreset(config, "ask"), config) ? "ask" : "mixed";
+	return PRESETS.find((preset) => same(applyPreset(config, preset), config)) ?? "mixed";
 }

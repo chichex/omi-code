@@ -2,6 +2,7 @@
 // Sólo cambia disposiciones del ledger: Land sigue comprobando checks, reglas de GitHub y su propio permiso.
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { confirmLifecycleOperation, disposeLifecycleFinding, type EnabledLifecycle } from "../harness/lifecycle-state.ts";
+import { findingItem, itemizedDetail } from "../harness/autonomy.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 import { decideAlone } from "./development-autonomy.ts";
 import { enabledWork } from "./development-lifecycle.ts";
@@ -43,6 +44,8 @@ export async function deferRemaining(session: DevelopmentSession, ctx: Extension
 		for (const f of open) lifecycle = disposeLifecycleFinding(lifecycle, { findingId: f.id, subjectId: s.currentSubject, observationHash: f.observations.at(-1)!.hash, status: "deferred", evidenceIds: [], reason: `Al rendirse = seguir: ${why}; queda anotado en el PR`, at: session.now() });
 		return { ...saved, lifecycle };
 	});
-	const list = open.map((f) => `${f.id}: ${f.observations.at(-1)?.text.slice(0, 200) ?? ""}`).join(" · ") || "sin hallazgos abiertos";
-	await decideAlone(session, ctx, { brake: reason, rule: "rendirse", choice: "pasar a Land con los hallazgos que quedan anotados", detail: `${why}. ${list}` });
+	// Un ítem por hallazgo, con su nombre corto, severidad y una línea: el comentario del PR los muestra como lista.
+	const title = open.length === 1 ? "Queda 1 hallazgo anotado en el PR, para después del merge:" : `Quedan ${open.length} hallazgos anotados en el PR, para después del merge:`;
+	const detail = open.length ? itemizedDetail(`${why}.`, title, open.map(findingItem)) : `${why}; no quedaban hallazgos abiertos.`;
+	await decideAlone(session, ctx, { brake: reason, rule: "rendirse", choice: "pasar a Land con los hallazgos que quedan anotados", detail });
 }

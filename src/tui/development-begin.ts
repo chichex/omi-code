@@ -218,8 +218,9 @@ export async function beginDevelopment(ctx: ExtensionCommandContext, ticket: Beg
 		const creation = dialog(`Se crea un issue en ${repo} con el pedido de abajo. Se trae main de origin (sólo fast-forward) y se prepara un worktree desde main y una sesión nueva para explorar el código, sin volver a clasificar.`, ticket, `${shown(title)}\n\n${shown(body)}`);
 		const chosen = decision.kind === "needs-info";
 		// #115: un pedido ambiguo es una duda. Con Dudas = decidir solo, toma la recomendada (el harness, donde Explorar
-		// resuelve las dudas) y lo anota en el issue, que el PR cita como pedido.
-		const decided = chosen && decidesAlone(await options.rules?.(ctx) ?? LEGACY_RULES);
+		// resuelve las dudas) y lo anota en el issue, que el PR cita como pedido. Sin trabajo todavía no hay receta
+		// aprobada: «Preguntar hasta aprobar la receta» pregunta el destino.
+		const decided = chosen && decidesAlone(await options.rules?.(ctx) ?? LEGACY_RULES, false);
 		if (decided) ctx.ui.notify(`OMI decidió sola · Pedido ambiguo (Dudas: decidir solo): sigue por el harness; Explorar resuelve lo que falta.`, "info");
 		if (chosen && !decided) {
 			const destination = await chooseDestination(ctx, decision.questions, classification.triage.questions, creation, options.signal);

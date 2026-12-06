@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createWorkflow, transition } from "../src/harness/state.ts";
 import { parseWorkflow, sourceHash } from "../src/harness/model.ts";
-import { markAutonomyNoted, recordAutonomy } from "../src/harness/autonomy.ts";
+import { autonomyNotice, findingItem, itemizedDetail, markAutonomyNoted, recordAutonomy } from "../src/harness/autonomy.ts";
 import { renderWorkflowArtifact } from "../src/harness/pr-body.ts";
 import { autonomyComment, notePendingAutonomy } from "../src/tui/development-autonomy.ts";
+import { autonomyEntry } from "./helpers/autonomy.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Runner } from "../src/core/exec.ts";
 import type { WorkflowV2 } from "../src/harness/model.ts";
@@ -25,7 +26,53 @@ test("una decisión autónoma se registra una vez, valida el esquema y va a la v
 	assert.match(body, /## Decisiones que tomó OMI/);
 	assert.match(body, /Inferencia sin confirmar \(Dudas: decidir solo\): usar la opción recomendada/);
 	assert.equal(markAutonomyNoted(state, "autonomy:1").autonomy?.[0]?.noted, true);
-	assert.match(autonomyComment("autonomy:1", "<script>"), /^<!-- omi-development:autonomy id=autonomy:1 -->\n\*\*OMI decidió sola\*\* · &lt;script&gt;/);
+	// Markdown legible: el marcador en la primera línea, el prefijo que busca la dedup y qué pasó, la regla y el próximo paso.
+	assert.equal(autonomyComment(autonomyEntry("autonomy:1", "<script> con `npm test`")), [
+		"<!-- omi-development:autonomy id=autonomy:1 -->", "**OMI decidió sola** · Intentos agotados", "",
+		"- **Qué pasó:** &lt;script&gt; con `npm test`", "- **Regla aplicada:** «Al rendirse: seguir», de Foundations",
+		"- **Próximo paso:** pasar a Land con los hallazgos que quedan anotados"].join("\n"));
+});
+
+// Caso real del #124: el comentario era un párrafo de 2.000 caracteres con «review:<uuid>:<slug>: texto» unidos por « · »
+// y cortado a mitad de un ID. Ahora: un ítem por hallazgo, con su nombre corto, severidad y una línea; y «y N más».
+const ledger = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `review:97a8fb8b-662c-430e-b479-36e71c92bee4:hallazgo-${i + 1}`,
+	observations: [{ provider: "local", externalId: `hallazgo-${i + 1}`, severity: ["critical", "high", "medium", "low", "unknown"][i % 5]!, text: `En la confirmación de Land, cualquier estado de check distinto de success, failure o pending cae en \`unknown\` y se muestra como «? sin resultado». Antes se mostraba el valor crudo del check número ${i + 1}, que ahora se pierde.` }] }));
+test("el comentario con 10 hallazgos largos no corta ningún ID ni palabra, dice «y N más» y conserva el marcador", () => {
+	const detail = itemizedDetail("se agotaron las rondas de corrección.", "Quedan 10 hallazgos anotados en el PR, para después del merge:", ledger(10).map(findingItem));
+	assert.ok(detail.length <= 2000);
+	const state = recordAutonomy({ ...work(), phase: "pr" }, { brake: "rounds-exhausted", rule: "rendirse", choice: "pasar a Land con los hallazgos que quedan anotados", detail }, "2026-12-01T00:00:01Z");
+	parseWorkflow(JSON.stringify(state));
+	const entry = state.autonomy![0]!, comment = autonomyComment(entry), lines = comment.split("\n");
+	assert.equal(lines[0], "<!-- omi-development:autonomy id=autonomy:1 -->"); assert.match(lines[1]!, /^\*\*OMI decidió sola\*\* · /);
+	assert.equal(/^<!-- omi-development:autonomy id=(autonomy:\d+) -->/.exec(comment)?.[1], "autonomy:1", "el marcador de la dedup sigue coincidiendo");
+	assert.deepEqual(lines.slice(1, 8), ["**OMI decidió sola** · Intentos agotados", "", "- **Qué pasó:** se agotaron las rondas de corrección.",
+		"- **Regla aplicada:** «Al rendirse: seguir», de Foundations", "- **Próximo paso:** pasar a Land con los hallazgos que quedan anotados",
+		"- **Quedan 10 hallazgos anotados en el PR, para después del merge:**",
+		"  - hallazgo-1 · crítica · En la confirmación de Land, cualquier estado de check distinto de success, failure o pending cae en `unknown` y se muestra como «? sin resultado». Antes se mostraba el valor…"]);
+	const items = lines.filter((l) => l.startsWith("  - "));
+	assert.equal(items.length, 9); assert.equal(items.at(-1), "  - y 2 más");
+	assert.doesNotMatch(comment, /review:|97a8fb8b/, "sin el prefijo review:<uuid>:");
+	assert.deepEqual(items.slice(0, 8).map((l) => /^ {2}- (hallazgo-\d+) · (\S+(?: severidad)?) · /.exec(l)?.slice(1)), ledger(8).map((f) => [f.observations[0]!.externalId, { critical: "crítica", high: "alta", medium: "media", low: "baja", unknown: "sin severidad" }[f.observations[0]!.severity]]));
+	for (const [i, line] of items.slice(0, 8).entries()) {
+		// Lo visible es el comienzo del ítem, cortado justo antes de un espacio: ninguna palabra queda partida.
+		const shown = line.replace(/^ {2}- /, "").replace(/…$/, ""), full = findingItem(ledger(10)[i]!);
+		assert.ok(full.startsWith(shown) && full.charAt(shown.length) === " ", line);
+	}
+	// En la TUI, el mismo contenido en líneas de texto.
+	const notice = autonomyNotice(entry).split("\n");
+	assert.deepEqual(notice.slice(0, 4), ["OMI decidió sola · Intentos agotados (Al rendirse: seguir)", "Qué pasó: se agotaron las rondas de corrección.", "Próximo paso: pasar a Land con los hallazgos que quedan anotados", "Quedan 10 hallazgos anotados en el PR, para después del merge:"]);
+	assert.equal(notice.at(-1), "- y 2 más");
+});
+test("un hallazgo de GitHub se nombra por su comentario; el detalle viejo de una línea se sigue viendo como «qué pasó»", () => {
+	assert.equal(findingItem({ id: "review:op:501", observations: [{ provider: "github", externalId: "501", severity: "unknown", text: "Renombrar la variable" }] }), "comentario 501 · sin severidad · Renombrar la variable");
+	const old = autonomyEntry("autonomy:2", "se agotaron las rondas de corrección. review:97a8:land-check: texto · review:97a8:otro: más");
+	assert.match(autonomyComment(old), /^- \*\*Qué pasó:\*\* se agotaron las rondas de corrección\. review:97a8:land-check: texto · review:97a8:otro: más$/m);
+	assert.doesNotMatch(autonomyComment(old), /^ {2}- /m, "sin ítems no hay lista");
+});
+test("una decisión con ítems antes del PR va en su cuerpo como lista debajo de su línea", () => {
+	const detail = itemizedDetail("Se agotaron las vueltas con D o gates en rojo.", "Siguen en rojo:", ["`npm test`", "`npm run typecheck`"]);
+	const state = recordAutonomy(work(), { brake: "rounds-exhausted", rule: "rendirse", choice: "aceptar los D y gates en rojo y publicar", detail }, "2026-12-01T00:00:01Z");
+	assert.match(renderWorkflowArtifact(state), /^- Intentos agotados \(Al rendirse: seguir\): aceptar los D y gates en rojo y publicar\. Se agotaron las vueltas con D o gates en rojo\. Siguen en rojo:\n {2}- `npm test`\n {2}- `npm run typecheck`$/m);
 });
 
 // Review #118: el comentario de una decisión es idempotente. Antes de comentar se busca su marcador en el PR.
@@ -55,7 +102,7 @@ async function note(state: WorkflowV2, runner: Runner) {
 }
 test("notePendingAutonomy: si el comentario de la decisión ya está en el PR sólo la anota; sin leer el PR no comenta", async () => {
 	// autonomy:1 ya se publicó, pero anotarla en el estado falló (por ejemplo, un abort después del POST).
-	const already = github(() => ({ status: 200, body: [{ id: 1, body: `${autonomyComment("autonomy:1", "Intentos agotados")}`, user: { login: "omi" } }, { id: 2, body: "x".repeat(5000) }] }));
+	const already = github(() => ({ status: 200, body: [{ id: 1, body: `${autonomyComment(autonomyEntry("autonomy:1", "Intentos agotados"))}`, user: { login: "omi" } }, { id: 2, body: "x".repeat(5000) }] }));
 	const done = await note(prWith("rounds-exhausted", "human-required"), already.runner);
 	assert.equal(already.posts.length, 1, "no repite el comentario que ya está"); assert.match(already.posts[0]!, /^<!-- omi-development:autonomy id=autonomy:2 -->/);
 	assert.deepEqual(done.state.autonomy?.map((e) => e.noted), [true, true]);
@@ -66,7 +113,7 @@ test("notePendingAutonomy: si el comentario de la decisión ya está en el PR s�
 });
 // Review #118: los ids son predecibles. Si el marcador de otra cuenta contara, cualquiera taparía la nota de OMI.
 test("notePendingAutonomy: el marcador sólo cuenta si lo publicó la cuenta de gh; sin leer esa cuenta no comenta", async () => {
-	const forged = github(() => ({ status: 200, body: [{ id: 1, body: autonomyComment("autonomy:1", "Intentos agotados"), user: { login: "mallory" } }] }));
+	const forged = github(() => ({ status: 200, body: [{ id: 1, body: autonomyComment(autonomyEntry("autonomy:1", "Intentos agotados")), user: { login: "mallory" } }] }));
 	const done = await note(prWith("rounds-exhausted"), forged.runner);
 	assert.equal(forged.posts.length, 1, "mallory copió el marcador antes: OMI publica igual su nota");
 	assert.match(forged.posts[0]!, /^<!-- omi-development:autonomy id=autonomy:1 -->/);
@@ -74,7 +121,7 @@ test("notePendingAutonomy: el marcador sólo cuenta si lo publicó la cuenta de 
 	await note(prWith("rounds-exhausted"), forged.runner);
 	assert.equal(forged.reads.user, 1, "la cuenta se lee una vez por runner");
 	// «OMI» con mayúsculas: el login se compara sin distinguirlas.
-	const own = github(() => ({ status: 200, body: [{ id: 1, body: autonomyComment("autonomy:1", "Intentos agotados"), user: { login: "OMI" } }] }));
+	const own = github(() => ({ status: 200, body: [{ id: 1, body: autonomyComment(autonomyEntry("autonomy:1", "Intentos agotados")), user: { login: "OMI" } }] }));
 	await note(prWith("rounds-exhausted"), own.runner);
 	assert.deepEqual(own.posts, [], "el suyo sí cuenta: no lo repite");
 	const anonymous = github(() => ({ status: 200, body: [] }), () => ({ status: 401, body: { message: "Bad credentials" } }));
@@ -84,7 +131,7 @@ test("notePendingAutonomy: el marcador sólo cuenta si lo publicó la cuenta de 
 });
 // Review #118: con una cuenta de Enterprise Managed Users el login trae «_». Antes no se aceptaba y OMI no anotaba nada.
 test("notePendingAutonomy: con la cuenta «Ada_Acme» de gh reconoce su comentario de «ada_acme» y anota la decisión nueva", async () => {
-	const emu = github(() => ({ status: 200, body: [{ id: 1, body: autonomyComment("autonomy:1", "Intentos agotados"), user: { login: "ada_acme" } }] }), () => ({ status: 200, body: { login: "Ada_Acme" } }));
+	const emu = github(() => ({ status: 200, body: [{ id: 1, body: autonomyComment(autonomyEntry("autonomy:1", "Intentos agotados")), user: { login: "ada_acme" } }] }), () => ({ status: 200, body: { login: "Ada_Acme" } }));
 	const done = await note(prWith("rounds-exhausted", "human-required"), emu.runner);
 	assert.equal(emu.posts.length, 1, "no repite la suya"); assert.match(emu.posts[0]!, /^<!-- omi-development:autonomy id=autonomy:2 -->/);
 	assert.deepEqual(done.state.autonomy?.map((e) => e.noted), [true, true]); assert.deepEqual(done.notices, []);
