@@ -19,7 +19,7 @@ export async function extraRound(session: DevelopmentSession, ctx: ExtensionCont
 	if (state.maxRounds >= MAX_ROUNDS) throw new Error(`${TITLE}: el tope es de ${MAX_ROUNDS} vueltas; para seguir, /omi-work refresh.`);
 	const next = state.maxRounds + 1;
 	if (!(await session.confirm(ctx, TITLE, `Vuelta ${state.round} de ${state.maxRounds} → de ${next}: suma 1 retry. No borra evidencia, pasos ni aprobación; no acepta riesgos ni corrige nada. Tope: ${MAX_ROUNDS} vueltas.`))) return false;
-	session.emit(`Esperando motivo · ${TITLE}`, true);
+	session.emit(`Esperando motivo · ${TITLE}`, "person");
 	let reason: string | undefined;
 	const cancellation = AbortSignal.any([session.lifecycle.signal, ...(ctx.signal ? [ctx.signal] : [])]);
 	try { reason = await askReason(ctx, TITLE, cancellation); }

@@ -10,7 +10,7 @@ import { applyAttempts, applyCommands, applyGitHubReviewers, applyLandAllowance,
 import { composeProcessPerillas, describeProcess, processChanges, reviewerText } from "../src/harness/process-summary.ts";
 import { reviewBlock } from "../src/tui/development-process-review.ts";
 import type { ProcessFacts } from "../src/tui/development-process-draft.ts";
-import { LEGACY_RULES, operationRetries, processRules } from "../src/harness/process-rules.ts";
+import { decidesAlone, LEGACY_RULES, operationRetries, processRules, type DoubtRule } from "../src/harness/process-rules.ts";
 import { commandAuthorization } from "../src/harness/authorization.ts";
 import { createWorkflow } from "../src/harness/state.ts";
 import { sourceHash } from "../src/harness/model.ts";
@@ -46,6 +46,15 @@ test("sin reglas guardadas rige lo de siempre: preguntar, frenar y no repetir", 
 	assert.deepEqual(processRules(undefined), LEGACY_RULES);
 	assert.deepEqual(processRules(foundations()), LEGACY_RULES);
 	assert.deepEqual(readRules(applyRules(config(), { dudas: "decidir" })), { dudas: "decidir", rendirse: "frenar", incierta: "frenar", intentos: null });
+});
+
+test("Dudas por fase: decidir siempre decide, preguntar nunca y decidir_tras_receta sólo con la receta aprobada", () => {
+	const rules = (dudas: DoubtRule) => ({ ...LEGACY_RULES, dudas });
+	assert.deepEqual([decidesAlone(rules("decidir"), false), decidesAlone(rules("decidir"), true)], [true, true]);
+	assert.deepEqual([decidesAlone(rules("preguntar"), false), decidesAlone(rules("preguntar"), true)], [false, false]);
+	assert.deepEqual([decidesAlone(rules("decidir_tras_receta"), false), decidesAlone(rules("decidir_tras_receta"), true)], [false, true]);
+	assert.equal(decidesAlone(LEGACY_RULES, true), false, "un repo sin configurar pregunta como siempre");
+	assert.deepEqual(readRules(applyRules(config(), { dudas: "decidir_tras_receta" })).dudas, "decidir_tras_receta");
 });
 
 test("el mapeo de cada etapa a sus perillas, en los dos sentidos", () => {
@@ -109,6 +118,26 @@ test("Todo con tu sí fija lo contrario y vuelve a encender las reglas de comand
 	assert.equal(readLandAllowance(ask), "high-despite-warnings", "no toca qué puede mergear");
 	assert.equal(readPreset(ask), "ask");
 	assert.equal(readPreset(config()), "mixed", "un lifecycle por defecto está en manual: va primero Configurar en detalle");
+});
+
+// «De punta a punta»: Todo automático, pero pregunta las dudas hasta aprobar la receta y un blocker de security frena.
+test("De punta a punta es Todo automático con dudas por fase y rendirse salvo security; se lee como ese preset y no como otro", () => {
+	const before = config(foundations(), lifecycle(withShip));
+	const end = applyPreset(before, "end-to-end"), auto = applyPreset(before, "auto");
+	assert.deepEqual(Object.values(readAutonomy(end)), Array(7).fill("auto"));
+	assert.deepEqual(end.foundations.reglas, { dudas: "decidir_tras_receta", rendirse: "seguir_salvo_security", incierta: "repetir" });
+	assert.deepEqual({ ...end.foundations, reglas: null }, { ...auto.foundations, reglas: null }, "fuera de las reglas, lo mismo que Todo automático");
+	assert.deepEqual(end.lifecycle, auto.lifecycle);
+	assert.equal(readPreset(end), "end-to-end");
+	assert.equal(readPreset(auto), "auto", "Todo automático no se confunde con el nuevo");
+	assert.equal(readPreset(applyRules(end, { rendirse: "seguir" })), "mixed", "con una sola regla distinta es mixto");
+	assert.equal(readPreset(applyRules(auto, { dudas: "decidir_tras_receta" })), "mixed");
+	// Ida y vuelta por la KB: se guarda, se relee y sigue siendo el mismo preset.
+	const body = composeProcessPerillas(undefined, "app", end);
+	const parsed = parseFoundations(body, repo), stored = parseLifecycleConfig(body, repo);
+	assert.ok(parsed.status === "valid" && stored.status === "valid");
+	assert.equal(readPreset(processConfig(repo, parsed.block, stored.block)), "end-to-end");
+	assert.ok(processChanges(auto, end).includes("Autonomía · dudas: Decidir solo y anotarlo en el PR → Preguntar hasta aprobar la receta, decidir después"), processChanges(auto, end).join("\n"));
 });
 
 test("Intentos: un número para antes y después del PR, presupuesto derivado; hoy se lee 3 antes / 2 después, sin reintentos", () => {

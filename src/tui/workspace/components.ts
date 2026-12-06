@@ -31,17 +31,30 @@ export class ReadView implements Component {
 	private input: (data: string) => boolean;
 	private redraw: () => void;
 	private height: () => number;
-	constructor(getLines: (width: number) => string[], input: (data: string) => boolean, redraw: () => void, height: () => number) { this.getLines = getLines; this.input = input; this.redraw = redraw; this.height = height; }
+	/** Cuántas filas de arriba quedan fijas mientras el resto se desplaza (título, controles y contexto de lo que se mira). */
+	private pinned: (() => number) | undefined;
+	constructor(getLines: (width: number) => string[], input: (data: string) => boolean, redraw: () => void, height: () => number, pinned?: () => number) { this.getLines = getLines; this.input = input; this.redraw = redraw; this.height = height; this.pinned = pinned; }
 	handleInput(data: string): void {
 		if (this.input(data)) return;
 		if (matchesKey(data, "up")) this.offset = Math.max(0, this.offset - 1);
 		else if (matchesKey(data, "down")) this.offset++;
-		else if (matchesKey(data, "pageUp")) this.offset = Math.max(0, this.offset - 10);
-		else if (matchesKey(data, "pageDown")) this.offset += 10;
+		else if (matchesKey(data, "pageUp")) this.offset = Math.max(0, this.offset - this.page());
+		else if (matchesKey(data, "pageDown")) this.offset += this.page();
 		else if (matchesKey(data, "home")) this.offset = 0;
 		this.redraw();
 	}
+	/** Una página son 10 líneas, salvo que el cuerpo (la altura sin las filas fijas) sea más chico: así PgDn no saltea líneas sin mostrarlas. */
+	private page(): number {
+		const height = Math.max(1, this.height()); const pin = Math.max(0, Math.min(Math.floor(this.pinned?.() ?? 0), height - 1));
+		return Math.min(10, height - pin);
+	}
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined { if (event.type === "wheel") { this.offset = Math.max(0, this.offset + (event.wheelDelta ?? 0)); this.redraw(); return { handled: true }; } return undefined; }
-	render(width: number): string[] { const lines = this.getLines(width); const height = Math.max(1, this.height()); this.offset = Math.min(this.offset, Math.max(0, lines.length - height)); return lines.slice(this.offset, this.offset + height); }
+	/** Las filas fijas ceden: siempre queda al menos una fila de cuerpo, y nunca se fija más de lo que hay. */
+	render(width: number): string[] {
+		const lines = this.getLines(width); const height = Math.max(1, this.height());
+		const pin = Math.max(0, Math.min(Math.floor(this.pinned?.() ?? 0), height - 1, lines.length)); const body = height - pin;
+		this.offset = Math.min(this.offset, Math.max(0, lines.length - pin - body));
+		return [...lines.slice(0, pin), ...lines.slice(pin + this.offset, pin + this.offset + body)];
+	}
 	invalidate(): void {}
 }

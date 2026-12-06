@@ -61,6 +61,30 @@ for (const problem of ["unknown-rules", "missing-review", "dismissed", "changes-
  assert.equal(landReadiness(r, f, risk(r)).ready, false); assert.throws(() => prepareLand(r, f, risk(r), at));
 });
 
+// #122: el arrastre lleva un diferido a cada HEAD nuevo. El atajo por diferidos reemplaza la aprobación de la review
+// local/GHA que pidió cambios sobre ESTE HEAD; un diferido observado en otro no dice nada de la review actual.
+// Ej.: diferido en la ronda 1, la review del HEAD nuevo sin aprobar → Land no listo.
+test("#122: un diferido observado en un HEAD anterior no reemplaza la aprobación de la review local; uno del HEAD actual sí", () => {
+ const old = { id: "old", repo, number: 42, branch: "feat/work", base: "main", headSha: "e".repeat(40), baseSha: base, contentHash: "e".repeat(64), mergedSha: null };
+ const current = { id: "subject", repo, number: 42, branch: "feat/work", base: "main", headSha: head, baseSha: base, contentHash: fp, mergedSha: null };
+ for (const observedOn of ["old", "subject"] as const) {
+  const r = workflow(); assert.ok(r.lifecycle.status === "enabled"); let s = r.lifecycle; s.approvals = [];
+  if (observedOn === "old") {
+   s = life.bindLifecycleSubject(s, old, { id: "adopt-old", source: "person", at });
+   s = life.reserveLifecycleOperation(s, { id: "review0", key: "r0", kind: "review", subjectId: "old", targetId: null, correlationId: "review0", retryOf: null }, { id: "review0-decision", kind: "review", subjectId: "old", targetId: null, configHash: s.pinHash, source: "person", at }, "process", at);
+   s = life.confirmLifecycleOperation(s, { operationId: "review0", correlationId: "review0", subjectId: "old", targetId: null, externalId: "review0", verifiedSubjectId: "old", outcome: "succeeded", at });
+  }
+  const operationId = observedOn === "old" ? "review0" : "review1";
+  s = life.ingestLifecycleFinding(s, { id: "F0", provider: "local", externalId: "F0", operationId, subjectId: observedOn, text: "Renombrar la variable", severity: "low", resolved: false, outdated: false, at });
+  const hash = s.ledger[0]!.observations[0]!.hash, deferred = { findingId: "F0", observationHash: hash, status: "deferred", evidenceIds: [], reason: "Al rendirse = seguir; queda anotado en el PR", at };
+  if (observedOn === "old") { s = life.disposeLifecycleFinding(s, { ...deferred, subjectId: "old" }); s = life.bindLifecycleSubject(s, current, { id: "adopt", source: "person", at }); }
+  s = life.disposeLifecycleFinding(s, { ...deferred, subjectId: "subject" }); r.lifecycle = s;
+  const readiness = landReadiness(r, facts(), risk(r));
+  assert.equal(readiness.ready, observedOn === "subject", `${observedOn}: ${readiness.reasons.join("; ")}`);
+  if (observedOn === "old") assert.deepEqual(readiness.reasons, ["Lifecycle: review local/GHA actual no confirmada; no sustituye GitHub"]);
+ }
+});
+
 test("land.base aceptada limita el destino, incluso si el PR/sujeto anterior siguen siendo válidos", () => {
  const r = shipKnown(workflow("auto")); assert.ok(r.lifecycle.status === "enabled");
  const p = structuredClone(r.lifecycle.pins.at(-1)); assert.ok(p); p.accepted.block.land.base = "release"; p.accepted.blockHash = lifecycleHash(p.accepted.block); r.lifecycle = life.applyLifecyclePin(r.lifecycle, p);

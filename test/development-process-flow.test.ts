@@ -37,12 +37,12 @@ const lifecycle = (change: (block: LifecycleConfig) => void) => { const block = 
 const enterAll = (): string[] => Array(6).fill(KEYS.enter);
 
 test("process_flow: el camino vigente va primero; si es mixto, «Configurar en detalle» primero y sin marca", async () => {
-	const mixed = draftOf(), auto = { ...mixed, config: applyPreset(mixed.config, "auto") }, ask = { ...mixed, config: applyPreset(mixed.config, "ask") };
-	for (const [draft, first, tag] of [[mixed, "Configurar en detalle", ""], [auto, "Todo automático", " (actual)"], [ask, "Todo con tu sí", " (actual)"]] as const) {
+	const mixed = draftOf(), auto = { ...mixed, config: applyPreset(mixed.config, "auto") }, ask = { ...mixed, config: applyPreset(mixed.config, "ask") }, end = { ...mixed, config: applyPreset(mixed.config, "end-to-end") };
+	for (const [draft, first, tag] of [[mixed, "Configurar en detalle", ""], [auto, "Todo automático", " (actual)"], [ask, "Todo con tu sí", " (actual)"], [end, "De punta a punta", " (actual)"]] as const) {
 		const { ask: scripted, shown: screens } = scriptedAsk(() => [KEYS.esc]);
 		await assert.rejects(runProcessFlow({ before: draft, facts: factsOf(), ask: scripted, pending: [] }), FlowCancelled);
 		const options = screens[0]!.batch.questions[0]!.options.map((option) => option.label);
-		assert.equal(options[0], first); assert.equal(options.length, 3);
+		assert.equal(options[0], first); assert.equal(options.length, 4);
 		assert.ok(screens[0]!.screens[0]!.includes(`1. ${first}${tag}`), screens[0]!.screens[0]);
 	}
 });
@@ -58,6 +58,19 @@ test("process_flow: camino rápido f → 2 → 1 deja todo en automático y va d
 	const summary = shown[1]!.screens[0]!;
 	assert.match(summary, /Todo automático cambia esto:/); assert.match(summary, /Sin cambios: quién revisa, intentos, método, checks, destino de Ship y modelos\./);
 	assert.match(summary, /1\. Guardar[\s\S]*2\. Configurar en detalle[\s\S]*3\. No guardar/, "desde un camino rápido, la segunda opción es en detalle");
+});
+
+test("process_flow: «De punta a punta» va junto a «Todo automático» y su resumen dice qué cambia", async () => {
+	const before = draftOf();
+	const { result, shown } = await flow((screen, title) => isPath(screen) ? [optionKey(screen, /^De punta a punta/)] : isSummary(title) ? ["1"] : [KEYS.esc], before);
+	const labels = shown[0]!.batch.questions[0]!.options.map((option) => option.label);
+	assert.deepEqual(labels, ["Configurar en detalle", "Todo automático", "De punta a punta", "Todo con tu sí"]);
+	assert.equal(shown.length, 2, "el camino y el resumen: nada más");
+	const { draft, changes } = saved(result);
+	assert.deepEqual(draft.config, applyPreset(before.config, "end-to-end"));
+	assert.ok(changes.includes("Autonomía · dudas: Preguntarte → Preguntar hasta aprobar la receta, decidir después"), changes.join("\n"));
+	assert.ok(changes.includes("Autonomía · al rendirse: Frenar y preguntarte → Seguir, salvo un blocker de security"), changes.join("\n"));
+	assert.match(shown[1]!.screens[0]!, /De punta a punta cambia esto:/);
 });
 
 test("process_flow: desde el resumen de un camino rápido, «Configurar en detalle» recorre los bloques con esos valores", async () => {

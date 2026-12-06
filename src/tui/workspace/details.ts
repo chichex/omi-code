@@ -35,10 +35,10 @@ export function branchPrDetail(snapshot: { git: GitSnapshot | undefined; pr: Bra
 }
 
 export function actionsDetail(actions: Readonly<Record<ActionGroup, ActionState>>): InfoDetail {
-	return { title: "GitHub Actions", content: [notice("Estado de las ejecuciones de Actions; un ✓ no significa aprobación del PR."), "", ...ACTION_GROUPS.flatMap((group): ModalEntry[] => {
+	return { title: "GitHub Actions", content: [notice("Estado de las ejecuciones de Actions; un ✓ no significa aprobación del PR. La lateral junta en una fila las del mismo workflow, rama y título; acá está cada una."), "", ...ACTION_GROUPS.flatMap((group): ModalEntry[] => {
 		const state = actions[group.id];
 		return [section(group.label), ...(state.error ? [notice(state.error + (state.runs ? " · datos desactualizados" : ""), "warning")] : []),
-			...(state.runs?.flatMap((run) => [notice(`${run.name} · ${run.status} · ${run.conclusion || "sin conclusión"}`,
+			...(state.runs?.flatMap((run) => [notice(`${run.name}${run.branch ? ` · rama ${run.branch}` : ""} · ${run.status} · ${run.conclusion || "sin conclusión"}`,
 				run.status !== "completed" ? "warning" : run.conclusion === "success" ? "success" : ["failure", "timed_out", "startup_failure", "action_required"].includes(run.conclusion) ? "error" : "muted"), notice(run.createdAt), run.url]) ?? [notice("Sin datos")]), ""];
 	})], options: { color: "mdLink", subtitle: "GitHub · Claude reviews y releases" } };
 }

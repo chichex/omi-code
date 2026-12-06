@@ -50,8 +50,9 @@ export function landReadiness(original: unknown, observed: unknown, witness: unk
   const provider = config.review.provider, skipped = !!s.reviewSkips?.some(k => k.subjectId === subject.id);
   assertGitHubReviews(f, provider.kind === "github" ? provider.reviewers : [], f.protection.requiredReviewCount);
   lifecycleAssert(skipped || s.operations.some(o => o.kind === "review" && o.status === "confirmed" && o.receipt.outcome === "succeeded" && (o.receipt.verifiedSubjectId ?? o.subjectId) === subject.id), "falta Review inicial confirmada del SHA actual");
-  // Al rendirse = seguir (#115): con hallazgos diferidos y anotados, la Review que pidió cambios no frena Land.
-  const deferred = s.ledger.some(f => f.dispositions.at(-1)?.status === "deferred" && f.dispositions.at(-1)?.subjectId === subject.id);
+  // Al rendirse = seguir (#115): con hallazgos diferidos y anotados, la Review que pidió cambios no frena Land. Sólo los
+  // que esa Review observó en este HEAD: un diferido arrastrado de otro (#122) no dice nada de la Review actual.
+  const deferred = s.ledger.some(f => f.dispositions.at(-1)?.status === "deferred" && f.dispositions.at(-1)?.subjectId === subject.id && f.observations.at(-1)?.subjectId === subject.id);
   if (provider.kind !== "github") lifecycleAssert(deferred || skipped || s.approvals.some(a => a.subjectId === subject.id && a.provider === provider.kind && a.state === "approved"), "review local/GHA actual no confirmada; no sustituye GitHub");
   lifecycleAssert(!lifecycleFindingBlocks(s).length, "hay hallazgos pendientes/humano/evidencia obsoleta");
   for (const finding of f.findings.filter(x => x.body.trim())) lifecycleAssert(s.ledger.some(entry => {

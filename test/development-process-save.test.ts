@@ -9,6 +9,7 @@ import { parseFoundations, renderFoundationsBlock, STRICT_POLICY, type Foundatio
 import { foundationsDir, readTrust } from "../src/harness/foundations-trust.ts";
 import { lifecycleHash, parseLifecycleConfig, renderLifecycleBlock } from "../src/harness/lifecycle-config.ts";
 import { lifecycleTrustDir, readLifecycleTrust } from "../src/harness/lifecycle-trust.ts";
+import { processConfig, readPreset } from "../src/harness/process-config.ts";
 import { modelProfileStore } from "../src/tui/development-profile-store.ts";
 import { developmentFixture } from "./helpers/development.ts";
 import { inDetail, isSummary, quick } from "./helpers/foundations-guide.ts";
@@ -73,6 +74,21 @@ test("process_save: camino rápido f → Todo automático → Guardar, sin otras
 	assert.equal(lifecycle.block.land.mode, "auto"); assert.equal(lifecycle.block.land.maxRisk, "high-despite-warnings");
 	assert.deepEqual(lifecycle.block.review.provider, LIFECYCLE.review.provider, "no toca quién revisa");
 	assert.deepEqual((await f.local()).allowed, ["git log", "npm test"], "no toca lo local");
+});
+
+test("process_save: camino rápido «De punta a punta» guarda dudas por fase y rendirse salvo security, y se relee como ese preset", async (t) => {
+	const f = await configured(t);
+	f.uiControl.foundations = quick(/^De punta a punta/); await f.run("omi-foundations");
+	assert.equal(f.foundationsScreens.length, 2, "el camino y el resumen: nada más"); assert.equal(f.saves(), 1);
+	const stored = f.kb.documents.at(-1)!.cuerpo, foundations = parseFoundations(stored, REPO), lifecycle = parseLifecycleConfig(stored, REPO);
+	assert.ok(foundations.status === "valid" && lifecycle.status === "valid");
+	assert.deepEqual(foundations.block.reglas, { dudas: "decidir_tras_receta", rendirse: "seguir_salvo_security", incierta: "repetir" });
+	assert.deepEqual(foundations.block.politica, { arranque: "auto", receta: "auto", push_pr: "auto" });
+	assert.equal((await f.local()).foundations?.accepted?.block.reglas?.dudas, "decidir_tras_receta", "la aceptación local lleva el valor nuevo");
+	assert.equal(readPreset(processConfig(REPO, foundations.block, lifecycle.block)), "end-to-end");
+	// Al volver a abrir /omi-foundations, el camino vigente va primero.
+	f.uiControl.foundations = () => [KEYS.esc]; await f.run("omi-foundations");
+	assert.match(f.foundationsScreens.at(-1)?.[0] ?? "", /1\. De punta a punta \(actual\)/);
 });
 
 test("process_save: abrir, recorrer y salir con Esc o «No guardar» no escribe la KB, las aceptaciones ni lo local", async (t) => {

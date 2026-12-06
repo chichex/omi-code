@@ -53,7 +53,7 @@ export async function acceptRisk(session: DevelopmentSession, ctx: ExtensionCont
 	const cap = acceptedRiskCap(state);
 	if (cap) throw new Error(`${TITLE}: ${cap}.`);
 	const cancellation = AbortSignal.any([session.lifecycle.signal, ...(ctx.signal ? [ctx.signal] : [])]);
-	session.emit(`Esperando revisión · ${TITLE}`, true);
+	session.emit(`Esperando revisión · ${TITLE}`, "person");
 	let reason: string | undefined;
 	try {
 		if (!(await showApprovalReview(ctx, acceptRiskDocument(state, snapshot.head, snapshot.fingerprint, findings, review), cancellation))) return false;

@@ -20,8 +20,17 @@ export function processRules(block: FoundationsBlock | null | undefined): Proces
 }
 /** Vueltas (retry) antes del PR para un trabajo nuevo. */
 export const roundsBeforePr = (rules: ProcessRules): number => rules.intentos ?? LEGACY_ROUNDS_BEFORE_PR;
-/** ¿Decide sola ante una duda? Cuando sí, elige la opción recomendada y la anota en el PR. */
-export const decidesAlone = (rules: ProcessRules): boolean => rules.dudas === "decidir";
+/** ¿Decide sola ante una duda? Cuando sí, elige la opción recomendada y la anota en el PR. `approved`: la receta vigente
+ * está aprobada (isApproved). decidir decide siempre; preguntar, nunca; decidir_tras_receta, sólo con la receta aprobada.
+ * Ej.: con decidir_tras_receta, una inferencia de Resolver pregunta y un pause de Implementar se decide. */
+export function decidesAlone(rules: ProcessRules, approved: boolean): boolean {
+	switch (rules.dudas) {
+		case "decidir": return true;
+		case "preguntar": return false;
+		case "decidir_tras_receta": return approved;
+		default: { const unhandled: never = rules.dudas; throw new Error(`Dudas desconocida: ${String(unhandled)}`); }
+	}
+}
 /** ¿Sigue al quedarse sin intentos? `security`: lo que frena es un blocker de seguridad. */
 export function keepsGoing(rules: ProcessRules, security = false): boolean {
 	return rules.rendirse === "seguir" || rules.rendirse === "seguir_salvo_security" && !security;

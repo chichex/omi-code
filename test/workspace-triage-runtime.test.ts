@@ -44,7 +44,7 @@ def run():
     wait('recarga', lambda: painted('Wait for the current response', m) or (exists('TRIAGE_RELOADED') and painted('Reloaded', m)))
     if painted('Wait for the current response', m): fail('Pi rechazó /reload: el agente seguía respondiendo')
     m = mark(); send(b'\x1b[50;5u')
-    wait('issues tras recarga', lambda: painted('[issue-42]', m))
+    wait('issues tras recarga', lambda: painted('Listo para retomar', m))
     m = mark(); send(b'\r')
     wait('detalle del worktree', lambda: opened('retomar trabajo', m))
     m = mark(); send(b'\x1b')
@@ -59,7 +59,7 @@ const resumeRun = String.raw`
 def run():
     wait('chat', lambda: painted('Enter enviar'))
     m = mark(); send(b'\x1b[50;5u')
-    wait('issues', lambda: painted('[issue-42]', m) and painted('[Fix]', m))
+    wait('issues', lambda: painted('Listo para retomar', m))
     m = mark(); send(b'\r')
     wait('detalle', lambda: opened('retomar trabajo', m))
     # Haber abierto el detalle no debe reemplazar la sesión de main.

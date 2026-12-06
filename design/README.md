@@ -4,6 +4,8 @@
 
 La maqueta usa restricciones de terminal: una sola celda monospace, filas enteras y marcos de caracteres. Los controles de revisión del navegador no forman parte de OMI.
 
+El lenguaje visual de legibilidad (#122: estados, permisos y tipos de cambio con símbolo, texto y color) lo define el runtime y se describe en **Lenguaje visual común · contrato del runtime**. El HTML **no lo simula**: no se actualizó para esta iniciativa y no es evidencia de ella; lo valida la suite con los renderers reales.
+
 ## Abrir
 
 Abrí `omi-code-preview.html` directamente en el navegador. No requiere dependencias, instalación, servidor, red, fuentes externas ni build.
@@ -45,6 +47,52 @@ El runtime agrega **6 · Progreso**, accesible por Ctrl 6, pestaña/clic, paleta
 El bloque lateral **PROGRESO · #N** reemplaza Issue activo y respeta su preferencia de visibilidad. Con altura suficiente muestra todas las etapas; al compactar conserva los otros bloques, bloqueo y contadores e indica **Ctrl6** para consultar la pantalla completa, sin scroll lateral ni quitar paneles inferiores. Clic y `/omi-progress` conservan el detalle. Ocultar la lateral no impide abrir la pantalla 6.
 
 El HTML revisión 03 conserva los cinco escenarios/vistas anteriores y **no simula el nuevo proceso**: este contrato describe la ampliación del runtime, no afirma paridad visual nueva ni mantiene otro catálogo de etapas en JavaScript. La validación automática usa el renderer real con temas claro/oscuro, resize y panes estrechos; no sustituye una revisión humana en terminal.
+
+## Lenguaje visual común · contrato del runtime
+
+La TUI se lee como un panel de estado de terminal: primero el estado y lo que requiere atención, después la siguiente acción o las teclas y al final el detalle técnico, que sigue a la vista. **El color nunca es la única señal**: cada estado lleva símbolo, texto y color, y se lee igual en un terminal sin color. El mismo estado usa el mismo color en todas las vistas y en los temas claro y oscuro. Una sola grilla monospace; no hay chips, barras gráficas ni fondos por sección.
+
+**Estados** (`src/tui/workspace/semantics.ts`). Cargado, vacío, en espera, desactualizado, desconocido, no aplica, bloqueo y fallo no se confunden:
+
+| Símbolo y texto | Color | Significa |
+| --- | --- | --- |
+| `✓ ok` | éxito | Observado y correcto. Un check de Actions no es una aprobación. |
+| `● en curso` | acento | Hay actividad real en este momento. |
+| `◷ en espera` | advertencia | Espera algo, sin fallar. |
+| `△ requiere atención` | advertencia | Conviene mirarlo; no bloquea por sí solo. |
+| `■ bloqueado` | error | No puede seguir hasta que se resuelva. |
+| `✗ falló` | error | Un fallo observado. Nunca se esconde dentro de un grupo exitoso. |
+| `↻ desactualizado` | advertencia | El dato es una lectura anterior; no se presenta como vigente. |
+| `? desconocido` | apagado | No se sabe. No se infiere un éxito ni un avance. |
+| `· vacío` | tenue | Se consultó y no hay nada. |
+| `– no aplica` | tenue | No corresponde en este contexto. |
+| `… consultando` | apagado | Todavía se está leyendo. |
+
+**Permisos** (quién decide un efecto). Un permiso no es un estado y no reutiliza sus símbolos:
+
+| Símbolo y texto | Significa |
+| --- | --- |
+| `◆ requiere confirmación` | Pide tu sí antes del efecto. |
+| `▶ automático` | Sigue sin preguntar, dentro de lo que la política permite. |
+| `○ manual` | Espera tu comando. |
+| `– no aplica` | No corresponde. |
+
+**Tipos de cambio** en Cambios, con letra y texto: `N nuevo`, `M modificado`, `E eliminado`, `R renombrado`, `C copiado`, `T tipo`, `! conflicto` y `? desconocido`. La fila seleccionada se resalta con el acento; la letra y el texto siguen diciendo el tipo.
+
+### Por pantalla
+
+- **OMI:** de arriba abajo, **FALTA CONFIGURAR**, **PROYECTO OMI**, **FOUNDATIONS** (un permiso por acción: Arranque, Receta y Push + PR draft), **LIFECYCLE** (Review, Fix, Land y Ship, cada uno con su permiso), **CONTINUIDAD**, **DETALLE TÉCNICO** y **OPERACIONES OMI**. **Push + PR draft no incluye merge.** Continuar automáticamente no autoriza efectos: la continuidad no concede ningún permiso. Si la KB tiene una revisión del lifecycle sin aceptar en esta máquina, LIFECYCLE avisa antes de sus filas que esos permisos todavía no rigen. Hashes, origen, workflow, modelo, destinos y presupuesto están en el detalle técnico, a la vista. Un proyecto OMI sin vincular es opcional y se dice una vez.
+- **Lateral:** el bloque OMI dice **Sin vincular (opcional)** una sola vez, sin tono de error ni fila de relleno. Las corridas de Actions del mismo workflow, rama y título se agrupan en una fila con su conteo (`×3 ✓2 ✗1`); sin rama comprobada no se agrupan. Cada corrida sigue en el detalle. Los bloques vacíos no ocupan filas de relleno y sus preferencias siguen en **Personalizar lateral**.
+- **Progreso:** arriba la etapa actual, la actividad, el bloqueo y, sólo si el harness lo informa, **Requiere tu intervención · depende de la persona**. Después, una fila por etapa; **Previsto** y **Real** quedan en un segundo nivel. No se infiere avance, intervención ni checks. Sigue siendo de sólo lectura.
+- **Issues y PRs:** el título lleva el ancho; a la derecha, el estado accionable (`✓ Listo para retomar`, `◷ Pendiente`, `△ Revisar`, `? Registro no disponible`, `· Sin triage`, `◷ Borrador`). El estado no se corta: si no entra, queda su símbolo. Tipo, worktree y autor están en el detalle.
+- **Cambios:** agrupa los archivos por carpeta, con su conteo; el tipo va con letra y texto y los contadores `+líneas −líneas` a la derecha. En el diff quedan fijos el título, los controles y el archivo que se mira: el archivo queda fijo arriba mientras se recorre.
+- **Perfiles:** antes de la grilla, el perfil de **Esta sesión**, el del **Trabajo activo** y el **Predeterminado**, con una línea si difieren. En ancho reducido se muestra un perfil legible y ← → recorren los demás. Editar, guardar y cancelar no cambian.
+- **Chat:** los resúmenes plegables muestran el resultado observado con símbolo y color; un fallo se pinta como tal y el comando, la salida y los mensajes completos siguen al expandir.
+- **Confirmaciones:** el texto empieza por el efecto y el destino, sigue con la identidad exacta (por ejemplo, el SHA completo) y los checks relevantes (en Land, también las reviews), y deja las advertencias al final, con `△`. El título nombra el efecto: «Mergear PR #N a `base`» en `omi_pr_merge` y «Mergear el PR #N» en Land (`/omi-work land`), que da la base en la primera línea («Integra el PR #N en `base` con squash…»). Un check sin terminar se muestra `● corriendo`, uno que falló (también error, cancelado o vencido) `✗ falló` y uno sin resultado `? sin resultado`, que nunca cuenta como ok. Los diálogos nativos, los permisos y la aprobación no cambian: el orden del texto no habilita ni exige nada nuevo.
+
+### Validación
+
+La suite prueba los renderers reales, no este HTML: cada vista en tema claro y oscuro, a **132 × 40** y a **80 × 24**, con y sin lateral, con textos largos, controles, foco, scroll, clic y atajos. En alto o ancho reducido se oculta primero el detalle secundario y se conservan el estado, el contexto de la selección y los controles. No sustituye una revisión humana en terminal.
 
 ## Qué revisar
 

@@ -24,7 +24,8 @@ import { findingItem, itemizedDetail } from "../harness/autonomy.ts";
 import { decidesAlone } from "../harness/process-rules.ts";
 export { reconcilePendingPush };
 
-const pending = (s: EnabledLifecycle) => s.ledger.filter(f => {
+/** Los hallazgos que /omi-work fix agrupa: sin una disposición del HEAD actual que los cierre. */
+export const pending = (s: EnabledLifecycle) => s.ledger.filter(f => {
 	const o = f.observations.at(-1), d = f.dispositions.at(-1);
 	return !(d && o && d.subjectId === s.currentSubject && d.observationHash === o.hash && d.observationSequence === f.observations.length && ["corrected", "refuted-with-evidence", "deferred"].includes(d.status));
 });
@@ -95,10 +96,11 @@ async function startRound(session: DevelopmentSession, ctx: ExtensionContext, st
 	// Los ids completos (review:<uuid>:<slug>) no entraban en choice y se cortaban: van como ítems con su nombre corto.
 	if (decided && doubt) await decideAlone(session, ctx, { brake: "correction-scope", rule: "dudas", choice: `corregir ${current.length === 1 ? "el hallazgo" : `los ${current.length} hallazgos`} en el mismo PR`, detail: itemizedDetail(doubt.reason, "Hallazgos de la ronda:", current.map(findingItem)) });
 }
-/** Dudas = decidir solo: la autoridad firmada de esa regla. Preguntarte: sin autoridad (pregunta «Corregir»). */
+/** Dudas = decidir solo: la autoridad firmada de esa regla. Preguntarte: sin autoridad (pregunta «Corregir»).
+ * Es una ronda post-PR, con la receta ya aprobada: decidir_tras_receta también decide. */
 async function correctionDoubt(session: DevelopmentSession, ctx: ExtensionContext, state: WorkflowV2, s: EnabledLifecycle, findings: string[], reason: string): Promise<{ reason: string; authority: string | null }> {
 	const policy = await session.foundations.policy(ctx, state), rules = await session.foundations.rules(ctx, state);
-	if (!decidesAlone(rules)) return { reason, authority: null };
+	if (!decidesAlone(rules, true)) return { reason, authority: null };
 	return { reason, authority: createHash("sha256").update(JSON.stringify({ authority: "dudas-decidir-v1", repo: s.root.repo, pin: s.pinHash, foundations: policy.hash, findings, recipe: recipeApprovalHash(state) })).digest("hex") };
 }
 // El sí de la persona acepta el riesgo de la receta: que lo vea antes de darlo.

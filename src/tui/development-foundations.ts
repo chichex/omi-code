@@ -146,21 +146,38 @@ function previewPin({ reading, local }: FoundationsPreview): FoundationsPin {
 	return accepted ? { version: 2, origin: "local", block: accepted.block, hash: accepted.blockHash, docId: accepted.docId, author: accepted.author, date: accepted.date, notice: "", reading } : defaultPin(reading, "");
 }
 const sentence = (value: string) => `${value.charAt(0).toUpperCase()}${value.slice(1)}`;
-/** Para la pantalla OMI: origen, cada política con lo que hace, todos los patrones, el aviso y el motivo. Sin I/O. */
-export function foundationsDetail(pin: FoundationsPin | undefined, preview?: FoundationsPreview): string[] {
+/** Una política como la ve la pantalla OMI: qué punto, si pregunta o sigue sola y qué significa (sin punto final). */
+export interface FoundationsPolicyRow { point: PolicyPoint; label: string; mode: "ask" | "auto"; text: string }
+/** Lo que muestra la pantalla OMI, separado por importancia: las políticas y lo que las acompaña, y aparte el origen. Sin I/O. */
+export interface FoundationsView {
+	policies: FoundationsPolicyRow[]; rules: string[]; notice: string | null; motive: string | null; latest: string | null; allowed: string[];
+	/** Origen, revisión, perillas y autor: detalle técnico. */
+	origin: string;
+	/** La política ya está fija en esta sesión (hay pin) o se fijará al empezar un trabajo. */
+	current: boolean;
+}
+export function foundationsView(pin: FoundationsPin | undefined, preview?: FoundationsPreview): FoundationsView | undefined {
 	const shown = pin ? safePin(pin) : preview ? previewPin(preview) : undefined;
-	if (!shown) return ["Todavía no se leyó de la KB: se lee al abrir la sesión."];
+	if (!shown) return undefined;
 	const block = acceptedBlock(shown); const policy = block?.politica ?? DEFAULT_POLICY;
 	// El pin queda fijo en la sesión: una revisión nueva de la KB vale desde la próxima.
 	const latest = pin && preview?.reading.kind === "valid" && preview.reading.hash !== shown.hash ? preview.reading.hash : null;
+	return {
+		policies: POINTS.map((point) => ({ point, label: sentence(POLICY_LABELS[point]), mode: policy[point], text: sentence(policy[point] === "auto" ? AUTO_WARNINGS[point] : ASK_HELP[point]) })),
+		rules: rulesLines(block), notice: shown.notice ? visibleText(shown.notice) : null, motive: preview?.motive ? visibleText(preview.motive) : null,
+		latest: latest ? `En la KB hay otra revisión (${latest.slice(0, 8)}): vale desde la próxima sesión.` : null,
+		allowed: (preview?.allowed ?? []).map((prefix) => visibleText(prefixLabel(prefix))), origin: visibleText(origin(shown)), current: !!pin,
+	};
+}
+/** Para /omi-work y los tests: origen, cada política con lo que hace, todos los patrones, el aviso y el motivo, en líneas. Sin I/O. */
+export function foundationsDetail(pin: FoundationsPin | undefined, preview?: FoundationsPreview): string[] {
+	const view = foundationsView(pin, preview);
+	if (!view) return ["Todavía no se leyó de la KB: se lee al abrir la sesión."];
 	return [
-		visibleText(`Origen: ${origin(shown)}`), pin ? "Vigente en esta sesión." : "Se fija en esta sesión al empezar un trabajo.",
-		...POINTS.map((point) => `${sentence(POLICY_LABELS[point])}: ${policy[point]}. ${sentence(policy[point] === "auto" ? AUTO_WARNINGS[point] : ASK_HELP[point])}.`),
-		...rulesLines(block),
-		...(shown.notice ? [visibleText(`Aviso: ${shown.notice}`)] : []),
-		...(preview?.motive ? [visibleText(`Motivo: ${preview.motive}`)] : []),
-		...(latest ? [`En la KB hay otra revisión (${latest.slice(0, 8)}): vale desde la próxima sesión.`] : []),
-		...(preview?.allowed?.length ? ["No vuelven a preguntar en este repo, en esta máquina:", ...preview.allowed.map((prefix) => visibleText(`  ${prefixLabel(prefix)}`)), "Quitar: /omi-foundations (Comandos)"] : []),
+		`Origen: ${view.origin}`, view.current ? "Vigente en esta sesión." : "Se fija en esta sesión al empezar un trabajo.",
+		...view.policies.map((row) => `${row.label}: ${row.mode}. ${row.text}.`), ...view.rules,
+		...(view.notice ? [`Aviso: ${view.notice}`] : []), ...(view.motive ? [`Motivo: ${view.motive}`] : []), ...(view.latest ? [view.latest] : []),
+		...(view.allowed.length ? ["No vuelven a preguntar en este repo, en esta máquina:", ...view.allowed.map((prefix) => `  ${prefix}`), "Quitar: /omi-foundations (Comandos)"] : []),
 	];
 }
 interface Entry { reading: Promise<FoundationsReading>; generation?: number; pin?: FoundationsPin | undefined; deciding?: Promise<FoundationsPin> | undefined; triage?: Promise<TriagePolicyPin> }

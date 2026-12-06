@@ -80,6 +80,16 @@ test("development_begin needs-info con Dudas = decidir solo: va al harness sin p
 	assert.ok(f.current().notices.some((notice) => /OMI decidió sola · Pedido ambiguo/.test(notice)));
 });
 
+// Dudas por fase: el arranque es antes de toda receta, así que «Preguntar hasta aprobar la receta» pregunta el destino.
+test("development_begin needs-info con Dudas = decidir_tras_receta: pregunta el destino como preguntarte", async (t) => {
+	const f = await beginFixture(t, { foundations: { arranque: "auto", receta: "auto", push_pr: "auto" }, foundationsExtra: { reglas: { dudas: "decidir_tras_receta", rendirse: "frenar", incierta: "frenar" } } });
+	f.remote.requestClassify = JSON.stringify(undecided); f.remote.choose = "Seguir en el chat";
+	await f.ask(request);
+	assert.equal(f.asked.length, 1, "la persona ve la pregunta del destino");
+	assert.deepEqual(f.remote.created, []);
+	assert.ok(!f.current().notices.some((notice) => /OMI decidió sola/.test(notice)));
+});
+
 for (const [name, mode] of [["cancelar la pregunta", "tui"], ["sin TUI (RPC)", "rpc"]] as const) test(`development_begin needs-info: ${name} vuelve al chat con lo que falta, sin crear nada`, async (t) => {
 	const f = await beginFixture(t, { foundations: ASK_ALL, mode }); f.remote.requestClassify = JSON.stringify(undecided);
 	await f.ask(request);
