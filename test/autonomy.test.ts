@@ -94,9 +94,9 @@ function github(comments: () => Reply, account: () => Reply = () => ({ status: 2
 	} };
 	return { posts, runner, reads };
 }
-async function note(state: WorkflowV2, runner: Runner) {
+async function note(state: WorkflowV2, runner: Runner, commentTimeoutMs?: number) {
 	const notices: string[] = [];
-	const session = { current: () => state, offline: false, githubRunner: runner, runner, lifecycle: { signal: AbortSignal.timeout(5000) }, update: async (_ctx: unknown, change: (s: WorkflowV2) => WorkflowV2) => (state = change(state)) } as unknown as DevelopmentSession;
+	const session = { current: () => state, offline: false, githubRunner: runner, runner, lifecycle: { signal: AbortSignal.timeout(5000) }, ...(commentTimeoutMs ? { commentTimeoutMs } : {}), update: async (_ctx: unknown, change: (s: WorkflowV2) => WorkflowV2) => (state = change(state)) } as unknown as DevelopmentSession;
 	await notePendingAutonomy(session, { ui: { notify: (message: string) => { notices.push(message); } } } as unknown as ExtensionContext);
 	return { state, notices };
 }
@@ -128,6 +128,20 @@ test("notePendingAutonomy: el marcador sólo cuenta si lo publicó la cuenta de 
 	const kept = await note(prWith("rounds-exhausted"), anonymous.runner);
 	assert.deepEqual(anonymous.posts, [], "sin saber con qué cuenta comenta, no comenta: no duplica");
 	assert.equal(kept.state.autonomy?.[0]?.noted, undefined); assert.match(kept.notices.join("\n"), /No se pudo anotar en el PR #8/);
+});
+// Un `gh api` colgado al comentar no traba la cadena hasta cerrar la sesión: el POST tiene plazo (15 s; acá 50 ms). Vencido,
+// es un fallo más: avisa y la decisión queda pendiente. Ej.: antes esperaba al signal de la sesión (acá, 5 s).
+test("notePendingAutonomy: un POST que nunca responde vence el plazo, avisa y deja la decisión pendiente", { timeout: 15_000 }, async () => {
+	const reads = github(() => ({ status: 200, body: [] }));
+	let post: AbortSignal | undefined;
+	const hung: Runner = { run: (command, args, options) => args[args.indexOf("--method") + 1] !== "POST" ? reads.runner.run(command, args, options)
+		: new Promise((_resolve, reject) => { const signal = options?.signal; post = signal; signal?.addEventListener("abort", () => reject(signal.reason), { once: true }); }) };
+	const started = Date.now();
+	const kept = await note(prWith("rounds-exhausted"), hung, 50);
+	assert.ok(Date.now() - started < 2000, `volvió en el plazo: ${Date.now() - started} ms`);
+	assert.equal(post?.aborted, true, "el plazo aborta el POST: processRunner mata el gh colgado");
+	assert.equal(kept.state.autonomy?.[0]?.noted, undefined, "queda pendiente para la próxima decisión");
+	assert.match(kept.notices.join("\n"), /No se pudo anotar en el PR #8 lo que decidió OMI/);
 });
 // Review #118: con una cuenta de Enterprise Managed Users el login trae «_». Antes no se aceptaba y OMI no anotaba nada.
 test("notePendingAutonomy: con la cuenta «Ada_Acme» de gh reconoce su comentario de «ada_acme» y anota la decisión nueva", async () => {

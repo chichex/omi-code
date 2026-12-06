@@ -69,10 +69,10 @@ function passingGhaReview(checkout: Parameters<typeof persistGhaReviewRequest>[0
 /** Todo automático con Review por GHA: ningún comentario de GitHub es hallazgo. ada aprueba el HEAD, como pide la rama.
  * `onReview` corre con el id de cada operación Review antes de leer su run; por ejemplo, para sembrar un comentario con su marcador.
  * `onLandPoll` corre en cada sondeo de la espera de Land (#128), con un reloj falso: cada sondeo avanza 20 s sin dormir. */
-async function allAutoWithGha(t: Parameters<typeof continuityFixture>[0], findings: ArtifactFinding[] = [], hooks: { onReview?: (operationId: string) => void; onLandPoll?: (poll: number) => void } = {}) {
+async function allAutoWithGha(t: Parameters<typeof continuityFixture>[0], findings: ArtifactFinding[] = [], hooks: { onReview?: (operationId: string) => void; onLandPoll?: (poll: number) => void; commentTimeoutMs?: number } = {}) {
  let ports: LifecyclePorts["ghaReview"], clock = 0, polls = 0;
  const landWait: LifecyclePorts["landWait"] = { pollMs: 20_000, limitMs: 30 * 60_000, now: () => clock, sleep: async (ms, signal) => { signal.throwIfAborted(); clock += ms; hooks.onLandPoll?.(++polls); } };
- const fixture = await continuityFixture(t, { historical: true, rules, lifecycle: { monotonic: () => clock, landWait, ghaReview: (state, id) => { hooks.onReview?.(id); return ports?.(state, id); } }, change: block => {
+ const fixture = await continuityFixture(t, { historical: true, rules, ...(hooks.commentTimeoutMs ? { commentTimeoutMs: hooks.commentTimeoutMs } : {}), lifecycle: { monotonic: () => clock, landWait, ghaReview: (state, id) => { hooks.onReview?.(id); return ports?.(state, id); } }, change: block => {
   allAuto(block); block.review.provider = { kind: "gha", workflow: "claude-review.yml", ref: "main", contract: "omi-review-v1" };
  } });
  ports = passingGhaReview(fixture.f.checkout, findings);
@@ -127,6 +127,19 @@ for (const failure of ["el POST falla", "el POST sale pero se pierde la respuest
  assert.equal(gh.pull.merged, true, "un fallo al anotar no corta la cadena");
  assert.ok(f.messages.some(m => /^No se pudo anotar en el PR #42 la Review 1 de OMI/.test(m)), f.messages.join("\n"));
  assert.equal(reviewNotes(gh).length, failure === "no se puede leer la cuenta" ? 0 : 1, "sin leer el PR no comenta; si puede, Land lo publica una vez");
+});
+
+// Un `gh api` colgado al publicar el comentario de la Review no traba la cadena hasta cerrar la sesión: cada POST tiene
+// plazo (15 s; acá 50 ms). Vencido, es un fallo más: avisa y sigue. Ej.: la Review y el reintento de Land vencen y Land mergea.
+test("D · el POST del comentario de la Review nunca responde: vence el plazo, avisa y Land mergea", { timeout: 30_000 }, async t => {
+ const { f, gh } = await allAutoWithGha(t, [artifactFinding("L1", "low", "Renombrar la variable")], { commentTimeoutMs: 50 });
+ const handle = gh.handle; let hung = 0;
+ gh.handle = (args, input) => args.includes("POST") && REVIEW_MARKER.test(String(JSON.parse(input ?? "{}").body ?? "")) ? (hung++, { stdout: "", hang: true }) : handle(args, input);
+ await f.command("adopt");
+ assert.equal(hung, 2, "la Review y el reintento de Land: cada uno vence y la cadena sigue");
+ assert.equal(f.messages.filter(m => /^No se pudo anotar en el PR #42 la Review 1 de OMI \(GitHub no confirmó el comentario\)\./.test(m)).length, 2, f.messages.join("\n"));
+ assert.equal(reviewNotes(gh).length, 0);
+ assert.equal(gh.pull.merged, true, "un POST colgado no traba Land");
 });
 
 // D con la espera de Land (#128): el reintento del comentario va antes de esperar el CI. Ej.: la Review no pudo publicarlo

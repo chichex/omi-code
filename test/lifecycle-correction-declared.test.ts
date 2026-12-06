@@ -26,8 +26,8 @@ function localReview({ f }: Fixture, findings: { id: string; severity: string; m
  } }));
 }
 type Rules = { dudas: "preguntar" | "decidir" | "decidir_tras_receta"; rendirse: "frenar" | "seguir" | "seguir_salvo_security"; incierta: "frenar" };
-async function round(t: Parameters<typeof continuityFixture>[0], change: (block: LifecycleConfig) => void, rules?: Rules): Promise<Fixture> {
- return continuityFixture(t, { historical: true, foundations: AUTO, ...(rules ? { rules } : {}), change: block => { block.review.mode = "auto"; block.corrections.mode = "ask"; change(block); } });
+async function round(t: Parameters<typeof continuityFixture>[0], change: (block: LifecycleConfig) => void, rules?: Rules, commentTimeoutMs?: number): Promise<Fixture> {
+ return continuityFixture(t, { historical: true, foundations: AUTO, ...(rules ? { rules } : {}), ...(commentTimeoutMs ? { commentTimeoutMs } : {}), change: block => { block.review.mode = "auto"; block.corrections.mode = "ask"; change(block); } });
 }
 const refutedNotes = ({ gh }: Fixture) => gh.notes.filter(n => n.startsWith("<!-- omi-development:refuted id=correction:"));
 const autonomyNotes = ({ gh }: Fixture) => gh.notes.filter(n => n.startsWith("<!-- omi-development:autonomy"));
@@ -70,8 +70,8 @@ test("findings fuera de una ronda post-PR se rechaza: no hay hallazgos que decla
 
 /** Review local con Land y la cadena en auto, y main sin reviews humanas requeridas: lo único que puede frenar el merge son
  * los hallazgos. Es el caso de la revisión adversarial de PR-BC2. */
-async function landsAlone(t: Parameters<typeof continuityFixture>[0], rules: Rules, findings: { id: string; severity: string; message: string }[]): Promise<Fixture> {
- const fixture = await round(t, block => { block.review.provider = { kind: "local" }; block.continuity = { ...autoContinuity }; block.land.mode = "auto"; }, rules);
+async function landsAlone(t: Parameters<typeof continuityFixture>[0], rules: Rules, findings: { id: string; severity: string; message: string }[], commentTimeoutMs?: number): Promise<Fixture> {
+ const fixture = await round(t, block => { block.review.provider = { kind: "local" }; block.continuity = { ...autoContinuity }; block.land.mode = "auto"; }, rules, commentTimeoutMs);
  localReview(fixture, findings); withoutRequiredReviews(fixture);
  return fixture;
 }
@@ -108,6 +108,21 @@ test("Al rendirse = seguir_salvo_security: refutar todo cierra la ronda sin comm
  assert.ok(note && !extra.length, "una sola nota de lo refutado");
  assert.match(note, /Hallazgos refutados · ronda 1/); assert.ok(note.includes("value.cjs ya devuelve 2"), "con el motivo");
  assert.match(note, /Falta cubrir el valor 3/); assert.match(note, /medium · diferido/); assert.match(note, /high · diferido/);
+});
+
+// Un `gh api` colgado al publicar la nota de lo refutado no traba la cadena: el POST tiene plazo (15 s; acá 50 ms) y,
+// vencido, es un fallo más: avisa, cada motivo queda en el estado y la cadena sigue a Land.
+test("la nota de lo refutado con un POST que nunca responde: vence el plazo, avisa y la cadena sigue a Land", { timeout: 30_000 }, async t => {
+ const fixture = await landsAlone(t, { dudas: "preguntar", rendirse: "seguir_salvo_security", incierta: "frenar" }, [{ id: "F1", severity: "medium", message: "Falta cubrir el valor 3" }], 50);
+ const { f, gh } = fixture, handle = gh.handle; let hung = 0;
+ gh.handle = (args, input) => args.includes("POST") && String(JSON.parse(input ?? "{}").body ?? "").startsWith("<!-- omi-development:refuted") ? (hung++, { stdout: "", hang: true }) : handle(args, input);
+ await f.command("adopt");
+ const ids = roundFindingIds(await f.state());
+ await f.action({ action: "verified", findings: ids.map(id => ({ id, disposition: "refuted", reason: MOTIVO })) });
+ assert.equal(hung, 1);
+ assert.ok(f.messages.some(m => /^No se pudo anotar en el PR #42 lo que refutó el corrector \(GitHub no confirmó el comentario\)\./.test(m)), f.messages.join("\n"));
+ assert.deepEqual(refutedNotes(fixture), []);
+ assert.equal(gh.pull.merged, true, "un POST colgado no traba Land");
 });
 
 // OMI no decide sola volver a corregir lo que su corrector acaba de refutar: pausa y espera a una persona, sin el comentario

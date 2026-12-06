@@ -37,6 +37,7 @@ import { correctionPushGuide } from "../harness/after-draft-guide.ts";
 import type { LifecyclePorts } from "./development-lifecycle.ts";
 import { LifecycleContinuityHost } from "./development-lifecycle-continuity.ts";
 import { LENS_CALL_POLICY, type LensCallPolicy } from "./development-lens-call.ts";
+import { COMMENT_POST_TIMEOUT_MS } from "./development-pr-comment.ts";
 import { CHECK_TURN_POLICY, type CheckTurnPolicy } from "../harness/check-queue.ts";
 import { SetupHistory } from "../harness/check-timing.ts";
 import { askInference, inferenceAnswerProblem } from "./development-questions.ts";
@@ -45,7 +46,8 @@ export const DEVELOPMENT_ANCHOR = "omi-development-workflow";
 const AnchorSchema = Type.Object({ id: Type.String(), root: Type.String(), issue: Type.Integer({ minimum: 1 }), revision: Type.Integer({ minimum: 0 }), disabled: Type.Optional(Type.Boolean()) });
 /** lensCall: plazo y backoff de cada parte de un lente; sólo los tests lo acortan. */
 /** checkTurn: espera y tope de la cola de checks entre worktrees; sólo los tests los acortan. */
-export interface DevelopmentDeps { runner?: Runner; now?: () => string; loader?: WaitLoader; kb?: KbClient; lifecycle?: LifecyclePorts; classifyTimeoutMs?: number; lensCall?: LensCallPolicy; checkTurn?: CheckTurnPolicy }
+/** commentTimeoutMs: plazo de cada POST de un comentario de OMI en el PR (COMMENT_POST_TIMEOUT_MS); sólo los tests lo acortan. */
+export interface DevelopmentDeps { runner?: Runner; now?: () => string; loader?: WaitLoader; kb?: KbClient; lifecycle?: LifecyclePorts; classifyTimeoutMs?: number; lensCall?: LensCallPolicy; checkTurn?: CheckTurnPolicy; commentTimeoutMs?: number }
 // El preflight y el documento íntegro se comparten con la revisión TUI y RPC.
 export function approvalPreview(state: Workflow): string { return approvalText(approvalDocument(state)); }
 export class DevelopmentSession {
@@ -67,6 +69,7 @@ export class DevelopmentSession {
 	readonly lifecycle = new AbortController();
 	readonly lensCall: LensCallPolicy;
 	readonly checkTurn: CheckTurnPolicy;
+	readonly commentTimeoutMs: number;
 	readonly continuity = new LifecycleContinuityHost(this);
 	private context: ExtensionContext | undefined;
 	// Último vínculo válido de la conversación: permite salir aunque el estado no se pueda leer.
@@ -114,6 +117,7 @@ export class DevelopmentSession {
 		this.runner = deps.runner ?? processRunner; this.now = deps.now ?? (() => new Date().toISOString()); this.loader = deps.loader ?? borderedLoader;
 		this.offline = developmentOffline(args, io.env);
 		this.kb = deps.kb; this.githubRunner = deps.runner; this.lifecyclePorts = deps.lifecycle ?? {}; this.lensCall = deps.lensCall ?? LENS_CALL_POLICY; this.checkTurn = deps.checkTurn ?? CHECK_TURN_POLICY;
+		this.commentTimeoutMs = deps.commentTimeoutMs ?? COMMENT_POST_TIMEOUT_MS;
 		this.foundations = new FoundationsGate({ kb: deps.kb, runner: this.runner, trustDir: foundationsDir(io.homeDir), now: this.now });
 	}
 	private anchor(): void {

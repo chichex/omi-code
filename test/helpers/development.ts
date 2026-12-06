@@ -30,7 +30,7 @@ import { fakeLensModel } from "./lens-model.ts";
 
 /** `foundations`: una revisión v2 aceptada con esas políticas y `confirmar` (por defecto `*`). Sin ella, vale el default: nada pregunta. */
 /** `repo`: owner/name de origin y del issue. `github`: responde primero una llamada a gh (undefined sigue con la falsa de siempre). `deps`: puertos extra del harness. `args`: los de la CLI, por ejemplo --offline. */
-export async function developmentFixture(t: TestContext, options: { kb?: KbClient; foundations?: FoundationsPolicy; confirmar?: readonly string[]; foundationsExtra?: Partial<Pick<FoundationsBlock, "reglas" | "intentos" | "confirmar_apagado">>; repo?: string; github?: (args: string[], input: string | undefined) => { code?: number; stdout: string } | undefined; deps?: Omit<DevelopmentDeps & ConfigSetupDeps & { profiles?: DevelopmentProfiles }, "runner" | "kb">; args?: readonly string[] } = {}) {
+export async function developmentFixture(t: TestContext, options: { kb?: KbClient; foundations?: FoundationsPolicy; confirmar?: readonly string[]; foundationsExtra?: Partial<Pick<FoundationsBlock, "reglas" | "intentos" | "confirmar_apagado">>; repo?: string; github?: (args: string[], input: string | undefined) => { code?: number; stdout: string; hang?: true } | undefined; deps?: Omit<DevelopmentDeps & ConfigSetupDeps & { profiles?: DevelopmentProfiles }, "runner" | "kb">; args?: readonly string[] } = {}) {
 	const repo = options.repo ?? "test/repo"; const github = options.github; const deps = options.deps ?? {}; const args = options.args ?? [];
 	const home = await realpath(await tempDir(t)); const root = join(home, "repo"); await mkdir(root);
 	const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -88,6 +88,8 @@ export async function developmentFixture(t: TestContext, options: { kb?: KbClien
 		if (command === "git" && args.includes("fetch")) return { code: 0, stdout: "", stderr: "" };
 		if (command !== "gh") return processRunner.run(command, args, options);
 		const answered = github?.(args, options?.input);
+		// hang: un `gh` colgado. Nunca responde; sólo el abort de su signal lo corta, como processRunner al matar el hijo.
+		if (answered?.hang) return new Promise<never>((_resolve, reject) => { const signal = options?.signal; signal?.addEventListener("abort", () => reject(signal.reason), { once: true }); });
 		if (answered) return { code: answered.code ?? 0, stdout: answered.stdout, stderr: "" };
 		let data: unknown = {};
 		if (args[0] === "issue" && args[1] === "list") data = [{ number: 41, title: "Antecedente cerrado", url: `https://github.com/${repo}/issues/41`, state: "CLOSED" }];
