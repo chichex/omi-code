@@ -1,8 +1,10 @@
 // El comentario que deja cada Review de OMI (GHA o local) en el PR: qué abre una ronda de corrección y qué queda anotado.
 // Puro: lo publica el host. Con Review por GitHub no hay comentario: los de los revisores ya están en el PR.
-// Todo texto del reviewer pasa por text/cell de markdown.ts: en GitHub nada queda activo (links, menciones, HTML).
+// Todo texto del reviewer pasa por prose/cell de markdown.ts: en GitHub nada queda activo (links, menciones, HTML), y su
+// `código` entre backticks se ve como código. Ej.: «falla `npm test` | ver @ada» → «falla `npm test` \| ver `@ada`».
 import type { EnabledLifecycle } from "./lifecycle-state-schema.ts";
-import { cell, text } from "./markdown.ts";
+import { cell, prose } from "./markdown.ts";
+import { shorten } from "./words.ts";
 import { DEFERRED_SEVERITIES, type ReviewSeverity } from "./review-severity.ts";
 
 /** El marcador va solo en la primera línea: omiAuthored lo reconoce por el prefijo omi-development: y el host lo busca
@@ -10,6 +12,9 @@ import { DEFERRED_SEVERITIES, type ReviewSeverity } from "./review-severity.ts";
 export const REVIEW_MARKER = /^<!-- omi-development:review id=([A-Za-z0-9:._-]+) -->/;
 /** Filas visibles entre las dos secciones; el resto se cuenta con «y N más». Mantiene el comentario corto y lejos del tope de GitHub. */
 const MAX_ROWS = 20;
+/** Tope de cada hallazgo, en una línea. shorten corta en un espacio y, si el corte cae dentro de un span de código, lo
+ * cierra: un backtick suelto se vería escapado. En una celda, cell escapa el pipe también dentro del código y GitHub lo
+ * muestra igual como código. Ej.: «`a|b`» → «`a\|b`», que se ve a|b y no parte la fila. */
 const MAX_EXCERPT = 200;
 // Lo que se corrige va del más grave al menos: así lo urgente queda arriba.
 const RANK: Record<ReviewSeverity, number> = { critical: 0, high: 1, medium: 2, unknown: 3, low: 4 };
@@ -22,19 +27,10 @@ const succeeded = (o: Operation): boolean => o.kind === "review" && o.status ===
 export function latestReviewOperation(s: EnabledLifecycle): string | undefined {
  return s.operations.findLast(o => succeeded(o) && o.subjectId === s.currentSubject)?.id;
 }
-/** Una línea: espacios colapsados y, si es larga, cortada en el último espacio antes del tope, con «…». Una sola palabra
- * más larga que el tope se corta igual. Cuenta por carácter, no por unidad UTF-16: nunca parte un emoji.
- * Ej.: excerpt("uno dos tres cuatro", 9) → «uno dos…». */
-export function excerpt(value: string, max = MAX_EXCERPT): string {
- const flat = value.replace(/\s+/g, " ").trim(), chars = Array.from(flat);
- if (chars.length <= max) return flat;
- const head = chars.slice(0, max).join(""), space = head.lastIndexOf(" ");
- return `${space > 0 ? head.slice(0, space) : head}…`;
-}
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 function section(title: string, rows: Observation[], hidden: number): string[] {
  if (!rows.length && !hidden) return [];
- const table = rows.length ? ["", "| Severidad | Hallazgo |", "|---|---|", ...rows.map(o => `| ${o.severity} | ${cell(text(excerpt(o.text)))} |`)] : [];
+ const table = rows.length ? ["", "| Severidad | Hallazgo |", "|---|---|", ...rows.map(o => `| ${o.severity} | ${cell(prose(shorten(o.text, MAX_EXCERPT)))} |`)] : [];
  return ["", title, ...table, ...(hidden ? ["", `y ${hidden} más`] : [])];
 }
 /** El comentario de una Review de OMI confirmada y exitosa, o null si no corresponde (fallida, inexistente o por GitHub).

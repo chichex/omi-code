@@ -5,7 +5,8 @@ import { defaultLifecycleConfig, lifecycleHash } from "../src/harness/lifecycle-
 import * as life from "../src/harness/lifecycle-state.ts";
 import { recordLifecycleReview, type ReviewFinding } from "../src/harness/lifecycle-review-facts.ts";
 import { omiAuthored, reviewerFinding } from "../src/harness/github-findings.ts";
-import { REVIEW_MARKER, excerpt, latestReviewOperation, reviewComment } from "../src/harness/review-comment.ts";
+import { REVIEW_MARKER, latestReviewOperation, reviewComment } from "../src/harness/review-comment.ts";
+import { shorten } from "../src/harness/words.ts";
 
 const at = "2026-01-01T00:00:00Z", repo = "acme/app", head = `abc1234${"0".repeat(33)}`, base = "a".repeat(40);
 type Lifecycle = ReturnType<typeof life.initializeLifecycle>;
@@ -26,6 +27,7 @@ function review(s: Lifecycle, id: string, findings: ReviewFinding[], outcome: "s
 }
 const finding = (externalId: string, severity: ReviewFinding["severity"], text: string): ReviewFinding => ({ externalId, severity, text, resolved: false, outdated: false });
 
+// El código del reviewer se ve como código (prose de #127); lo demás, escapado. El pipe se escapa también dentro del código.
 test("D: el comentario separa lo que se corrige de lo anotado, con severidad y texto escapado de cada hallazgo", () => {
  const words = Array.from({ length: 40 }, (_, i) => `palabra${i}`).join(" ");
  const s = review(lifecycle(), "review:1", [
@@ -48,16 +50,16 @@ test("D: el comentario separa lo que se corrige de lo anotado, con severidad y t
   "| Severidad | Hallazgo |",
   "|---|---|",
   "| critical | Se filtra el token en el log |",
-  "| medium | Con la lista vacía devuelve \\`undefined\\` \\| avisar a `@ada` |",
+  "| medium | Con la lista vacía devuelve `undefined` \\| avisar a `@ada` |",
   "",
   "**Anotados** (severidad baja, no abren ronda)",
   "",
   "| Severidad | Hallazgo |",
   "|---|---|",
   "| low | Renombrar la variable |",
-  `| low | ${excerpt(words)} |`,
+  `| low | ${shorten(words, 200)} |`,
  ].join("\n"));
- assert.match(excerpt(words), /^palabra0 palabra1 .* palabra\d+…$/, "cortado en límite de palabra, con «…»");
+ assert.match(shorten(words, 200), /^palabra0 palabra1 .* palabra\d+…$/, "cortado en límite de palabra, con «…»");
  assert.equal(REVIEW_MARKER.exec(comment.body)?.[1], "review:1", "el marcador identifica la Review");
  assert.equal(omiAuthored(comment.body), true, "es una nota de OMI");
  assert.equal(reviewerFinding(["author"], "author", comment.body), false, "aunque la publique una cuenta que revisa, no vuelve como hallazgo");
@@ -95,9 +97,12 @@ test("D: muchos hallazgos: hasta 20 filas y «y N más» por sección", () => {
  assert.doesNotMatch(body, /Nombre 2/);
 });
 
-test("D: excerpt corta en límite de palabra; una sola palabra larga se corta igual; nunca parte un emoji", () => {
- assert.equal(excerpt("  corto\n y   claro "), "corto y claro");
- assert.equal(excerpt("uno dos tres cuatro", 9), "uno dos…");
- assert.equal(excerpt("x".repeat(30), 10), `${"x".repeat(10)}…`);
- assert.equal(excerpt("😀".repeat(30), 10), `${"😀".repeat(10)}…`);
+// Un hallazgo largo cortado dentro de un span de código lo cierra después de «…»: si no, el backtick suelto se vería escapado.
+test("D: un hallazgo largo cortado dentro de código lo cierra; un pipe en el código no rompe la tabla", () => {
+ const long = `Falla \`npm run test -- --grep ${Array.from({ length: 60 }, (_, i) => `caso${i}`).join(" ")}\` en CI`;
+ const body = reviewComment(review(lifecycle(), "review:1", [finding("L1", "low", long), finding("L2", "low", "Separar con `a|b` y no con `;`")]), "review:1")?.body ?? "";
+ const rows = body.split("\n").filter(line => line.startsWith("| low |"));
+ assert.match(rows[0]!, /^\| low \| Falla `npm run test -- --grep caso0 caso1 [^`|]*…` \|$/, "el span queda cerrado");
+ assert.ok(rows[0]!.length <= "| low |  |".length + 200, "dentro del tope");
+ assert.equal(rows[1], "| low | Separar con `a\\|b` y no con `;` |", "GitHub muestra a|b como código y la fila sigue con dos celdas");
 });
