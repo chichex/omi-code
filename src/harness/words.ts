@@ -11,7 +11,27 @@ const dangling = /[\s,;:·–-]+$/u;
 export function shorten(value: string, max: number): string {
 	const line = value.replace(/\s+/g, " ").trim();
 	if (line.length <= max) return line;
-	return clipAt(line, max, / /g);
+	const cut = clipAt(line, max, / /g);
+	// Un corte dentro de un span de código deja su backtick de apertura suelto, y prose() lo muestra escapado («\`npm…»).
+	// Se corta con lugar para cerrarlo después de «…». Ej.: «`npm run test -- --grep caso caso…`».
+	const open = openSpan(line, cut.length - 1);
+	if (!open) return cut;
+	const room = clipAt(line, max - open.length, / /g), still = openSpan(line, room.length - 1);
+	const closed = `${room}${still}`;
+	return closed.length <= max ? closed : cut;
+}
+/** La racha que abre un span de código que en `value` cierra después de `cut`, emparejada como prose(): la misma racha
+ * de backticks. Un backtick sin cierre en todo el texto no abre nada. Ej.: openSpan("a `b c` d", 5) → "`". */
+function openSpan(value: string, cut: number): string {
+	let i = value.indexOf("`");
+	while (i >= 0 && i < cut) {
+		const run = /`+/y; run.lastIndex = i; const open = run.exec(value)![0];
+		const close = new RegExp(`(?<!\`)${open}(?!\`)`, "g"); close.lastIndex = i + open.length;
+		const end = close.exec(value);
+		if (end && end.index >= cut) return open;
+		i = value.indexOf("`", end ? end.index + open.length : i + open.length);
+	}
+	return "";
 }
 /** Como shorten, pero conserva los saltos de línea (la estructura de un detalle con ítems): corta en el último espacio o salto. */
 export function clipText(value: string, max: number): string {

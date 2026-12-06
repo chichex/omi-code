@@ -36,8 +36,11 @@ export function prose(value: string): string {
 		if (!end || !inner.trim() || inner.includes("\n") || inner.includes("<!--")) { i = value.indexOf("`", i + run.length); continue; }
 		out += text(value.slice(from, i)) + code(inner); from = end.index + run.length; i = value.indexOf("`", from);
 	}
-	return out + text(value.slice(from));
+	return blockStart(out + text(value.slice(from)));
 }
+// prose() va dentro de un ítem de lista: «- [x] hecho», «# título» o «1. uno» al principio abrirían otra viñeta, un
+// título o una lista numerada. Se escapa sólo ese marcador. Ej.: «  - - [x] hecho» → «  - \- \[x\] hecho».
+const blockStart = (value: string) => value.replace(/^(\d{1,9})([.)])(?= |$)/, "$1\\$2").replace(/^([-+*]|#{1,6})(?= |$)/, "\\$1");
 // En una tabla de GFM el pipe separa celdas incluso dentro del código: se escapa siempre.
 export const cell = (value: string) => value.replace(/\|/g, "\\|");
 // Bloque cercado e indentado: ninguna línea empieza en la primera columna y la cerca es más larga que

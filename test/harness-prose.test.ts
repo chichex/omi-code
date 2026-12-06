@@ -38,3 +38,30 @@ test("shorten corta en un espacio y termina en «…»; nunca parte una palabra 
 	assert.equal(clipText("primera línea\nsegunda línea larga", 25), "primera línea\nsegunda…", "clipText conserva los saltos");
 	assert.ok(!/[\ud800-\udbff]…$/.test(shorten("😀".repeat(20), 10)), "un emoji no queda partido");
 });
+
+test("shorten no deja un span de código abierto: lo cierra después de «…»; un backtick suelto no se toca", () => {
+	// Antes: «`npm run test -- --grep x x x…» y prose() mostraba «\`npm run…», con el backtick escapado y suelto.
+	const command = `\`npm run test -- --grep ${"caso ".repeat(40)}\``;
+	const cut = shorten(command, 60);
+	assert.ok(cut.length <= 60, cut);
+	assert.match(cut, /^`npm run test -- --grep caso .*…`$/);
+	assert.doesNotMatch(prose(cut), /\\`/);
+	const mid = shorten("a.ts:1 · usa `changeLine(..., nested=false, con mucho más adentro)` y corta la ruta", 40);
+	assert.ok(mid.length <= 40, mid);
+	assert.equal(mid, "a.ts:1 · usa `changeLine(...…`", "el cierre ocupa lugar: corta una palabra antes");
+	assert.equal(prose(mid), "a.ts:1 · usa `changeLine(...…`");
+	assert.equal(shorten(`suelto \` acá ${"y ".repeat(30)}`, 30), "suelto ` acá y y y y y y y y…", "sin cierre en el original, no se inventa un span");
+	assert.equal(shorten(`ya \`cerrado\` ${"y ".repeat(30)}`, 30), "ya `cerrado` y y y y y y y y…");
+});
+
+test("prose: un texto que empieza como viñeta, título o lista numerada no abre otro bloque dentro del ítem", () => {
+	assert.equal(prose("- [x] hecho"), "\\- \\[x\\] hecho");
+	assert.equal(prose("+ otra"), "\\+ otra");
+	assert.equal(prose("* otra"), "\\* otra");
+	assert.equal(prose("# título"), "\\# título");
+	assert.equal(prose("### título"), "\\### título");
+	assert.equal(prose("1. uno"), "1\\. uno");
+	assert.equal(prose("2) dos"), "2\\) dos");
+	assert.equal(prose("-x y #1"), "-x y `#1`", "sin espacio después no abre nada: queda igual");
+	assert.equal(prose("a.ts:1 · - sigue"), "a.ts:1 · - sigue", "en el medio no abre nada");
+});
