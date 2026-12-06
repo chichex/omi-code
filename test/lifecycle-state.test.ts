@@ -271,6 +271,34 @@ test("ledger registra A→B→A y cada transición de disposición sin reciclar 
  assert.equal(s.ledger[0]?.dispositions.at(-1)?.status, "refuted-with-evidence"); assert.deepEqual(life.lifecycleFindingBlocks(s), []);
 });
 
+// D: diferir en lote, con una sola validación del estado. Mismas reglas que una a una y en orden; si una es obsoleta, se rechaza todo.
+test("disposeLifecycleFindings da lo mismo que disponer una a una, también al repetir; con una obsoleta no aplica ninguna", () => {
+ let s = life.ingestLifecycleFinding(observed(), finding());
+ s = life.ingestLifecycleFinding(s, finding("finding2", "comment2"));
+ const state = s, dispose = (findingId: string, status = "deferred") => ({ findingId, subjectId: "head-1", observationHash: state.ledger.find(f => f.id === findingId)!.observations.at(-1)!.hash, status, evidenceIds: [], reason: "Severidad baja", at });
+ const batch = [dispose("finding1"), dispose("finding2"), dispose("finding2"), dispose("finding1", "human-required")];
+ const together = life.disposeLifecycleFindings(s, batch);
+ assert.deepEqual(together, batch.reduce((x, d) => life.disposeLifecycleFinding(x, d), s));
+ assert.deepEqual(together.ledger.map(f => f.dispositions.map(d => d.status)), [["deferred", "human-required"], ["deferred"]], "la repetida no se duplica");
+ const before = structuredClone(s);
+ assert.throws(() => life.disposeLifecycleFindings(s, [dispose("finding1"), { ...dispose("finding2"), observationHash: "0".repeat(64) }]), /obsoleto/);
+ assert.deepEqual(s, before, "el estado recibido no cambia");
+ assert.deepEqual(life.disposeLifecycleFindings(s, []), s, "sin disposiciones, el mismo estado");
+});
+
+// El lote no saltea la validación del estado: lo que sólo mira validateLifecycleState (la evidencia de cada disposición)
+// también se rechaza. Ej.: `proof` verificó head-1; el PR pasó a head-2 y un lote marca corrected en head-2 con esa prueba.
+test("disposeLifecycleFindings valida el estado al final: evidencia de otro sujeto o ausente se rechaza como una a una", () => {
+ let s = life.ingestLifecycleFinding(observed(), finding());
+ s = life.registerLifecycleEvidence(s, { id: "proof", subjectId: "head-1", operationId: "op1", kind: "verification", outcome: "pass", at });
+ s = life.bindLifecycleSubject(s, { ...subject("head-2"), headSha: "d".repeat(40) }, { id: "confirmation2", source: "person", at });
+ const corrected = (evidenceIds: string[]) => ({ findingId: "finding1", subjectId: "head-2", observationHash: s.ledger[0]!.observations.at(-1)!.hash, status: "corrected", evidenceIds, reason: "Corregido", at });
+ for (const evidence of [["proof"], ["ninguna"]]) {
+  assert.throws(() => life.disposeLifecycleFinding(s, corrected(evidence)), /evidencia ausente, obsoleta o no aprobada/, `una a una: ${evidence}`);
+  assert.throws(() => life.disposeLifecycleFindings(s, [corrected(evidence)]), /evidencia ausente, obsoleta o no aprobada/, `en lote: ${evidence}`);
+ }
+});
+
 test("trabajo activo de autorización consume tiempo y bloquea efecto al agotar presupuesto", async t => {
  const base = await stored(t); const block = { ...config(), budget: { ...config().budget, activeSeconds: 60 } };
  let s = life.applyLifecyclePin(ready(), pin(block)); s = life.checkpointLifecycleActivity(life.beginLifecycleActivity(s, "prev", owner), "prev", owner, 59000, "closed");

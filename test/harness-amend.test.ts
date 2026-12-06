@@ -73,7 +73,7 @@ test("harness_amend tras corregir repite D, security y el lente que avisó; el q
 	const done = send(s, { type: "verified", fingerprint: "tree2" }); assert.equal(done.phase, "pr");
 	// quality aprobó el contenido de partida: vale, y se ve que fue antes de la corrección.
 	assert.deepEqual(lensStatuses(s).map((st) => [st.lens, st.verdict, st.carried]), [["quality", "pass", true], ["compliance", "pass", false], ["security", "pass", false]]);
-	assert.match(renderIssueSection(done), /Calidad:\*\* ✅ pass · revisado antes de la corrección liviana/);
+	assert.match(renderIssueSection(done), /Calidad:\*\* ✅ aprobó · revisado antes de la corrección liviana/);
 });
 
 test("harness_amend sin corrección liviana, un pass de otro contenido no vale", () => {

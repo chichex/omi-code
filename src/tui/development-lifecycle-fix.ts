@@ -20,6 +20,7 @@ import type { DevelopmentSession } from "./development-session.ts";
 import { currentSubject, decide, enabledWork, githubClient, LifecycleDeclined, newIntent } from "./development-lifecycle.ts";
 import type { ChainConsent } from "./development-lifecycle-chain.ts";
 import { decideAlone } from "./development-autonomy.ts";
+import { findingItem, itemizedDetail } from "../harness/autonomy.ts";
 import { decidesAlone } from "../harness/process-rules.ts";
 import { closedWithoutCommit } from "../harness/correction-round.ts";
 import { noteRefutedFindings } from "./development-refuted-note.ts";
@@ -94,7 +95,8 @@ async function startRound(session: DevelopmentSession, ctx: ExtensionContext, st
 		return activatePostPrCorrection(next, intent.id, at);
 	});
 	// Anotada después de reservar la ronda: anotar antes cambiaría el trabajo durante la autorización.
-	if (decided && doubt) await decideAlone(session, ctx, { brake: "correction-scope", rule: "dudas", choice: `corregir ${current.map(f => f.id).join(", ")} en el mismo PR`, detail: doubt.reason });
+	// Los ids completos (review:<uuid>:<slug>) no entraban en choice y se cortaban: van como ítems con su nombre corto.
+	if (decided && doubt) await decideAlone(session, ctx, { brake: "correction-scope", rule: "dudas", choice: `corregir ${current.length === 1 ? "el hallazgo" : `los ${current.length} hallazgos`} en el mismo PR`, detail: itemizedDetail(doubt.reason, "Hallazgos de la ronda:", current.map(findingItem)) });
 }
 /** Dudas = decidir solo: la autoridad firmada de esa regla. Preguntarte: sin autoridad (pregunta «Corregir»).
  * Es una ronda post-PR, con la receta ya aprobada: decidir_tras_receta también decide. */

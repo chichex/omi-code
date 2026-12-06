@@ -14,6 +14,7 @@ import { explainIncompleteMaterial, fixedReviewMaterial } from "../harness/revie
 import { localReviewFits } from "../harness/lifecycle-local-review.ts";
 import type { GitHubReadClient } from "../harness/lifecycle-github-read.ts";
 import type { DevelopmentSession } from "./development-session.ts";
+import { noteReviewInPr, REVIEW_NOTE_RETRY } from "./development-review-comment.ts";
 
 export type GhaReviewOutcome = { kind: "observed"; externalId: string; facts: Omit<ReviewFacts, "operationId" | "at"> } | { kind: "failed"; externalId: string; reason: string };
 type Operation = EnabledLifecycle["operations"][number];
@@ -63,5 +64,7 @@ export async function reconcileGhaReview(session: DevelopmentSession, ctx: Exten
 		return { ...saved, lifecycle: releaseAbandonedActivities(lifecycle, session.owner) };
 	});
 	if (outcome.kind === "failed") throw new Error(`La Review ${prior.id} quedó cerrada como fallida: ${outcome.reason}. Repetí /omi-work review.`);
+	// Reconciliada con su recibo, se anota en el PR como cualquier Review de OMI.
+	await noteReviewInPr(session, ctx, { operationId: prior.id, retry: REVIEW_NOTE_RETRY });
 	return { operationId: prior.id, subjectId: prior.subjectId };
 }

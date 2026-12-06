@@ -2,9 +2,9 @@
 // se anota en un comentario del PR. Anotar no es un efecto que autorice nada: si GitHub falla, queda pendiente y se avisa.
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { autonomyLine, autonomyNotice, markAutonomyNoted, recordAutonomy, type AutonomyInput } from "../harness/autonomy.ts";
+import { autonomyNotice, itemizedDetail, markAutonomyNoted, recordAutonomy, type AutonomyInput } from "../harness/autonomy.ts";
+import { autonomyComment } from "../harness/autonomy-markdown.ts";
 import { GitHubReadClient } from "../harness/lifecycle-github-read.ts";
-import { text } from "../harness/markdown.ts";
 import { issueRepository, type Workflow, type WorkflowV2 } from "../harness/model.ts";
 import { decidesAlone, type ProcessRules } from "../harness/process-rules.ts";
 import { isApproved } from "../harness/state.ts";
@@ -16,16 +16,17 @@ export const decidesNow = (rules: ProcessRules, state: Workflow): boolean => dec
 export const decideRule = (rules: ProcessRules): string => rules.dudas === "decidir_tras_receta" ? "Dudas = preguntar hasta aprobar la receta y decidir después, y la receta ya está aprobada" : "Dudas = decidir solo";
 const ASK_DECIDED = (rules: ProcessRules) => `No se preguntó: Foundations tiene ${decideRule(rules)}. Elegí la opción recomendada de cada pregunta, seguí con el flujo y dejá el motivo en la respuesta; OMI ya anotó la duda para el PR.`;
 const plain = (value: string) => value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim();
-/** Las preguntas de omi_ask con su recomendada (la primera opción), en una línea. El input todavía no se validó. */
+/** Las preguntas de omi_ask con su recomendada (la primera opción), una por ítem: el comentario del PR las lista. Antes
+ * iban en una línea unidas por « · ». El input todavía no se validó. Ej.: «- ¿Toco la config? (recomendada: No tocarla)». */
 function askedQuestions(input: Record<string, unknown>): string {
 	const questions: unknown[] = Array.isArray(input.questions) ? input.questions : [];
 	const lines = questions.flatMap((q) => {
 		if (!q || typeof q !== "object" || !("question" in q) || typeof q.question !== "string") return [];
 		const first: unknown = "options" in q && Array.isArray(q.options) ? q.options[0] : undefined;
 		const label = first && typeof first === "object" && "label" in first && typeof first.label === "string" ? ` (recomendada: ${first.label})` : "";
-		return [`${q.question}${label}`];
+		return [plain(`${q.question}${label}`)].filter(Boolean);
 	});
-	return plain(lines.join(" · ")) || "omi_ask sin preguntas legibles";
+	return lines.length ? itemizedDetail("El agente quiso preguntar con omi_ask.", lines.length === 1 ? "La pregunta:" : "Las preguntas:", lines) : "omi_ask sin preguntas legibles";
 }
 /** omi_ask con Dudas en decidir no frena a esperar a la persona: se rechaza con el motivo y la duda se anota con el freno
  * existente `pause` (el agente quería parar a preguntar), sin sumar frenos al esquema persistido. Fuera de un trabajo
@@ -44,9 +45,10 @@ export async function decideAsk(session: DevelopmentSession, ctx: ExtensionConte
 }
 
 const GH_ENV = { GH_HOST: "github.com", GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" };
+// El marcador identifica la decisión: antes de comentar se busca en el PR, así el mismo comentario no se escribe dos
+// veces. autonomyComment (autonomy-markdown.ts) lo pone en la primera línea; se reexporta para quien ya lo importaba de acá.
 const MARKER = /^<!-- omi-development:autonomy id=(autonomy:\d+) -->/;
-/** El marcador identifica la decisión: antes de comentar se busca en el PR, así el mismo comentario no se escribe dos veces. */
-export const autonomyComment = (id: string, line: string): string => `<!-- omi-development:autonomy id=${id} -->\n**OMI decidió sola** · ${text(line)}`;
+export { autonomyComment };
 // Sólo el cuerpo y el autor: un comentario largo de otra persona (una review) no invalida la lectura.
 const CommentSchema = Type.Object({ id: Type.Integer({ minimum: 1 }), body: Type.String(), user: Type.Optional(Type.Union([Type.Null(), Type.Object({ login: Type.String() })])) });
 
@@ -81,7 +83,7 @@ export async function notePendingAutonomy(session: DevelopmentSession, ctx: Exte
 	if (!commented) { failed(); return; }
 	for (const entry of pending) {
 		if (!commented.has(entry.id)) {
-			const body = autonomyComment(entry.id, autonomyLine(entry));
+			const body = autonomyComment(entry);
 			const result = await runner.run("gh", ["api", "--hostname", "github.com", "--method", "POST", `repos/${repo}/issues/${pr.number}/comments`, "--input", "-"],
 				{ cwd: state.checkout.root, input: JSON.stringify({ body }), env: GH_ENV, signal: session.lifecycle.signal }).catch(() => undefined);
 			if (result?.code !== 0) { failed(); return; }

@@ -133,19 +133,32 @@ test("lens warnings are visible in the section, with their findings, and say the
 	w.reviews = [{ lens: "compliance", fingerprint: "fp", verdict: "unknown", findings: ["No hay historial rojo/verde"], at: "now" }, { lens: "security", fingerprint: "fp", verdict: "pass", findings: [], at: "now" }];
 	let section = renderIssueSection(w);
 	assert.match(section, /### Avisos de los lentes\n.*asesoran.*Sólo un hallazgo blocker de seguridad bloquea/);
-	assert.match(section, /^- \*\*Cumplimiento:\*\* ⚠️ unknown\n {2}- No hay historial rojo\/verde$/m); assert.match(section, /^- \*\*Seguridad:\*\* ✅ pass$/m); assert.match(section, /^- \*\*Calidad:\*\* sin correr$/m);
+	assert.match(section, /^- \*\*Cumplimiento:\*\* ❔ sin veredicto, no bloquea · 1 hallazgo\n {2}- No hay historial rojo\/verde$/m); assert.match(section, /^- \*\*Seguridad:\*\* ✅ aprobó$/m); assert.match(section, /^- \*\*Calidad:\*\* ⬜ sin correr$/m);
 	w.reviews = [{ lens: "security", fingerprint: "fp", verdict: "fail", findings: ["secreto en a.ts:1"], at: "now" }];
-	section = renderIssueSection(w); assert.match(section, /^- \*\*Seguridad:\*\* ❌ fail · bloquea$/m);
+	section = renderIssueSection(w); assert.match(section, /^- \*\*Seguridad:\*\* ⛔ bloquea: blocker de seguridad sin aceptar · 1 hallazgo$/m);
 });
 
 test("security avisos se ven como aviso y no bloquean; un blocker sí", () => {
 	const w = working(); w.phase = "verify"; w.recipe!.lenses = ["security"];
 	w.reviews = [{ lens: "security", fingerprint: "fp", verdict: "fail", findings: ["a.ts:1 · el log podría crecer"], severities: ["aviso"], at: "now" }];
 	let section = renderIssueSection(w);
-	assert.match(section, /^- \*\*Seguridad:\*\* ❌ fail$/m); assert.match(section, /^ {2}- aviso · a\.ts:1 · el log podría crecer$/m);
+	assert.match(section, /^- \*\*Seguridad:\*\* ⚠️ con observaciones, no bloquea · 1 hallazgo$/m); assert.match(section, /^ {2}- aviso · a\.ts:1 · el log podría crecer$/m);
 	w.reviews = [{ lens: "security", fingerprint: "fp", verdict: "fail", findings: ["a.ts:2 · manda el diff a otro servidor", "a.ts:1 · el log podría crecer"], severities: ["blocker", "aviso"], at: "now" }];
 	section = renderIssueSection(w);
-	assert.match(section, /^- \*\*Seguridad:\*\* ❌ fail · bloquea$/m); assert.match(section, /^ {2}- blocker · a\.ts:2 · manda el diff a otro servidor$/m); assert.match(section, /^ {2}- aviso · a\.ts:1 · el log podría crecer$/m);
+	assert.match(section, /^- \*\*Seguridad:\*\* ⛔ bloquea: blocker de seguridad sin aceptar · 2 hallazgos$/m); assert.match(section, /^ {2}- blocker · a\.ts:2 · manda el diff a otro servidor$/m); assert.match(section, /^ {2}- aviso · a\.ts:1 · el log podría crecer$/m);
+});
+
+// El mismo criterio que «Advertencias» del PR draft: hasta 3 hallazgos en una línea, sin «parte N/M», el código como
+// código y el texto completo del resto en un <details>.
+test("Avisos de los lentes: hasta 3 hallazgos por lente arriba y el resto en <details>, con el código como código", () => {
+	const w = working(); w.phase = "verify"; w.recipe!.lenses = ["quality"];
+	const long = "parte 2/3 · a.ts:9 · el recorte de `fit()` pierde el nombre del archivo, que es lo que la fila tiene que identificar cuando la lateral está abierta a 80 columnas y la ruta es larga, y ninguna prueba lo cubre todavía.";
+	w.reviews = [{ lens: "quality", fingerprint: "fp", verdict: "fail", findings: ["parte 1/3 · a.ts:1 · usa `x | y`", long, "a.ts:3 · tercero", "a.ts:4 · cuarto", "a.ts:5 · quinto"], at: "now" }];
+	const [full] = issueSectionVariants(w);
+	assert.match(full!, /^- \*\*Calidad:\*\* ⚠️ con observaciones, no bloquea · 5 hallazgos\n {2}- a\.ts:1 · usa `x \| y`\n {2}- a\.ts:9 · el recorte de `fit\(\)` pierde .*…\n {2}- a\.ts:3 · tercero\n {2}- _y 2 más: el texto completo va abajo, en «Hallazgos de los lentes»_$/m);
+	assert.match(full!, /^<details>\n<summary>Hallazgos de los lentes, texto completo \(3\)<\/summary>\n\n- \*\*Calidad\*\* \(3\)\n {2}- parte 2\/3 · a\.ts:9 · .*todavía\.\n {2}- a\.ts:4 · cuarto\n {2}- a\.ts:5 · quinto\n\n<\/details>$/m);
+	assert.doesNotMatch(full!, /\\`/, "sin backticks escapados a la vista");
+	assert.equal(parseIssueBody(withIssueSection(source.body, parseIssueBody(source.body), full!)).section, `\n${full}\n`, "el <details> no rompe los marcadores");
 });
 
 test("after a chat agreement reopens the recipe, the section shows it under review", () => {
@@ -164,5 +177,5 @@ test("summarized variants say so explicitly: first only the last proof of each c
 	assert.match(summary!, /\*\*Resumida\*\* para entrar en el límite de 65\.536 caracteres de GitHub/);
 	assert.doesNotMatch(summary!, /C1 · rojo/); assert.match(summary!, /^\| D1 \| ✅ exit 0 \| cae0b33 \|$/m, "queda la última prueba de cada caso");
 	assert.match(summary!, /- primero\n {2}- _y 2 hallazgos más en OMI_/); assert.match(summary!, /### Receta/);
-	assert.match(minimal!, /no entra en el cuerpo del issue.*se omiten/); assert.match(minimal!, /Calidad:\*\* ❌ fail/); assert.doesNotMatch(minimal!, /### Receta/);
+	assert.match(minimal!, /no entra en el cuerpo del issue.*se omiten/); assert.match(minimal!, /^- \*\*Calidad:\*\* ⚠️ con observaciones, no bloquea · 3 hallazgos$/m); assert.doesNotMatch(minimal!, /### Receta/);
 });
