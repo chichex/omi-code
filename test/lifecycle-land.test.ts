@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { readWorkflow, updateWorkflow } from "../src/harness/store.ts";
 import { readGitHubLand } from "../src/harness/lifecycle-github-land.ts";
 import { GitHubReadClient } from "../src/harness/lifecycle-github-read.ts";
+import { recordLifecycleReview } from "../src/harness/lifecycle-review-facts.ts";
 const at = "2026-01-01T00:00:00Z", repo = "acme/app", head = "b".repeat(40), base = "a".repeat(40), merge = "f".repeat(40), fp = "c".repeat(64);
 function workflow(mode: "ask" | "auto" = "ask", repository = repo): WorkflowV2 {
  const block = defaultLifecycleConfig(repository, "main"); block.land.mode = mode;
@@ -82,6 +83,19 @@ test("#122: un diferido observado en un HEAD anterior no reemplaza la aprobació
   const readiness = landReadiness(r, facts(), risk(r));
   assert.equal(readiness.ready, observedOn === "subject", `${observedOn}: ${readiness.reasons.join("; ")}`);
   if (observedOn === "old") assert.deepEqual(readiness.reasons, ["Lifecycle: review local/GHA actual no confirmada; no sustituye GitHub"]);
+ }
+});
+
+// D: una Review local/GHA que sólo trae hallazgos low pide cambios, pero esos low quedan diferidos al ingerir y anotados en
+// el PR: Land pasa su chequeo de review. Con un medium, Land sigue frenado por ese hallazgo pendiente.
+test("D: una Review local con sólo hallazgos low pasa el chequeo de review de Land; con un medium, no", () => {
+ for (const severities of [["low", "low"], ["low", "medium"]] as const) {
+  const r = workflow(); assert.ok(r.lifecycle.status === "enabled"); r.lifecycle.approvals = [];
+  r.lifecycle = recordLifecycleReview(r.lifecycle, { operationId: "review1", provider: "local", at, checks: [], approval: { reviewer: "fixture/reviewer", state: "changes-requested", externalId: "local:review1" },
+   findings: severities.map((severity, index) => ({ externalId: `F${index}`, text: `Hallazgo ${index}`, severity, resolved: false, outdated: false })) });
+  const readiness = landReadiness(r, facts(), risk(r)), medium = severities.at(-1) === "medium";
+  assert.equal(readiness.ready, !medium, `${severities.join("+")}: ${readiness.reasons.join("; ")}`);
+  if (medium) assert.deepEqual(readiness.reasons, ["Lifecycle: hay hallazgos pendientes/humano/evidencia obsoleta"]);
  }
 });
 
