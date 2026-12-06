@@ -37,6 +37,36 @@ test("fix host auto abre C por política observada y conserva TDD, sin push", as
  assert.deepEqual(gh.mutations, []); assert.equal(f.remote.pushed.size, 0);
 });
 
+// #122: un diferido no es parte del grupo a corregir, igual que para /omi-work fix. Arrastrado desde un HEAD anterior,
+// su observación es de otro sujeto: antes hacía fallar el grupo entero («Grupo obsoleto») y cada ronda pausaba.
+for (const observed of ["HEAD anterior", "HEAD actual"] as const) test(`scope auto: un diferido observado en el ${observed} queda fuera del grupo`, async t => {
+ const { f, gh, head } = await continuityFixture(t, { historical: true, change: b => {
+  b.continuity = { ...autoContinuity, review: "manual", fix: "manual" }; b.review.mode = "auto"; b.corrections.mode = "auto";
+ } });
+ gh.inline.push({ id: 501, body: "Cubrir error del valor aprobado", commit_id: head, path: "value.cjs", line: 1 }, { id: 502, body: "Renombrar la variable", commit_id: head, path: "value.cjs", line: 1 });
+ await f.command("adopt"); await f.command("review");
+ const original = await f.state(); assert.ok(original.version === 2 && original.lifecycle.status === "enabled");
+ const state: WorkflowV2 = structuredClone(original), s = state.lifecycle; assert.ok(s.status === "enabled" && s.ledger.length === 2);
+ const [open, later] = [s.ledger[0]!, s.ledger[1]!], observation = later.observations.at(-1)!;
+ s.ledger = disposeLifecycleFinding(s, { findingId: later.id, subjectId: s.currentSubject!, observationHash: observation.hash, status: "deferred", evidenceIds: [], reason: "Al rendirse = seguir; queda anotado en el PR", at: observation.at }).ledger;
+ if (observed === "HEAD anterior") s.ledger[1]!.observations.at(-1)!.subjectId = "old-head";
+ const prompt = "diff íntegro del checkout aprobado"; let asked: string[] = [];
+ const result = await assessCorrectionScope(state, {
+  model: { provider: "mock", id: "mock", contextWindow: 200000 }, signal: new AbortController().signal, timeoutSeconds: 60,
+  snapshot: async () => ({ head, fingerprint: s.subjects.at(-1)!.contentHash, clean: true }),
+  material: async () => ({ prompt, materialHash: createHash("sha256").update(prompt).digest("hex"), complete: true, diffBaseSha: "a".repeat(40), fileCount: 1 }),
+  call: async (context) => {
+   const message = context.messages[0]; assert.ok(message && typeof message.content !== "string" && message.content[0]?.type === "text");
+   asked = (JSON.parse(message.content[0].text) as { findings: { id: string }[] }).findings.map(x => x.id);
+   const assessment = { verdict: "pass", findings: asked.map(id => ({ id, withinScope: true, risk: "low", humanRequired: false, reason: "La corrección corresponde al valor aprobado" })) };
+   return { role: "assistant", provider: "mock", model: "mock", stopReason: "stop", content: [{ type: "text", text: JSON.stringify(assessment) }], usage: { input: 10, output: 10, totalTokens: 20, cacheRead: 0, cacheWrite: 0 } };
+  },
+ });
+ assert.equal(result.status, "safe", result.status === "paused" ? result.reason : "");
+ assert.deepEqual(asked, [open.id], "el evaluador sólo ve lo que se va a corregir");
+ assert.ok(result.status === "safe" && correctionScopeMatches(state, result)); assert.deepEqual(result.status === "safe" && result.findingIds, [open.id]);
+});
+
 for (const verdict of ["pass", "unknown", "high-risk", "out-of-scope", "cancel", "invalid", "human-required", "stale", "changed"] as const) {
  test(`scope auto: ${verdict} sólo hechos actuales completos habilitan ronda`, async t => {
   const { f, gh, head } = await continuityFixture(t, { historical: true, change: b => {

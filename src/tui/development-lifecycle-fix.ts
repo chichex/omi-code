@@ -23,7 +23,8 @@ import { decideAlone } from "./development-autonomy.ts";
 import { decidesAlone } from "../harness/process-rules.ts";
 export { reconcilePendingPush };
 
-const pending = (s: EnabledLifecycle) => s.ledger.filter(f => {
+/** Los hallazgos que /omi-work fix agrupa: sin una disposición del HEAD actual que los cierre. */
+export const pending = (s: EnabledLifecycle) => s.ledger.filter(f => {
 	const o = f.observations.at(-1), d = f.dispositions.at(-1);
 	return !(d && o && d.subjectId === s.currentSubject && d.observationHash === o.hash && d.observationSequence === f.observations.length && ["corrected", "refuted-with-evidence", "deferred"].includes(d.status));
 });
