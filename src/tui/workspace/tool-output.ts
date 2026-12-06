@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import type { Theme, ToolExecutionComponent } from "@earendil-works/pi-coding-agent";
 import type { Component, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { fit, text } from "./presentation.ts";
+import { SEMANTICS, type Semantic } from "./semantics.ts";
 
 type Kind = "shell" | "read" | "edit" | "write" | "search" | "other";
 interface ToolRow {
@@ -50,6 +51,9 @@ function groupStatus(group: ToolRow[]): ToolRow["status"] {
 	return group.some((item) => item.status === "running") ? "running" : "preparing";
 }
 
+/** El resultado observado de un grupo, con el símbolo del vocabulario común. `✓` es sólo que terminó sin error: el resumen no sabe qué era el comando. */
+const RESULT: Record<ToolRow["status"], Semantic> = { done: "ok", failed: "failed", running: "running", preparing: "loading" };
+
 function summary(group: ToolRow[], state: ToolRow["status"]): string {
 	const first = group[0]!;
 	const count = state !== "failed" && ["read", "edit", "write"].includes(first.kind) && group.every((item) => item.path)
@@ -86,8 +90,11 @@ export class CompactTranscript implements Component {
 			if (!group.length) return;
 			const expanded = group.some((item) => item.expanded); const state = groupStatus(group); const t = this.theme();
 			lines.push(""); regions.push({ y: lines.length, height: 1, group });
-			lines.push(fit(t.fg(state === "failed" ? "error" : "muted", ` ${expanded ? "▾" : "▸"} ${summary(group, state)}`)
-				+ (group.some((item) => item.truncated) ? t.fg("warning", " [truncated]") : ""), width));
+			const result = SEMANTICS[RESULT[state]]; const arrow = expanded ? "▾" : "▸";
+			// Un fallo pinta toda la fila; el resto queda tenue y sólo el símbolo lleva el color de su estado.
+			const row = state === "failed" ? t.fg("error", ` ${arrow} ${result.symbol} ${summary(group, state)}`)
+				: t.fg("muted", ` ${arrow} `) + t.fg(result.color, result.symbol) + t.fg("muted", ` ${summary(group, state)}`);
+			lines.push(fit(row + (group.some((item) => item.truncated) ? t.fg("warning", " [truncated]") : ""), width));
 			if (expanded) for (const item of group) native(item.component);
 			group = [];
 		};

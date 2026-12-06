@@ -32,6 +32,7 @@ import { createLocalReviewCall, localReviewer, type LocalReviewer } from "./deve
 import { HARNESS_KB_URL } from "./defaults.ts";
 import type { DevelopmentSession } from "./development-session.ts";
 import type { ChainConsent } from "./development-lifecycle-chain.ts";
+import { confirmationMessage, landCheck, plain } from "./confirmation-text.ts";
 import { settleAbandonedActivities } from "./development-lifecycle-settle.ts";
 import { reconcileLandOrReady } from "./development-lifecycle-land-reconcile.ts";
 import { assertReviewMaterialReady, ghaReviewOutcome, reconcileGhaReview } from "./development-lifecycle-review-gha.ts";
@@ -300,7 +301,17 @@ export async function landLifecycle(session: DevelopmentSession, ctx: ExtensionC
 	const intent = newIntent(s, "land"); let merged: unknown;
 	// Con reintentos de operaciones (#115: Intentos, o Acción incierta = repetir), repetir un merge que GitHub rechazó no pide otro sí; sin ellos, como siempre.
 	const retries = operationRetries(await session.foundations.rules(ctx, state), config.corrections.maxRounds);
-	const description = [...readiness.attention.flatMap(reason => [`${reason}.`, ""]), `${client.repo} PR #${subject.number} · ${config.land.method} · HEAD ${subject.headSha.slice(0, 12)} → ${subject.base}`, `Checks: ${observed.facts.checks.map(c => `${c.context} ${c.state}`).join(", ") || "ninguno"}`, `Reviews: ${observed.facts.reviews.map(r => `${r.user?.login ?? "?"} ${r.state}`).join(", ") || "ninguna"}`, "", "Mergear integra el cambio; no lo entrega. Ship se verifica después."].join("\n");
+	// Como toda confirmación (design/README.md «Confirmaciones»): el efecto con la base y el destino primero; después la identidad
+	// exacta (el SHA entero es el que se mergea), los checks (los que fallaron primero) y las reviews; las advertencias de la
+	// readiness, al final y con su marca, para que ninguna preceda a lo que se mergea. El título sigue siendo «Mergear el PR #N».
+	// Rama, base y logins vienen de GitHub: se muestran como texto plano, en una línea.
+	const base = plain(subject.base);
+	const description = confirmationMessage({
+		effect: `Integra el PR #${subject.number} en ${base} con ${config.land.method}. No lo entrega: Ship se verifica después.`, destination: `${client.repo} · rama \`${base}\``,
+		identity: [`${plain(subject.branch)} → ${base} · ${config.land.method}`, `HEAD ${subject.headSha}`], checks: observed.facts.checks.map(landCheck),
+		reviews: observed.facts.reviews.map(r => plain(`${r.user?.login ?? "?"} ${r.state}`)).join(", ") || "ninguna",
+		warnings: readiness.attention.map(reason => plain(`${reason}.`)),
+	});
 	try {
 		await operate(session, ctx, intent, activity => decide(session, ctx, intent, s, `Mergear el PR #${subject.number}`, description, { mode: config.land.mode, human: landIsHuman(readiness.auto, retries > 0 ? null : intent.retryOf), effectHash: readiness.hash, activity, chain }),
 			async reserved => {

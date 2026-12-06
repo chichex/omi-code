@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { test } from "node:test";
@@ -26,6 +26,9 @@ import { OmiSidebarSettings } from "../src/tui/workspace/sidebar-settings.ts";
 import { FoundationsGate } from "../src/tui/development-foundations.ts";
 import type { KbDoc } from "../src/tui/kb-client.ts";
 import { omiViewLines } from "../src/tui/workspace/omi-view.ts";
+import { CHANGE_KINDS, PERMISSIONS, SEMANTICS } from "../src/tui/workspace/semantics.ts";
+import { createWorkflow } from "../src/harness/state.ts";
+import { developmentProgress } from "../src/tui/development-view.ts";
 import { foundationsHash } from "../src/harness/foundations.ts";
 import { lifecycleHash } from "../src/harness/lifecycle-config.ts";
 import { assembleConfigSnapshot, CONFIG_EVENT, CONFIG_REFRESH_EVENT, lifecycleSnapshot, storeConfigView } from "../src/tui/development-config-view.ts";
@@ -358,8 +361,10 @@ test("workspace_Perfiles abre sólo desde OMI, explica las selecciones y vuelve 
 	ui.emitSession("ui_prompt_start"); assert.equal(ui.terminal("P"), undefined, "un diálogo recibe la tecla"); assert.equal(ui.terminal("p"), undefined, "un diálogo recibe ambas teclas"); assert.match(screen(), /\[1 Chat\]/); assert.doesNotMatch(screen(), /PERFILES DE MODELOS/); ui.emitSession("ui_prompt_end");
 	await ui.command("omi-platform");
 	assert.deepEqual(ui.terminal("P"), { consume: true });
-	assert.match(screen(), /PERFILES DE MODELOS/); assert.match(screen(), /Rápido ★\s+│ Cuidadoso ▸/); assert.match(screen(), /Orquestador\s+│ sonnet-5-5 · medium\s+│ ·/); assert.match(screen(), /Predeterminado de esta máquina: Rápido/);
-	assert.match(screen(), /Esta sesión: Cuidadoso · elegido acá/); assert.match(screen(), /Trabajo activo: ningún perfil · fijado/); assert.match(screen(), /Un trabajo nuevo fija/);
+	assert.match(screen(), /PERFILES DE MODELOS/); assert.match(screen(), /Rápido ★\s+│ Cuidadoso ▸/); assert.match(screen(), /Orquestador\s+│ sonnet-5-5 · medium\s+│ ·/); assert.match(screen(), /Predeterminado\s+Rápido · de esta máquina/);
+	assert.match(screen(), /Esta sesión\s+Cuidadoso · elegido acá/); assert.match(screen(), /Trabajo activo\s+ningún perfil · fijado/); assert.match(screen(), /Un trabajo nuevo fija/);
+	assert.match(screen(), /△ Difieren: el trabajo conserva «ningún perfil»/, "la sesión y el trabajo fijado difieren y la vista lo explica");
+	assert.ok(screen().indexOf("Esta sesión") < screen().indexOf("Orquestador"), "el estado va antes de la grilla");
 	let refresh: unknown; const unsubscribeRefresh = ui.events.on(PROFILE_REFRESH_EVENT, event => { refresh = event; });
 	ui.input("r"); assert.deepEqual(refresh, { sessionFile }, "r recarga los perfiles desde la subvista"); unsubscribeRefresh();
 	let edit: unknown; const unsubscribe = ui.events.on(PROFILE_EDIT_EVENT, event => { edit = event; });
@@ -436,7 +441,7 @@ console.log(JSON.stringify(args[1] === 'view' ? {body: 'DETAIL_' + args[0] + '_'
 	await waitFor(() => !!app.prompts.at(-1)?.includes("DETAIL_issue_2"));
 	assert.match(app.prompts.at(-1)!, /Issue #2/); assert.match(screen(), /\[2 Issues\]/);
 	await app.command("omi-prs"); await waitFor(() => screen().includes("PR_OPEN"));
-	assert.match(screen(), /borrador/); assert.doesNotMatch(screen(), /ISSUE_FIRST|ISSUE_SECOND/); app.input("\r");
+	assert.match(screen(), /PR_OPEN.*◷ Borrador/); assert.doesNotMatch(screen(), /ISSUE_FIRST|ISSUE_SECOND|\[borrador\]|@ada/); app.input("\r");
 	await waitFor(() => !!app.prompts.at(-1)?.includes("DETAIL_pr_7")); assert.match(app.prompts.at(-1)!, /feature → main/); assert.match(screen(), /\[3 PRs\]/);
 	await app.command("omi-platform"); await waitFor(() => screen().includes("1.2.3"));
 	assert.match(screen(), /acme\/tienda/); assert.match(screen(), /SERVICIOS Y AMBIENTES/); assert.match(screen(), /stage.*1\.2\.3.*running/);
@@ -444,7 +449,7 @@ console.log(JSON.stringify(args[1] === 'view' ? {body: 'DETAIL_' + args[0] + '_'
 	assert.ok(linked.omi.requests.every((request) => request.method === "GET"), "la vista OMI no muta infraestructura");
 	data.issue[0]!.title = "ISSUE_REFRESHED"; data.failPr = true; data.failRuns = true; await writeFile(dataPath, JSON.stringify(data));
 	await app.command("omi-issues"); app.input("r"); await waitFor(() => screen().includes("ISSUE_REFRESHED"));
-	assert.match(screen(), /› #2 \[Sin triage\] ISSUE_SECOND/, "se conserva el issue seleccionado al refrescar");
+	assert.match(screen(), /› #2 ISSUE_SECOND.*· Sin triage/, "se conserva el issue seleccionado al refrescar");
 	await app.command("omi-prs"); await waitFor(() => screen().includes("datos desactualizados"));
 	assert.match(screen(), /PR_OPEN/); assert.doesNotMatch(screen(), /No hay prs abiertos/);
 	await waitFor(() => screen().includes("Datos desactualizados"));
@@ -491,6 +496,50 @@ test("workspace_Cambios muestra líneas por archivo y conserva contadores al ach
 	}
 });
 
+test("workspace_Cambios agrupa por carpeta y el diff conserva a la vista el archivo y los controles al recorrerlo, a 80×24", async (t) => {
+	const home = await tempDir(t);
+	const git = (...args: string[]) => execFileSync("git", args, { cwd: home, stdio: "ignore" });
+	git("init", "-b", "main"); git("config", "user.email", "test@example.test"); git("config", "user.name", "Test");
+	await mkdir(join(home, "src")); const body = (tag: string) => Array.from({ length: 80 }, (_, i) => `${tag} línea ${i}\n`).join("");
+	await writeFile(join(home, "src/long.txt"), body("viejo")); await writeFile(join(home, "README.md"), "uno\n"); git("add", "."); git("-c", "commit.gpgsign=false", "commit", "-m", "initial");
+	await writeFile(join(home, "src/long.txt"), body("nuevo")); await rm(join(home, "README.md"));
+	const ui = await visualHarness(home); t.after(ui.stop); await ui.changes();
+	const frame = (): string[] => ui.frame(80, 24).lines.map(stripTerminalSequences).map((line) => line.trimEnd());
+	async function waitFor(expected: RegExp): Promise<void> { for (let i = 0; i < 80; i++) { if (expected.test(frame().join("\n"))) return; await setTimeout(25); } assert.match(frame().join("\n"), expected); }
+	await waitFor(/src\/ · 1 archivo/);
+	assert.match(frame().join("\n"), /raíz del repositorio · 1 archivo/); assert.match(frame().join("\n"), /E eliminado\s+README\.md/); assert.match(frame().join("\n"), /M modificado\s+long\.txt/);
+	ui.input("\x1b[B"); ui.input("\r"); await waitFor(/CAMBIOS SIN STAGE/);
+	for (let i = 0; i < 8; i++) {
+		const shown = frame();
+		assert.ok(shown.some((line) => line.includes("Cambios locales")) && shown.some((line) => line.includes("Backspace volver")), `página ${i}: título y controles\n${shown.join("\n")}`);
+		assert.ok(shown.some((line) => /M modificado\s+src\/long\.txt\s+\+80 −80/.test(line)), `página ${i}: el archivo\n${shown.join("\n")}`);
+		ui.input("\x1b[6~");
+	}
+	assert.match(frame().join("\n"), /nuevo línea \d+/); assert.doesNotMatch(frame().join("\n"), /diff --git/, "se recorrió el diff y el archivo sigue arriba");
+	ui.input("\x7f"); await waitFor(/src\/ · 1 archivo/); assert.match(frame().join("\n"), /› .*long\.txt/, "al volver, el archivo sigue seleccionado");
+});
+
+test("workspace_Cambios: la primera lectura de Git no descarta la selección ni el diff abiertos mientras termina de leerse el registro local", async (t) => {
+	const home = await tempDir(t);
+	const git = (...args: string[]) => execFileSync("git", args, { cwd: home, stdio: "ignore" });
+	git("init", "-b", "main"); git("config", "user.email", "test@example.test"); git("config", "user.name", "Test");
+	await writeFile(join(home, "a.txt"), "uno\n"); await writeFile(join(home, "b.txt"), "dos\n"); git("add", "."); git("-c", "commit.gpgsign=false", "commit", "-m", "initial");
+	await writeFile(join(home, "a.txt"), "uno cambiado\n"); await writeFile(join(home, "b.txt"), "dos cambiado\n");
+	// Un registro local grande alarga, sin depender del reloj de la máquina, el tramo entre «ya hay lista» y «terminó la primera lectura».
+	const registry = join(home, ".git", "omi", "issue-workspaces"); await mkdir(registry, { recursive: true });
+	for (let start = 0; start < 5000; start += 250) await Promise.all(Array.from({ length: 250 }, (_, i) => writeFile(join(registry, `${start + i + 1}.json`), "{}\n")));
+	const ui = await visualHarness(home); t.after(ui.stop); await ui.changes();
+	const screen = (): string => ui.frame(80, 24).lines.map(stripTerminalSequences).join("\n");
+	async function waitFor(expected: RegExp): Promise<void> { for (let i = 0; i < 400 && !expected.test(screen()); i++) await setTimeout(5); assert.match(screen(), expected); }
+	await waitFor(/b\.txt/);
+	ui.input("\x1b[B"); ui.input("\r"); await waitFor(/CAMBIOS SIN STAGE/);
+	for (let i = 0; i < 80; i++) {
+		const shown = screen();
+		assert.match(shown, /CAMBIOS SIN STAGE/, `el diff sigue abierto (${i})\n${shown}`); assert.match(shown, /M modificado\s+b\.txt/, `el archivo abierto sigue fijo (${i})\n${shown}`);
+		await setTimeout(25);
+	}
+});
+
 test("workspace_Enter abre archivos nuevos, confirma sensibles y vuelve a Cambios sin enviarlos al chat", async (t) => {
 	const home = await tempDir(t);
 	execFileSync("git", ["init", "-b", "main"], { cwd: home, stdio: "ignore" });
@@ -502,16 +551,40 @@ test("workspace_Enter abre archivos nuevos, confirma sensibles y vuelve a Cambio
 		for (let i = 0; i < 80; i++) { if (expected.test(screen())) return; await setTimeout(25); }
 		assert.match(screen(), expected);
 	}
-	await waitFor(/\?\? test\/new.test.ts/);
+	await waitFor(/N nuevo\s+new\.test\.ts/); assert.match(screen(), /test\/ · 1 archivo/);
 	assert.doesNotMatch(screen(), /SOURCE_PREVIEW_ONLY|SENSITIVE_PREVIEW_ONLY/);
 	// Git ordena credentials.json antes de test/new.test.ts.
 	ui.input("\x1b[B"); ui.input("\r");
 	await waitFor(/SOURCE_PREVIEW_ONLY/); assert.match(screen(), /ARCHIVO NUEVO/); assert.equal(ui.confirmations.length, 0);
 	ui.input("\x7f"); ui.input("\x1b[A"); ui.input("\r");
-	await waitFor(/\?\? credentials.json/); assert.equal(ui.confirmations.length, 1); assert.doesNotMatch(screen(), /SENSITIVE_PREVIEW_ONLY/);
+	await waitFor(/N nuevo\s+credentials\.json/); assert.equal(ui.confirmations.length, 1); assert.doesNotMatch(screen(), /SENSITIVE_PREVIEW_ONLY/);
 	ui.approve(); ui.input("\r"); await waitFor(/SENSITIVE_PREVIEW_ONLY/); assert.equal(ui.confirmations.length, 2);
 	assert.match(screen(), /Cambios locales/); assert.doesNotMatch(screen(), /¿Qué hacemos en/);
 	assert.equal(ui.chat.children.length, 0, "la previsualización nunca entra en la conversación");
+});
+
+test("workspace_Perfiles a 80×24 con muchos perfiles: el estado primero, un perfil legible y ← → recorren los demás sin editar ni reasignar", async (t) => {
+	const home = await tempDir(t), sessionFile = join(home, "profiles-narrow.jsonl"), ui = await visualHarness(home, { sessionFile }); t.after(ui.stop);
+	const cell = { provider: "anthropic", id: "claude-sonnet-5-5", thinking: "medium" } as const;
+	const profiles = Array.from({ length: 9 }, (_, index) => ({ name: `Perfil${index + 1}`, orchestrator: cell, models: {} }));
+	storeProfileView(sessionFile, { catalog: { version: 1, defaultProfile: "Perfil1", profiles }, session: { explicit: "Perfil3", effective: "Perfil3" }, work: { selection: profiles[0]! } });
+	ui.events.emit(PROFILE_EVENT, { sessionFile });
+	await ui.command("omi-platform"); assert.deepEqual(ui.terminal("P"), { consume: true });
+	const frame = (): string[] => ui.frame(80, 24).lines.map(stripTerminalSequences).map((line) => line.trimEnd());
+	const shown = (): string => frame().join("\n").replace(/[ \t]+/g, " ");
+	assert.match(shown(), /Esta sesión Perfil3 · elegido acá/); assert.match(shown(), /Trabajo activo Perfil1 · fijado/); assert.match(shown(), /△ Difieren/); assert.match(shown(), /Perfil 3 de 9 · ← → recorrer/);
+	const column = (): string => frame().find((line) => line.includes("│"))!;
+	assert.match(column(), /│ Perfil3 ▸/, "la grilla muestra un solo perfil, el de la sesión"); assert.equal(column().split("│").length, 2); assert.ok(frame().every((line) => visibleWidth(line) <= 80));
+	let edits = 0; const off = ui.events.on(PROFILE_EDIT_EVENT, () => { edits++; });
+	for (let i = 0; i < 8; i++) ui.input("\x1b[C");
+	assert.match(shown(), /Perfil 9 de 9/); assert.match(column(), /│ Perfil9/, "→ recorre hasta el último y no se pasa");
+	for (let i = 0; i < 12; i++) ui.input("\x1b[D");
+	assert.match(shown(), /Perfil 1 de 9/); assert.match(column(), /│ Perfil1 ★/, "← vuelve al primero, con la marca de predeterminado");
+	ui.input("\x1b[C"); ui.input("\x1b[C"); assert.match(column(), /│ Perfil3 ▸/);
+	assert.equal(edits, 0, "recorrer no edita ni asigna nada");
+	ui.input("\x1b[6~"); assert.match(shown(), /Review local/, "con PgDn se alcanza el final de la grilla"); ui.input("\x1b[5~");
+	ui.input("\r"); assert.equal(edits, 1, "Enter sigue abriendo la tabla editable"); off();
+	ui.input("\x1b"); assert.match(shown(), /PROYECTO OMI/); assert.deepEqual(ui.terminal("P"), { consume: true }); assert.match(column(), /│ Perfil3 ▸/, "al volver a entrar, arranca otra vez en el perfil de la sesión");
 });
 
 test("workspace_barras sólidas: ancho y pista constante, también sin dato o en tema claro", () => {
@@ -639,8 +712,9 @@ test("workspace_issue preparado: badges locales, Enter siempre detalle, Esc no c
 			...(here ? { entries: SessionManager.open(sessionFile!).getBranch() } : {}) });
 		try {
 			await ui.command("omi-issues");
-			for (let i = 0; i < 100 && !ui.frame().lines.map(stripTerminalSequences).join("\n").includes("[issue-42]"); i++) await setTimeout(20);
-			assert.match(ui.frame().lines.map(stripTerminalSequences).join("\n"), /#42 \[Fix\] \[issue-42\] ISSUE_PREPARED/);
+			for (let i = 0; i < 100 && !ui.frame().lines.map(stripTerminalSequences).join("\n").includes("Listo para retomar"); i++) await setTimeout(20);
+			assert.match(ui.frame().lines.map(stripTerminalSequences).join("\n"), /#42 ISSUE_PREPARED.*✓ Listo para retomar/);
+			assert.doesNotMatch(ui.frame().lines.map(stripTerminalSequences).join("\n"), /\[Fix\]|\[issue-42\]|@ada/, "tipo, worktree y autor están en el detalle, no en la fila");
 			assert.equal(ui.dispatched.length, 0); assert.equal(ui.authChecks(), 0, "abrir la lista no consulta el clasificador");
 			ui.input("\r");
 			for (let i = 0; i < 100 && !ui.prompts.length; i++) await setTimeout(20);
@@ -666,7 +740,7 @@ test("workspace_issue preparado: badges locales, Enter siempre detalle, Esc no c
 		for (let i = 0; i < 100 && !broken.frame().lines.map(stripTerminalSequences).join("\n").includes("ISSUE_PREPARED"); i++) await setTimeout(20);
 		broken.input("\r"); for (let i = 0; i < 100 && !broken.prompts.length; i++) await setTimeout(20);
 		assert.match(broken.prompts.at(-1)!, /Recuperación pendiente/); assert.doesNotMatch(broken.prompts.at(-1)!, /retomar trabajo · Cerrar/);
-		assert.equal(broken.dispatched.length, 0); assert.match(broken.frame().lines.map(stripTerminalSequences).join("\n"), /\[Fix\] \[Revisar\]/);
+		assert.equal(broken.dispatched.length, 0); assert.match(broken.frame().lines.map(stripTerminalSequences).join("\n"), /ISSUE_PREPARED.*△ Revisar/);
 	} finally { await broken.stop(); }
 });
 
@@ -887,7 +961,8 @@ test("workspace_OMI muestra Foundations completo con su procedencia; f y la pale
 	await ui.command("omi-platform");
 	const screen = () => ui.frame(132, 70).lines.map((line) => stripTerminalSequences(sliceByColumn(line, 0, 91))).join("\n");
 	assert.match(screen(), new RegExp(`KB · revisión ${foundationsHash(block).slice(0, 8)} · perillas abcdef01 · ana@example\\.test`));
-	assert.match(screen(), /Arranque: ask\. Te pide el sí antes de crear el issue/); assert.match(screen(), /Push \+ PR draft: auto\. Hace push de la rama/);
+	assert.match(screen(), /Arranque +◆ requiere confirmación · Te pide el sí antes de crear el issue/); assert.match(screen(), /Push \+ PR draft +▶ automático · Hace push de la rama/);
+	assert.match(screen(), /Push \+ PR draft no incluye merge/, "push + PR draft no se confunde con merge");
 	assert.match(screen(), /Patrones que requieren confirmación:/, "la pantalla OMI muestra el detalle, no un resumen");
 	for (const rule of block.confirmar) assert.match(screen(), new RegExp(`^ {3}${rule.replace(/[*+]/g, "\\$&")}\\s*$`, "m"), `cada patrón en su línea: ${rule}`);
 	assert.doesNotMatch(screen(), /y \d+ más/);
@@ -904,8 +979,11 @@ test("workspace_OMI muestra Foundations completo con su procedencia; f y la pale
 	assert.match(screen(), /Estado: configurado · revisión [0-9a-f]{8} · aceptada en esta máquina/);
 	assert.match(screen(), /Review: ask · Revisor local/); assert.match(screen(), /Deshabilitada: el trabajo para en el PR draft/);
 	assert.match(screen(), /✗ Lifecycle · falta: Continuidad sin configurar: el trabajo para en el PR draft\./, "lo que falta se lista con su estado");
-	// A 80×24 lo largo se parte, no se corta: el final de la política sigue a la vista.
-	assert.match(ui.frame(80, 24).lines.map(stripTerminalSequences).join(" ").replace(/\s+/g, " "), /abre el PR draft sin preguntar; nunca mergea ni fuerza\./);
+	// A 80×24 lo largo se parte, no se corta: recorriendo la vista, el final de la política sigue a la vista.
+	const pages: string[] = [];
+	for (let page = 0; page < 12; page++) { pages.push(ui.frame(80, 24).lines.map(stripTerminalSequences).join(" ").replace(/\s+/g, " ")); ui.input("\x1b[6~"); }
+	assert.ok(pages.some((frame) => /abre el PR draft sin preguntar; nunca mergea ni fuerza\./.test(frame)), "el final de la política se alcanza al recorrer la vista");
+	assert.match(pages[0]!, /FALTA CONFIGURAR/, "lo que requiere atención va primero");
 	const refreshes: unknown[] = []; const off = ui.events.on(CONFIG_REFRESH_EVENT, (event: unknown) => refreshes.push(event));
 	ui.input("r"); off();
 	assert.deepEqual(refreshes, [{ sessionFile }], "r también le pide al harness releer la configuración");
@@ -916,4 +994,81 @@ test("workspace_OMI muestra Foundations completo con su procedencia; f y la pale
 	await ui.command("omi");
 	assert.ok(ui.paletteOptions.at(-1)?.includes("Foundations"));
 	assert.equal(ui.dispatched.filter((entry) => entry.text === "/omi-foundations").length, 2, "la paleta lleva al mismo comando");
+});
+
+// #122: la validación transversal usa los renderers reales (no el HTML): cada vista, en claro y oscuro, a 132×40 y a 80×24, con y sin lateral.
+test("workspace_matriz #122: cada vista conserva su estado, el contexto y los controles en claro/oscuro, 132×40 y 80×24, con y sin lateral", async (t) => {
+	const home = await tempDir(t);
+	const git = (...args: string[]) => execFileSync("git", args, { cwd: home, stdio: "ignore" });
+	git("init", "-b", "main"); git("config", "user.email", "test@example.test"); git("config", "user.name", "Test");
+	const longName = `${"nombre-largo-".repeat(8)}.txt`;
+	await mkdir(join(home, "src")); await writeFile(join(home, "src", longName), "viejo\n"); await writeFile(join(home, "README.md"), "uno\n"); git("add", "."); git("-c", "commit.gpgsign=false", "commit", "-m", "initial");
+	await writeFile(join(home, "src", longName), "nuevo\notra\n"); await rm(join(home, "README.md")); await writeFile(join(home, "NUEVO.md"), "x\n");
+	const base = developmentProgress(createWorkflow({ number: 42, title: "Feature", body: "Details", url: "https://example.test/42", hash: "old" }, { root: home, commonDir: "/git", branch: "main", baseCommit: "base" }, "work", "now"));
+	const progress = { ...base, status: "waiting" as const, activity: "Esperando la revisión de la receta ".repeat(5), blockedReason: "Falta aprobación de la receta", dependsOn: "person" as const };
+	// Lo que cada vista muestra primero: es por lo que se abre y tiene que verse aun a 80×24.
+	const primary: Record<string, RegExp[]> = {
+		chat: [/CONVERSACIÓN REAL/],
+		issues: [/Offline/], prs: [/Offline/],
+		changes: [/raíz del repositorio · 1 archivo/, /src\/ · 1 archivo/, /E eliminado/, /N nuevo/, /M modificado/, /\+2 −1/],
+		omi: [/OMI/, /FALTA CONFIGURAR/],
+		workflow: [/Recorrido del harness/, /Issue #42/, /En espera/, /Bloqueo · Falta aprobación/, /Requiere tu intervención · depende de la persona/],
+	};
+	const visible = (lines: string[], width: number, sidebar: boolean) => {
+		const wide = sidebar && width >= 110; const body = lines.slice(3, -3);
+		return { main: body.map((line) => sliceByColumn(line, 0, wide ? width - 41 : width)), side: wide ? body.map((line) => sliceByColumn(line, width - 41, 41)) : [] };
+	};
+	try {
+		for (const appearance of ["dark", "light"] as const) {
+			const active = getThemeByName(appearance)!; setThemeInstance(active);
+			// Cada tema parte de sus propias preferencias (la lateral oculta se guarda), sobre el mismo repo.
+			const ui = await visualHarness(await tempDir(t), { cwd: home, theme: active }); t.after(ui.stop); ui.messages();
+			ui.events.emit("omi:workflow", { progress });
+			for (const sidebar of [true, false]) {
+				if (!sidebar) await ui.command("omi-sidebar");
+				for (const [width, height] of [[132, 40], [80, 24]] as const) for (const [index, view] of WORKSPACE_VIEWS.entries()) {
+					const where = `${appearance} ${width}x${height} ${sidebar ? "con" : "sin"} lateral · ${view.id}`;
+					await ui.command(view.command);
+					let lines: string[] = [];
+					const ready = () => { lines = ui.frame(width, height).lines.map(stripTerminalSequences); const main = visible(lines, width, sidebar).main.join("\n"); return (primary[view.id] ?? []).every((expected) => expected.test(main)); };
+					for (let i = 0; i < 120 && !ready(); i++) await setTimeout(25);
+					const { main, side } = visible(lines, width, sidebar); const screen = lines.join("\n");
+					assert.equal(lines.length, height, where); assert.ok(lines.every((line) => visibleWidth(line) <= width), where);
+					assert.ok(lines[1]!.includes(`[${index + 1} ${view.label}]`), `${where}: la pestaña activa\n${lines[1]}`);
+					for (const expected of primary[view.id] ?? []) assert.match(main.join("\n"), expected, `${where}: lo primero de la vista\n${screen}`);
+					assert.match(lines[height - 1]!, /Modelo: Modelo real/, `${where}: el modelo en el pie`);
+					if (view.id === "chat") assert.match(lines[height - 4]!, /Enter enviar/, `${where}: el editor`);
+					// El lateral sólo vive con ancho y si no se ocultó; sin él, el contexto pasa al pie.
+					if (sidebar && width >= 110) { assert.ok(side.some((line) => /[┌├]─ PROYECTO/.test(line)), `${where}: la lateral`); assert.match(side.join("\n"), /56k \/ 200k tokens/, `${where}: contexto en la lateral`); }
+					else { assert.doesNotMatch(screen, /[┌├]─ (PROYECTO|SESIÓN|GITHUB ACTIONS)/, `${where}: sin lateral`); assert.match(lines.slice(-3).join("\n"), /28%/, `${where}: el contexto pasa al pie`); }
+					if (view.id === "omi") assert.ok((screen.match(/sin proyecto OMI vinculado/gi) ?? []).length <= 1, `${where}: el vínculo opcional se dice una sola vez`);
+					// El mismo estado lleva el mismo color en todas las vistas y en los dos temas; el texto y el símbolo lo dicen igual.
+					if (width === 132 && sidebar) {
+						const row = (pattern: RegExp) => ui.frame(width, height).lines.find((line) => pattern.test(stripTerminalSequences(line))) ?? "";
+						if (view.id === "workflow") assert.ok(row(/Bloqueo · Falta aprobación/).includes(active.getFgAnsi(SEMANTICS.blocked.color)), `${where}: un bloqueo va en el color de error`);
+						// La fila seleccionada se resalta con el acento; para ver el color del tipo se baja un archivo.
+						if (view.id === "changes") { ui.input("\x1b[B"); assert.ok(row(/E eliminado\s+README/).includes(active.getFgAnsi(CHANGE_KINDS.deleted.color)), `${where}: un eliminado va en el color de error`); assert.ok(row(/N nuevo\s+NUEVO/).includes(active.getFgAnsi(CHANGE_KINDS.added.color)), `${where}: un nuevo va en el color de éxito`); }
+					}
+					// Las vistas de sólo lectura vuelven a Chat con Esc.
+					if (view.id !== "chat") { ui.input("\x1b"); assert.match(ui.frame(width, height).lines.map(stripTerminalSequences)[1]!, /\[1 Chat\]/, `${where}: Esc vuelve a Chat`); }
+				}
+			}
+		}
+	} finally { setThemeInstance(getThemeByName("dark")!); }
+});
+
+// #122: la referencia visual (design/README.md) es el contrato del runtime: tiene que decir lo mismo que el código.
+test("design/README.md documenta el vocabulario visual común del runtime (#122)", async () => {
+	const readme = await readFile(new URL("../design/README.md", import.meta.url), "utf8");
+	for (const [group, looks] of [["estados", SEMANTICS], ["permisos", PERMISSIONS], ["cambios", CHANGE_KINDS]] as const) {
+		for (const [name, look] of Object.entries(looks)) assert.ok(readme.includes(`${look.symbol} ${look.label}`), `el contrato visual no documenta el ${group} «${name}» (${look.symbol} ${look.label})`);
+	}
+	assert.match(readme, /Push \+ PR draft no incluye merge/); assert.match(readme, /el color nunca es la única señal/i);
+	assert.match(readme, /80 × 24/); assert.match(readme, /Requiere tu intervención/);
+	// El HTML no cambió en #122: lo que sólo hace el runtime se describe en su contrato y no como si la maqueta lo tuviera.
+	const from = readme.indexOf("## Lenguaje visual común"), to = readme.indexOf("## Qué revisar"); assert.ok(from > 0 && to > from);
+	const contract = readme.slice(from, to), maqueta = readme.slice(0, from) + readme.slice(to);
+	for (const claim of [/Sin vincular \(opcional\)/, /agrupa los archivos por carpeta/, /el archivo queda fijo arriba/]) {
+		assert.match(contract, claim, `el contrato del runtime no dice ${claim}`); assert.doesNotMatch(maqueta, claim, `la maqueta no tiene ${claim}: no se actualizó su HTML`);
+	}
 });

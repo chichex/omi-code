@@ -42,6 +42,7 @@ test("development_check_turn un gate espera el turno de otro worktree del repo, 
 	await sleep(80);
 	assert.equal((await f.state()).evidence.filter((e) => e.kind === "gate").length, 0, "mientras espera, no corre");
 	assert.equal(waitingEvents(f).length, 1, "el progreso se emite sólo cuando cambia el texto");
+	assert.ok(waitingEvents(f).every((e) => !("dependsOn" in e.progress!)), "esperar el turno de otro worktree no es esperar a la persona");
 	const released = Date.now(); await other.release();
 	const result = await pending;
 	assert.equal(result.isError, false);

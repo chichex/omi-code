@@ -6,15 +6,15 @@ import { loadWorkspacePreferences, saveWorkspacePreferences, type WorkspacePrefe
 export { loadWorkspacePreferences, saveWorkspacePreferences, type WorkspacePreferences } from "./preferences.ts";
 import { OmiSidebarSettings } from "./sidebar-settings.ts";
 import { sessionStats } from "./session-stats.ts";
-import { readEnvironments, readFileDiff, readGit, readGithub, readGithubDetail, readUntrackedPreview, resourceReader, sensitivePreviewPath, type EnvironmentStatus, type GitSnapshot, type GithubItem, type Resources } from "./data.ts";
+import { readEnvironments, readFileDiff, readGit, readGithub, readGithubDetail, readUntrackedPreview, resourceReader, sensitivePreviewPath, type ChangedFile, type EnvironmentStatus, type GitSnapshot, type GithubItem, type Resources } from "./data.ts";
 import { text, tokens } from "./presentation.ts";
 import { field, notice, OmiCommandPalette, OmiInfoModal } from "./modals.ts";
 import { CompactTranscript, Lines, ReadView } from "./components.ts";
 import { transcriptRoots, workspaceEditor, workspaceFooter, workspaceHeader, workspaceRoot, workspaceWelcome } from "./chrome.ts";
 import { actionsDetail, branchPrDetail, contextDetail, resourcesDetail, subagentsDetail, workspaceDetail, type InfoDetail } from "./details.ts";
-import { changesViewLines, githubViewLines, type GithubView } from "./read-views.ts";
+import { changesOffset, changesPinnedRows, changesViewLines, githubViewLines, type GithubView } from "./read-views.ts";
 import { omiViewLines } from "./omi-view.ts";
-import { profilesViewLines } from "./profiles-view.ts";
+import { profilesFocus, profilesViewLines } from "./profiles-view.ts";
 import { WORKSPACE_VIEWS, type WorkspaceView } from "./navigation.ts";
 import { ACTION_GROUPS, readActionRuns, type ActionGroup, type ActionState } from "./github-actions.ts";
 import { workspaceSidebar } from "./sidebar.ts";
@@ -59,7 +59,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 		let issueSessionTask: Promise<void> | undefined; let mainSessionTask: Promise<unknown> | undefined;
 		let environments: EnvironmentStatus[] = []; let services: string[] = []; let project: string | undefined; let envError: string | undefined; let envAt: number | undefined;
 		let localBusy = false; let remoteBusy = false; let timer: ReturnType<typeof setInterval> | undefined;
-		let lastRemote = 0; let selectedFile = 0; let diff: string | undefined; let diffLoading = false; let diffRequest = 0;
+		let lastRemote = 0; let selectedFile = 0; let diff: string | undefined; let diffLoading = false; let diffRequest = 0; let openedFile: ChangedFile | undefined;
 		let baseRoot: Component | undefined; let root: Component | undefined; let projectRoot: Component | undefined; let layoutCompatible = false;
 		let document: Component; let pending: Component; let status: Component; let above: Component; let editor: Container; let below: Component; let footer: Component;
 		let workspaceDocument: Component; let modelShortcut = "Ctrl L";
@@ -125,7 +125,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			if (!active || localBusy) return; localBusy = true;
 			const previousIdentity = gitIdentity();
 			await Promise.all([
-				(async () => { try { const value = await readGit(ctx.cwd, controller.signal); if (active) { git = value; gitError = false; } } catch { if (active) gitError = true; } })(),
+				(async () => { try { const value = await readGit(ctx.cwd, controller.signal); if (active) { const before = gitIdentity(); git = value; gitError = false; /* La selección y el diff se reinician junto con la lista nueva, no cuando termina el resto de la lectura. */ if (before !== gitIdentity()) { diffRequest++; diffLoading = false; diff = undefined; openedFile = undefined; selectedFile = 0; } } } catch { if (active) gitError = true; } })(),
 				(async () => { try { const value = await sampleResources(ctx.cwd, controller.signal); if (active) resources = value; } catch { /* conservar última muestra, nunca inventar ceros */ } })(),
 			]);
 			if (active) {
@@ -149,7 +149,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 				}
 			}
 			localBusy = false;
-			if (active && previousIdentity !== gitIdentity()) { github.issues = emptyGithubList(); github.prs = emptyGithubList(); actions = { reviews: {}, releases: {} }; branchPr = undefined; branchPrError = undefined; environments = []; services = []; envAt = undefined; envError = undefined; project = undefined; diffRequest++; diffLoading = false; diff = undefined; selectedFile = 0; issuesPane.offset = 0; prsPane.offset = 0; }
+			if (active && previousIdentity !== gitIdentity()) { github.issues = emptyGithubList(); github.prs = emptyGithubList(); actions = { reviews: {}, releases: {} }; branchPr = undefined; branchPrError = undefined; environments = []; services = []; envAt = undefined; envError = undefined; project = undefined; issuesPane.offset = 0; prsPane.offset = 0; }
 			changed();
 			if (active && (previousIdentity !== gitIdentity() || Date.now() - lastRemote > 30_000)) void refreshRemote();
 		}
@@ -259,7 +259,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 		});
 		async function openChange(): Promise<void> {
 			const snapshot = git; const file = snapshot?.changes[selectedFile]; if (!snapshot || !file) return;
-			const request = ++diffRequest; diffLoading = true; changed();
+			const request = ++diffRequest; diffLoading = true; openedFile = file; changed();
 			const current = (): boolean => active && request === diffRequest && git?.root === snapshot.root;
 			try {
 				if (file.status === "??" && sensitivePreviewPath(file.path)) {
@@ -271,17 +271,26 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 				const value = await (file.status === "??" ? readUntrackedPreview(snapshot, file, controller.signal) : readFileDiff(snapshot, file, controller.signal));
 				if (current()) diff = value;
 			} catch { if (current()) diff = "No se pudo abrir el archivo. Puede haberse eliminado o no tener permisos de lectura."; }
-			finally { if (request === diffRequest) { diffLoading = false; changesPane.offset = 0; changed(); } }
+			finally {
+				if (request === diffRequest) {
+					diffLoading = false;
+					// Una confirmación rechazada vuelve a la lista: ya no hay archivo abierto y la selección sigue a la vista.
+					if (diff === undefined) { openedFile = undefined; changesPane.offset = changesOffset(git, gitError, selectedFile, 0, changesRows()); } else changesPane.offset = 0;
+					changed();
+				}
+			}
 		}
-		const changesPane = new ReadView((width) => changesViewLines(theme(), { git, gitError, diff, diffLoading, selectedFile }, width), (data) => {
+		const changesRows = (): number => Math.max(1, rows() - 6);
+		const changesSnapshot = () => ({ git, gitError, diff, diffLoading, selectedFile, ...(openedFile ? { openedFile } : {}) });
+		const changesPane = new ReadView((width) => changesViewLines(theme(), changesSnapshot(), width), (data) => {
 			if (matchesKey(data, "escape")) { switchView("chat"); return true; }
-			if (matchesKey(data, "backspace")) { diffRequest++; diffLoading = false; diff = undefined; changesPane.offset = 0; changed(); return true; }
+			if (matchesKey(data, "backspace")) { diffRequest++; diffLoading = false; diff = undefined; openedFile = undefined; changesPane.offset = changesOffset(git, gitError, selectedFile, 0, changesRows()); changed(); return true; }
 			if (diff === undefined && !diffLoading) {
-				if (matchesKey(data, "up") || matchesKey(data, "down")) { selectedFile = Math.max(0, Math.min((git?.changes.length ?? 1) - 1, selectedFile + (matchesKey(data, "up") ? -1 : 1))); changesPane.offset = Math.max(0, selectedFile - Math.max(1, rows() - 12)); changed(); return true; }
+				if (matchesKey(data, "up") || matchesKey(data, "down")) { selectedFile = Math.max(0, Math.min((git?.changes.length ?? 1) - 1, selectedFile + (matchesKey(data, "up") ? -1 : 1))); changesPane.offset = changesOffset(git, gitError, selectedFile, changesPane.offset, changesRows()); changed(); return true; }
 				if (matchesKey(data, "return")) { void openChange(); return true; }
 			}
 			return false;
-		}, changed, () => rows() - 6);
+		}, changed, changesRows, () => changesPinnedRows(changesSnapshot()));
 		const githubInspector = new GithubInspector({ state: () => ({ ctx, git, github, view: view === "profiles" ? "omi" : view, preparations, preparationsError }), active: () => active,
 			gitIdentity, changed, modalBusy: () => !!finishModal, signal: controller.signal, offline: parsed.offline, pi, info, onBegin: () => switchView("chat"), canBegin: !developmentOffline(args, io.env) });
 		const showGithubDetail = (kind: GithubView): Promise<void> => githubInspector.show(kind);
@@ -341,12 +350,15 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			if (data === "f") { editFoundations(); return true; }
 			return false;
 		}, changed, () => rows() - 6);
+		// Cuál perfil se ve cuando no entran todos; undefined: el de la sesión. Sólo cambia lo que se muestra, nunca una selección.
+		let profilesFocusAt: number | undefined;
 		const profilesPane = new ReadView((width) => {
 			const file = ctx.sessionManager.getSessionFile();
-			return profilesViewLines(theme(), file ? sessionProfileView(file) : undefined, width, file ? profileViewError(file) : undefined);
+			return profilesViewLines(theme(), file ? sessionProfileView(file) : undefined, width, file ? profileViewError(file) : undefined, profilesFocusAt);
 		}, (data) => {
-			if (matchesKey(data, "escape")) { switchView("omi"); return true; }
+			if (matchesKey(data, "escape")) { profilesFocusAt = undefined; switchView("omi"); return true; }
 			const file = ctx.sessionManager.getSessionFile();
+			if (matchesKey(data, "left") || matchesKey(data, "right")) { profilesFocusAt = profilesFocus(file ? sessionProfileView(file) : undefined, profilesFocusAt, matchesKey(data, "left") ? -1 : 1); changed(); return true; }
 			if (data === "r") { if (file) pi.events.emit(PROFILE_REFRESH_EVENT, { sessionFile: file }); return true; }
 			if (matchesKey(data, "return")) { void openProfiles(); return true; }
 			return false;

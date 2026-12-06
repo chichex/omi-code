@@ -193,8 +193,10 @@ test("riesgo alto: /omi-work fix con el sí de la persona abre la ronda y el di�
  assert.match(f.confirmationDetails[index] ?? "", /riesgo alto/i, "el sí se da sabiendo el riesgo de la receta");
 });
 
-// Riesgo alto: sin pass de Seguridad sobre el contenido, la confirmación del merge lo dice primero; con pass, no.
-for (const verdict of ["unknown", "pass"] as const) test(`riesgo alto con Seguridad ${verdict}: la confirmación del merge ${verdict === "pass" ? "no avisa" : "avisa primero"}`, async t => {
+// Riesgo alto: sin pass de Seguridad sobre el contenido, la confirmación del merge lo advierte; con pass, no.
+// #122: como toda confirmación (design/README.md «Confirmaciones»), empieza por el efecto y el destino, sigue con la identidad
+// exacta y los checks, y deja las advertencias al final, con su marca.
+for (const verdict of ["unknown", "pass"] as const) test(`riesgo alto con Seguridad ${verdict}: la confirmación del merge empieza por el efecto y ${verdict === "pass" ? "no avisa" : "avisa al final"}`, async t => {
  const high: Plan = { ...plan, classification: { ...plan.classification, risk: "high" }, lenses: ["compliance", "security"] };
  const lens = (lens: Review["lens"], verdict: Review["verdict"]) => (fingerprint: string): Review => ({ lens, fingerprint, verdict, findings: verdict === "pass" ? [] : ["Sin resultado del lente: conexión (3 intentos)"], ...(verdict === "unknown" ? { noResult: true as const } : {}), at: AT });
  const { f, gh, head } = await setup(t, "acme/app", block => { block.land.maxRisk = "high"; }, { plan: high, lenses: fingerprint => [lens("compliance", "pass")(fingerprint), lens("security", verdict)(fingerprint)] });
@@ -206,8 +208,16 @@ for (const verdict of ["unknown", "pass"] as const) test(`riesgo alto con Seguri
  await f.command("land");
  const index = f.prompts.findIndex(p => /Mergear el PR #42/.test(p)); assert.ok(index >= 0, "llega a la confirmación del merge");
  const detail = f.confirmationDetails[index] ?? "";
- if (verdict === "pass") assert.doesNotMatch(detail, /Seguridad sin veredicto/);
- else assert.equal(detail.split("\n")[0], "Seguridad sin veredicto en un cambio de riesgo alto: el merge pide tu sí.");
+ const lines = detail.split("\n");
+ assert.match(lines[0]!, /^Integra el PR #42 en main con squash\. No lo entrega: Ship se verifica después\.$/, `lo primero es el efecto, con la base\n${detail}`);
+ assert.equal(lines[1], "Destino: acme/app · rama `main`");
+ const order = ["Identidad:", `HEAD ${head}`, "Checks: ", "Reviews: ada APPROVED"].map(needle => detail.indexOf(needle));
+ assert.ok(order.every(at => at > 0), `${order}\n${detail}`); assert.deepEqual(order, [...order].sort((a, b) => a - b), detail);
+ if (verdict === "pass") assert.doesNotMatch(detail, /Seguridad sin veredicto|△/);
+ else {
+  assert.equal(lines.at(-1), "△ Seguridad sin veredicto en un cambio de riesgo alto: el merge pide tu sí.", "la advertencia va al final, con su marca");
+  assert.ok(detail.indexOf("△") > order.at(-1)!, "ninguna advertencia precede a lo que se mergea");
+ }
  assert.ok(!effects(gh).some(e => e.includes("PUT")), "sin sí no hay merge");
 });
 
