@@ -8,6 +8,7 @@ import { continuityPauseLine } from "../src/harness/continuity-pause-text.ts";
 import { persistGhaReviewRequest } from "../src/harness/gha-review-io.ts";
 import type { LifecyclePorts } from "../src/tui/development-lifecycle.ts";
 import { fakeRunner } from "./helpers/runner.ts";
+import type { FakeGitHub } from "./helpers/lifecycle.ts";
 
 function enabled(state: Workflow) {
  assert.ok(state.version === 2 && state.lifecycle.status === "enabled", "el host adoptó el PR recién publicado");
@@ -328,20 +329,125 @@ test("riesgo alto con Land en riesgo bajo: marca listo, no mergea y pausa sin «
  assert.equal(gh.mutations.filter(args => args.includes("PUT")).length, 0, "OMI no mergeó");
 });
 
-for (const risk of ["low", "high"] as const) test(`checks en rojo con riesgo ${risk}: pausa «Land no listo», nunca invita a mergear afuera`, async t => {
- const { f, gh, head } = await continuityFixture(t, { historical: true, risk, change: block => {
+for (const risk of ["low", "high"] as const) test(`checks en rojo con riesgo ${risk}: pausa «Land no listo» enseguida, nunca invita a mergear afuera`, async t => {
+ const wait = landClock(() => {});
+ const { f, gh, head } = await continuityFixture(t, { historical: true, risk, lifecycle: wait.ports, change: block => {
   block.continuity = { ...autoContinuity, entry: "manual" };
   block.review.mode = "auto"; block.land.mode = "auto";
  } });
  gh.reviews.push({ id: 601, login: "ada", state: "APPROVED", commit_id: head, body: "" });
- gh.checks[0]!.conclusion = "failure";
+ gh.checks[0]!.conclusion = "failure"; gh.mergeableState = "blocked";
  await f.command("adopt");
  const state = await f.state();
  assert.equal(gh.pull.merged, false); assert.equal(gh.mutations.filter(args => args.includes("PUT")).length, 0);
+ assert.equal(wait.polls(), 0, "un check en rojo no se espera: esperar no lo arregla");
  const pause = state.version === 2 ? state.continuityPause : undefined;
  assert.deepEqual(pause && { reason: pause.reason, stage: pause.stage }, { reason: "land-not-ready", stage: "land" }, "la causa son los checks, no el riesgo");
- assert.match(pause?.detail ?? "", /checks pendientes\/fallidos/);
+ assert.equal(pause?.detail, "Land no está listo: Falló el check `cierre`");
  assert.doesNotMatch(continuityPauseLine(pause!), /GitHub/, "no sugiere mergear afuera");
+ assert.match(continuityPauseLine(pause!), /alcanza con volver a correr \/omi-work land/);
+});
+
+// Land espera el CI (#119, #122): tras el push corren a la vez la Review (~3,5 min) y `cierre` (~10,5 min). Land llegaba
+// antes, leía GitHub una vez y pausaba. Ahora sondea con plazo, fuera de operate(): mirar GitHub no gasta presupuesto.
+/** Reloj falso de la espera de Land y del tiempo activo: cada sondeo avanza el reloj y deja que el test cambie GitHub. */
+function landClock(onPoll: (poll: number) => void, limitMs = 30 * 60_000) {
+ let clock = 0, polls = 0;
+ const ports: LifecyclePorts = { monotonic: () => clock, landWait: { pollMs: 20_000, limitMs, now: () => clock, sleep: async (ms, signal) => { signal.throwIfAborted(); clock += ms; polls++; onPoll(polls); } } };
+ return { ports, polls: () => polls };
+}
+async function landWaitFixture(t: Parameters<typeof continuityFixture>[0], onPoll: (gh: FakeGitHub, poll: number) => void, limitMs?: number) {
+ let gh: FakeGitHub | undefined;
+ const wait = landClock(poll => { if (gh) onPoll(gh, poll); }, limitMs);
+ const fixture = await continuityFixture(t, { historical: true, lifecycle: wait.ports, change: block => {
+  block.continuity = { ...autoContinuity, entry: "manual" }; block.review.mode = "auto"; block.land.mode = "auto";
+ } });
+ gh = fixture.gh; fixture.gh.reviews.push({ id: 601, login: "ada", state: "APPROVED", commit_id: fixture.head, body: "" });
+ return { ...fixture, polls: wait.polls };
+}
+const pauseOf = (state: Workflow) => state.version === 2 ? state.continuityPause : undefined;
+const shown = (f: { progress: unknown[] }) => JSON.stringify(f.progress);
+
+test("Land espera el CI: con `cierre` en curso sondea y, al pasar a verde, mergea sin pausar ni gastar presupuesto", async t => {
+ const { f, gh, polls } = await landWaitFixture(t, (gh, poll) => { if (poll === 2) { gh.checks[0]!.status = "completed"; gh.checks[0]!.conclusion = "success"; gh.mergeableState = "clean"; } });
+ gh.checks[0]!.status = "in_progress"; gh.checks[0]!.conclusion = null; gh.mergeableState = "blocked";
+ await f.command("adopt");
+ const state = await f.state(), s = enabled(state);
+ assert.equal(gh.pull.merged, true, "mergea cuando GitHub termina"); assert.equal(polls(), 2);
+ assert.equal(pauseOf(state), undefined, "no pausa");
+ assert.ok(s.budget.activeMilliseconds < 20_000, `la espera no se cobra al presupuesto: ${s.budget.activeMilliseconds} ms activos`);
+ assert.match(shown(f), /Land espera a GitHub: `cierre` en curso \(0 min de 30\)/, "el avance se ve en la TUI");
+ assert.equal(gh.mutations.filter(args => args.includes("PUT")).length, 1);
+});
+
+test("Land espera el CI: mientras GitHub calcula la mergeability (null) espera y después sigue", async t => {
+ const { f, gh, polls } = await landWaitFixture(t, (gh, poll) => { if (poll === 1) { gh.mergeable = true; gh.mergeableState = "clean"; } });
+ gh.mergeable = null; gh.mergeableState = "unknown";
+ await f.command("adopt");
+ assert.equal(gh.pull.merged, true); assert.equal(polls(), 1); assert.equal(pauseOf(await f.state()), undefined);
+ assert.match(shown(f), /Land espera a GitHub: calcula si se puede mergear/);
+});
+
+test("Land espera el CI: un check requerido que todavía no aparece se espera", async t => {
+ const { f, gh, polls } = await landWaitFixture(t, (gh, poll) => {
+  if (poll === 1) gh.checks.push({ id: 1001, name: "cierre", app: 15368, conclusion: null, status: "queued" });
+  if (poll === 3) { gh.checks[0]!.status = "completed"; gh.checks[0]!.conclusion = "success"; }
+ });
+ gh.checks.length = 0;
+ await f.command("adopt");
+ assert.equal(gh.pull.merged, true); assert.equal(polls(), 3); assert.equal(pauseOf(await f.state()), undefined);
+ assert.match(shown(f), /Land espera a GitHub: `cierre` sin empezar/);
+});
+
+test("Land espera el CI: con conflictos pausa enseguida, sin esperar", async t => {
+ const { f, gh, polls } = await landWaitFixture(t, () => {});
+ gh.mergeable = false; gh.mergeableState = "dirty";
+ await f.command("adopt");
+ const pause = pauseOf(await f.state());
+ assert.equal(gh.pull.merged, false); assert.equal(polls(), 0);
+ assert.deepEqual(pause && { reason: pause.reason, detail: pause.detail }, { reason: "land-not-ready", detail: "Land no está listo: El PR tiene conflictos con main" });
+});
+
+test("Land espera el CI: al vencer el plazo pausa «Land no listo» con lo que faltó; volver a correr land alcanza", async t => {
+ const { f, gh, polls } = await landWaitFixture(t, () => {});
+ gh.checks[0]!.status = "in_progress"; gh.checks[0]!.conclusion = null; gh.mergeableState = "blocked";
+ await f.command("adopt");
+ const pause = pauseOf(await f.state());
+ assert.equal(gh.pull.merged, false); assert.equal(gh.mutations.filter(args => args.includes("PUT")).length, 0);
+ assert.equal(polls(), 90, "30 min de a 20 s");
+ assert.deepEqual(pause && { reason: pause.reason, stage: pause.stage, detail: pause.detail }, { reason: "land-not-ready", stage: "land", detail: "Land no está listo: GitHub todavía no terminó `cierre` tras esperar 30 min" });
+ assert.match(continuityPauseLine(pause!), /alcanza con volver a correr \/omi-work land/);
+ assert.match(shown(f), /\(29 min de 30\)/);
+ // Lo que dice el texto: con `cierre` en verde, /omi-work land sigue solo hasta el merge.
+ gh.checks[0]!.status = "completed"; gh.checks[0]!.conclusion = "success"; gh.mergeableState = "clean";
+ await f.command("land");
+ assert.equal(gh.pull.merged, true);
+});
+
+test("Land espera el CI: si lo mergean afuera durante la espera, pausa enseguida y land lo registra", async t => {
+ const { f, gh, polls } = await landWaitFixture(t, (gh, poll) => { if (poll === 1) { gh.pull.merged = true; gh.pull.mergeSha = "e".repeat(40); } });
+ gh.checks[0]!.status = "in_progress"; gh.checks[0]!.conclusion = null;
+ await f.command("adopt");
+ const pause = pauseOf(await f.state());
+ assert.equal(polls(), 1, "no sigue esperando un PR que ya no está abierto");
+ assert.deepEqual(pause && { reason: pause.reason, detail: pause.detail }, { reason: "land-not-ready", detail: "Land no está listo: El PR ya se mergeó" });
+ await f.command("land");
+ const after = await f.state();
+ assert.ok(after.version === 2 && after.lifecycle.status === "enabled"); assert.equal(after.lifecycle.merges?.length, 1, "registra el merge externo");
+ assert.equal(gh.mutations.filter(args => args.includes("PUT")).length, 0, "OMI no mergeó");
+});
+
+test("Land espera el CI: cancelar corta la espera sin otra lectura ni merge", async t => {
+ const controller = new AbortController();
+ const { f, gh, polls } = await landWaitFixture(t, (_gh, poll) => { if (poll === 1) controller.abort(); });
+ gh.checks[0]!.status = "in_progress"; gh.checks[0]!.conclusion = null;
+ Reflect.set(f.context, "signal", controller.signal);
+ let readsAtAbort = -1;
+ const handle = gh.handle; gh.handle = (args, input) => { if (controller.signal.aborted && readsAtAbort < 0) readsAtAbort = gh.reads.length; return handle(args, input); };
+ await f.command("adopt");
+ assert.equal(polls(), 1, "no vuelve a dormir"); assert.equal(gh.pull.merged, false);
+ assert.equal(gh.mutations.filter(args => args.includes("PUT")).length, 0);
+ assert.equal(readsAtAbort, -1, "después de cancelar no se lee más GitHub");
 });
 
 test("Al rendirse = seguir: sin rondas, los hallazgos quedan anotados y Land mergea igual (#115)", async t => {
