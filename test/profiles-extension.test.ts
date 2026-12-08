@@ -1,5 +1,6 @@
-// #133 (Fase 0 de OMI Flow): OMI carga los perfiles sin el harness. La tabla muestra sólo el Orquestador, lo
-// guardado en las otras filas se conserva, el Orquestador es el modelo del chat y no hay comandos ni tools del harness.
+// #133 (Fase 0 de OMI Flow): OMI carga los perfiles sin el harness. La tabla muestra el Orquestador y, desde la Fase 1, el
+// Implementador; lo guardado en las otras filas se conserva, el Orquestador es el modelo del chat y no hay comandos ni
+// tools del harness.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { agentDir } from "../src/core/paths.ts";
@@ -33,22 +34,22 @@ test("omi-profiles: se llama así y no registra comandos, tools ni el arranque d
 	assert.deepEqual(f.commandNames().filter((name) => name !== "omi-ask"), [], "ni /omi-work ni /omi-foundations");
 });
 
-test("omi-profiles: la tabla muestra sólo el Orquestador, conserva las otras filas y lo guardado pasa a ser el modelo del chat", async (t) => {
+test("omi-profiles: la tabla muestra el Orquestador y el Implementador, que toma lo elegido en Implementar; conserva las otras filas y lo guardado pasa a ser el modelo del chat", async (t) => {
 	const f = await withProfiles(t);
-	const hidden = { implementer: { provider: "dos", id: "same/model" }, "pr.security": { provider: "dos", id: "same/model", thinking: "high" as const } };
-	await f.store.saveCatalog({ version: 1, defaultProfile: "Rápido", profiles: [{ name: "Rápido", models: hidden }] });
+	const hidden = { "pr.security": { provider: "dos", id: "same/model", thinking: "high" as const } }, implement = { provider: "dos", id: "same/model" };
+	await f.store.saveCatalog({ version: 1, defaultProfile: "Rápido", profiles: [{ name: "Rápido", models: { implement, ...hidden } }] });
 	await f.attach(); await f.settled();
-	// La subvista de OMI › p: el estado y la grilla de una sola fila, sin trabajo activo.
+	// La subvista de OMI › p: el estado y la grilla de dos filas, sin trabajo activo.
 	const view = sessionProfileView(f.file)!;
-	assert.deepEqual(view.rows.map((row) => row.key), ["orchestrator"]); assert.equal(view.work, undefined);
+	assert.deepEqual(view.rows.map((row) => row.key), ["orchestrator", "implementer"]); assert.equal(view.work, undefined);
 	// Enter sobre la celda del Orquestador: uno/same/model con el effort que propone el selector; Ctrl+S guarda.
 	await f.edit([K.enter, "u", "n", "o", K.enter, K.enter, K.save]);
 	const screen = f.profileScreens.at(-1)![0]!;
-	assert.match(screen, /Orquestador/);
-	for (const gone of [/Implementar/, /Verificar/, /Review local/, /hereda del orquestador/]) assert.doesNotMatch(screen, gone);
+	assert.match(screen, /Orquestador/); assert.match(screen, /Implementador/); assert.match(screen, /Implementador │ model/, "el Implementador ya trae lo de Implementar");
+	for (const gone of [/Implementar/, /Verificar/, /Review local/]) assert.doesNotMatch(screen, gone);
 	const saved = (await f.store.readCatalog()).profiles[0]!;
 	assert.deepEqual(saved.orchestrator, { provider: "uno", id: "same/model", thinking: "medium" });
-	assert.deepEqual(saved.models, hidden, "lo elegido en las filas ocultas queda guardado para las fases siguientes");
+	assert.deepEqual(saved.models, { implementer: implement, ...hidden }, "Implementar pasa a Implementador y lo demás queda guardado para las fases siguientes");
 	assert.equal(f.context.model?.provider, "uno", "el chat usa el Orquestador guardado");
 	assert.ok(f.messages.includes("Perfiles guardados."), f.messages.join("\n"));
 	assert.ok(!f.messages.some((message) => /trabajo|harness|omi-work/.test(message)), f.messages.join("\n"));

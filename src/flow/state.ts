@@ -1,0 +1,137 @@
+// Estado de un flujo de OMI Flow (#133): un archivo local por issue bajo el common-dir de Git, compartido por todos los
+// worktrees del repo, con lock y revisión. La verdad del flujo vive acá; GitHub es un espejo. Cerrar OMI no pierde nada:
+// `/omi-flow #N` lee este archivo y sigue donde estaba.
+import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import { lstat, open, readFile, rename, unlink, type FileHandle } from "node:fs/promises";
+import { hostname } from "node:os";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { Type, type Static } from "typebox";
+import { Value } from "typebox/value";
+import { codeIs, directories } from "./fs.ts";
+
+const MAX_BYTES = 4 * 1024 * 1024;
+const Text = (max: number) => Type.String({ maxLength: max });
+const GateRunSchema = Type.Object({
+	command: Text(2000), exitCode: Type.Union([Type.Integer(), Type.Null()]),
+	outcome: Type.Union([Type.Literal("passed"), Type.Literal("failed"), Type.Literal("interrupted")]), output: Text(12000), at: Text(64),
+}, { additionalProperties: false });
+export type GateRun = Static<typeof GateRunSchema>;
+const StateSchema = Type.Object({
+	version: Type.Literal(1), id: Text(64), revision: Type.Integer({ minimum: 0 }),
+	repo: Type.String({ pattern: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", maxLength: 200 }),
+	issue: Type.Object({ number: Type.Integer({ minimum: 1 }), title: Text(2000), body: Text(200000), url: Text(2048) }, { additionalProperties: false }),
+	/** El commit de origin/main fijado al arrancar: base del worktree y de donde se leyó `.omi/flow.json`. */
+	base: Type.Object({ commit: Type.String({ pattern: "^[a-f0-9]{40}([a-f0-9]{24})?$" }) }, { additionalProperties: false }),
+	/** El `.omi/flow.json` de la base, tal cual; null: no había y vale el default. */
+	configFile: Type.Unknown(),
+	mainRoot: Text(4096), commonDir: Text(4096), worktree: Text(4096), branch: Text(255),
+	/** El worktree ya existe y recibió los cambios sin commitear del repo principal. */
+	prepared: Type.Boolean(),
+	status: Type.Union([Type.Literal("running"), Type.Literal("paused"), Type.Literal("done")]),
+	/** El step actual y en qué parte está: `pending` todavía no arrancó (pide confirmación si auto es false); `working`, su agente trabaja. */
+	step: Text(64), stage: Type.Union([Type.Literal("pending"), Type.Literal("working")]),
+	/** Por qué está pausado, o cómo terminó. */
+	reason: Type.Optional(Text(4000)),
+	attempts: Type.Integer({ minimum: 0 }),
+	/** Los gates antes de tocar código y la última corrida al cerrar. */
+	baseline: Type.Array(GateRunSchema, { maxItems: 20 }), gates: Type.Array(GateRunSchema, { maxItems: 20 }),
+	commit: Type.Optional(Type.Object({ sha: Type.String({ pattern: "^[a-f0-9]{40}([a-f0-9]{24})?$" }), message: Text(300), summary: Text(8000) }, { additionalProperties: false })),
+	pr: Type.Optional(Type.Object({ number: Type.Integer({ minimum: 1 }), url: Text(2048) }, { additionalProperties: false })),
+	/** Lo que la persona escribió para el flujo (Comentar, o mientras corría) y el step que lo recibe. */
+	indications: Type.Array(Type.Object({ at: Text(64), step: Text(64), text: Text(8000), delivered: Type.Boolean() }, { additionalProperties: false }), { maxItems: 100 }),
+	skipped: Type.Array(Type.Object({ step: Text(64), reason: Text(500) }, { additionalProperties: false }), { maxItems: 20 }),
+	/** Quién lo está corriendo: un solo proceso a la vez. */
+	owner: Type.Optional(Type.Object({ pid: Type.Integer({ minimum: 1 }), hostname: Text(255), session: Text(200) }, { additionalProperties: false })),
+	createdAt: Text(64), updatedAt: Text(64),
+}, { additionalProperties: false });
+export type FlowState = Static<typeof StateSchema>;
+
+export class FlowStateConflictError extends Error {
+	constructor(message = "El flujo cambió en otra sesión; volvé a leerlo con /omi-flow status") { super(message); this.name = "FlowStateConflictError"; }
+}
+
+function assertCommonDir(commonDir: string): void {
+	if (!isAbsolute(commonDir) || resolve(commonDir) !== commonDir || commonDir.includes("\0")) throw new Error("El common-dir de Git tiene que ser una ruta absoluta normalizada");
+}
+export function flowStatePath(commonDir: string, issue: number): string {
+	assertCommonDir(commonDir);
+	if (!Number.isSafeInteger(issue) || issue < 1) throw new Error("Número de issue inválido");
+	return join(commonDir, "omi", "flow", `${issue}.json`);
+}
+
+export function parseFlowState(value: unknown): FlowState {
+	if (!Value.Check(StateSchema, value)) throw new Error("Estado del flujo inválido; no se adivina nada: revisalo a mano");
+	return value;
+}
+
+/** Sin seguir symlinks y con tope de tamaño. undefined: no hay flujo para ese issue. */
+export async function readFlowState(commonDir: string, issue: number): Promise<FlowState | undefined> {
+	const path = flowStatePath(commonDir, issue);
+	try {
+		await directories(dirname(path), false);
+		const entry = await lstat(path);
+		if (!entry.isFile() || entry.isSymbolicLink() || entry.size > MAX_BYTES) throw new Error(`Estado del flujo inseguro: ${path}`);
+		const raw = await readFile(path, { encoding: "utf8", flag: constants.O_RDONLY | constants.O_NOFOLLOW });
+		let value: unknown;
+		try { value = JSON.parse(raw); } catch { throw new Error(`Estado del flujo ilegible: ${path}`); }
+		const state = parseFlowState(value);
+		if (state.issue.number !== issue) throw new Error("El estado del flujo pertenece a otro issue");
+		return state;
+	} catch (error) { if (codeIs(error, "ENOENT")) return undefined; throw error; }
+}
+
+// Un lock de un proceso de este host que ya no existe es de un OMI que se cortó a mitad de una escritura: se retira.
+// Uno de otro host, o ilegible, no se toca.
+async function takeLock(path: string): Promise<FileHandle> {
+	for (let attempt = 0; attempt < 2; attempt++) {
+		try {
+			const lock = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+			await lock.writeFile(JSON.stringify({ pid: process.pid, hostname: hostname() }));
+			return lock;
+		} catch (error) {
+			if (!codeIs(error, "EEXIST") || attempt > 0) throw error instanceof Error && codeIs(error, "EEXIST") ? new FlowStateConflictError(`El flujo está bloqueado por otro proceso. Si no hay otro OMI activo, revisá ${path} y retiralo a mano.`) : error;
+			let owner: unknown;
+			try { owner = JSON.parse(await readFile(path, { encoding: "utf8", flag: constants.O_RDONLY | constants.O_NOFOLLOW })); } catch { owner = undefined; }
+			const pid = owner && typeof owner === "object" && "pid" in owner && typeof owner.pid === "number" ? owner.pid : undefined;
+			const host = owner && typeof owner === "object" && "hostname" in owner ? owner.hostname : undefined;
+			if (pid === undefined || host !== hostname() || processAlive(pid)) throw new FlowStateConflictError(`El flujo está bloqueado por otro proceso (pid ${pid ?? "?"}). Si no hay otro OMI activo, revisá ${path} y retiralo a mano.`);
+			await unlink(path).catch((e: unknown) => { if (!codeIs(e, "ENOENT")) throw e; });
+		}
+	}
+	throw new FlowStateConflictError();
+}
+export function processAlive(pid: number): boolean {
+	try { process.kill(pid, 0); return true; } catch (error) { return !codeIs(error, "ESRCH"); }
+}
+async function releaseLock(path: string, lock: FileHandle): Promise<void> {
+	try {
+		const owner = await lock.stat(), current = await lstat(path);
+		if (owner.dev === current.dev && owner.ino === current.ino) await unlink(path);
+	} catch (error) { if (!codeIs(error, "ENOENT")) throw error; }
+	finally { await lock.close(); }
+}
+
+/** Escribe el estado nuevo si el vigente sigue en `expected` (undefined: todavía no existe). La revisión avanza una vez. */
+export async function updateFlowState(commonDir: string, issue: number, expected: number | undefined, change: (current: FlowState | undefined) => FlowState): Promise<FlowState> {
+	const path = flowStatePath(commonDir, issue), directory = dirname(path);
+	await directories(directory, true);
+	const lockPath = `${path}.lock`, lock = await takeLock(lockPath);
+	let temp: string | undefined;
+	try {
+		const current = await readFlowState(commonDir, issue);
+		if (expected === undefined ? current !== undefined : current?.revision !== expected) throw new FlowStateConflictError();
+		const next = parseFlowState(JSON.parse(JSON.stringify(change(current === undefined ? undefined : structuredClone(current)))));
+		if (next.issue.number !== issue || (current && next.id !== current.id)) throw new Error("No se reemplaza la identidad de un flujo");
+		if (next.revision !== (current ? current.revision + 1 : 0)) throw new Error("La revisión del flujo avanza de a una");
+		const serialized = `${JSON.stringify(next, null, 2)}\n`;
+		if (Buffer.byteLength(serialized) > MAX_BYTES) throw new Error("El estado del flujo es demasiado grande");
+		temp = join(directory, `.${issue}.${randomUUID()}.tmp`);
+		const file = await open(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+		try { await file.writeFile(serialized); await file.sync(); } finally { await file.close(); }
+		await rename(temp, path); temp = undefined;
+		return next;
+	} finally {
+		try { if (temp) await unlink(temp); } finally { await releaseLock(lockPath, lock); }
+	}
+}

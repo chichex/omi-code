@@ -24,6 +24,9 @@ import { prMergeExtension } from "./pr-merge.ts";
 import { developmentOffline } from "./development-tickets.ts";
 import { feedbackExtension } from "./feedback.ts";
 import { profilesExtension } from "./profiles.ts";
+import { developmentProfiles } from "./development-profile-selection.ts";
+import { flowExtension } from "./flow/extension.ts";
+import { FlowWorkspaceLink } from "./flow/workspace.ts";
 
 export type PiMain = (args: string[], options: { extensionFactories?: InlineExtension[] }) => Promise<void>;
 
@@ -62,8 +65,11 @@ export async function launchTui(args: string[], io: Io, deps: LaunchDeps = {}): 
 	const workspace = io.env.OMI_TUI !== "classic";
 	const kb = harnessKb(args, io.env, dir);
 	const presentation = workspace ? ["--tui-mode", "fullscreen"] : [];
-	// El harness de desarrollo no se carga (#133): el chat es libre y nada arranca solo. Quedan los perfiles de modelos.
-	const extensions = [omiToolsExtension(io), questionsExtension(), prMergeExtension(), await runtimeShellExtension(io), herdrExtension(io, args), workspaceExtension(io, args), await codemodeDefaultExtension(args), profilesExtension(io, args), feedbackExtension(dir, developmentOffline(args, io.env)), ...isolation.extensions, ...await defaultExtensions(args, io.env, kb)];
+	// El harness de desarrollo no se carga (#133): el chat es libre y nada arranca solo; OMI Flow corre sólo con /omi-flow.
+	// El vínculo le dice a bash, a las tools de archivos y a los perfiles qué worktree y qué modelo tiene un flujo.
+	const link = new FlowWorkspaceLink(), offline = developmentOffline(args, io.env), profiles = developmentProfiles(io.homeDir);
+	const flowWork = { get state() { return link.modelHeld ? "implementer" : undefined; }, lockedReason: undefined, savedNotice: "El Implementador de OMI Flow está trabajando con su modelo: el chat toma el orquestador del perfil cuando cierre o se pause el step." };
+	const extensions = [omiToolsExtension(io), questionsExtension(), prMergeExtension(), await runtimeShellExtension(io, link), herdrExtension(io, args), workspaceExtension(io, args), await codemodeDefaultExtension(args), profilesExtension(io, args, { profiles, work: flowWork }), flowExtension(io, args, { link, offline, profiles }), feedbackExtension(dir, offline), ...isolation.extensions, ...await defaultExtensions(args, io.env, kb)];
 	// Son componentes del producto, no extensiones que el usuario deba administrar.
 	if (workspace) for (const extension of extensions) if (typeof extension !== "function") extension.hidden = true;
 	// Pi viene fijado dentro de OMI: actualizarlo por separado rompe el contrato del layout.

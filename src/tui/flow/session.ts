@@ -1,0 +1,165 @@
+// Un flujo de OMI Flow dentro de una sesión de Pi (#133): corre inline, en la sesión actual. Mientras dura, la sesión trabaja
+// en el worktree del flujo (las tools de archivos y bash van ahí) y vuelve al repo principal al terminar o con /omi-flow stop.
+// Un solo flujo por sesión. La verdad vive en el estado (flow/state.ts); la rama de la sesión sólo guarda a cuál está atada.
+import { hostname } from "node:os";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
+import type { Io } from "../../cli/io.ts";
+import { processRunner, type Runner } from "../../core/exec.ts";
+import { defaultFlowConfig, parseFlowConfig, type FlowConfig } from "../../flow/config.ts";
+import type { GateDeps } from "../../flow/gates.ts";
+import { processAlive, readFlowState, updateFlowState, type FlowState } from "../../flow/state.ts";
+import type { DevelopmentProfiles } from "../development-profile-selection.ts";
+import { HeldLoadout } from "./loadout.ts";
+import { ImplementerModel } from "./model.ts";
+import { IMPLEMENTER_TOOLS } from "./prompts.ts";
+import type { FlowWorkspaceLink } from "./workspace.ts";
+
+export const FLOW_ANCHOR = "omi-flow";
+export const FLOW_LOADOUT = "omi-flow-loadout";
+const AnchorSchema = Type.Object({ issue: Type.Integer({ minimum: 1 }), commonDir: Type.String(), released: Type.Optional(Type.Literal(true)) });
+
+/** runner, now y gates: puertos que sólo los tests reemplazan. */
+export interface FlowDeps { runner?: Runner; now?: () => string; gates?: Pick<GateDeps, "run" | "turn">; profiles: Pick<DevelopmentProfiles, "readCatalog"> }
+
+export class FlowSession {
+	state: FlowState | undefined;
+	/** El agente de `implementation` tiene el turno en esta sesión: tools y modelo del Implementador. */
+	implementing = false;
+	/** Una tool del flujo cerró el turno a propósito (step cerrado o pausado): no se empuja ni se pausa al asentarse. */
+	yielded = false;
+	/** El Implementador ya cortó una vez sin cerrar el step: la próxima, el flujo se pausa. */
+	nudged = false;
+	/** OMI está haciendo trabajo propio (setup, gates, push): lo que escribe la persona se anota como indicación. */
+	hostBusy = false;
+	controller = new AbortController();
+	readonly pi: ExtensionAPI; readonly io: Io; readonly link: FlowWorkspaceLink;
+	readonly runner: Runner; readonly now: () => string; readonly gates: Pick<GateDeps, "run" | "turn">;
+	readonly loadout: HeldLoadout; readonly model: ImplementerModel;
+	/** El trabajo de OMI que avanza el flujo, si hay uno en curso: uno a la vez. */
+	driving: Promise<void> | undefined;
+	private alive = true;
+	private writes: Promise<unknown> = Promise.resolve();
+	private context: ExtensionContext | undefined;
+	constructor(pi: ExtensionAPI, io: Io, link: FlowWorkspaceLink, flags: ConstructorParameters<typeof HeldLoadout>[1], deps: FlowDeps) {
+		this.pi = pi; this.io = io; this.link = link;
+		this.runner = deps.runner ?? processRunner; this.now = deps.now ?? (() => new Date().toISOString()); this.gates = deps.gates ?? {};
+		this.loadout = new HeldLoadout(pi, flags, FLOW_LOADOUT); this.model = new ImplementerModel(pi, deps.profiles, link);
+	}
+
+	config(state = this.current()): FlowConfig { return state.configFile === null ? defaultFlowConfig() : parseFlowConfig(state.configFile); }
+	current(): FlowState {
+		if (!this.state) throw new Error("Esta sesión no tiene un flujo. Empezá uno con /omi-flow #N o /omi-flow <pedido>.");
+		return this.state;
+	}
+	sessionId(ctx: ExtensionContext): string { return ctx.sessionManager.getSessionId(); }
+	owner(ctx: ExtensionContext): NonNullable<FlowState["owner"]> { return { pid: process.pid, hostname: hostname(), session: this.sessionId(ctx) }; }
+	/** Otro proceso vivo de este host, o de otro, lo está corriendo. */
+	foreignOwner(state: FlowState, ctx: ExtensionContext): string | undefined {
+		const o = state.owner;
+		if (!o || state.status !== "running" || (o.pid === process.pid && o.session === this.sessionId(ctx))) return undefined;
+		if (o.hostname === hostname() && !processAlive(o.pid)) return undefined;
+		return o.hostname === hostname() ? `otra sesión de OMI (pid ${o.pid})` : `OMI en ${o.hostname}`;
+	}
+
+	/** Lee, cambia y guarda con la revisión vigente, de a uno: OMI y lo que escribe la persona no se pisan. Un flujo que cambió
+	 * en otra sesión no se pisa. */
+	save(change: (state: FlowState) => void): Promise<FlowState> {
+		const result = this.writes.then(async () => {
+			const known = this.current();
+			this.state = await updateFlowState(known.commonDir, known.issue.number, known.revision, (current) => {
+				if (!current) throw new Error("El estado del flujo desapareció");
+				const next = structuredClone(current);
+				change(next);
+				return { ...next, revision: current.revision + 1, updatedAt: this.now() };
+			});
+			this.show();
+			return this.state;
+		});
+		this.writes = result.catch(() => {});
+		return result;
+	}
+
+	/** Ata la sesión al flujo: desde acá las tools y bash trabajan en su worktree. */
+	bind(ctx: ExtensionContext, state: FlowState, record = true): void {
+		this.state = state; this.context = ctx;
+		this.link.set(this.sessionId(ctx), state.status === "done" ? undefined : state.worktree);
+		if (record && this.alive) this.pi.appendEntry(FLOW_ANCHOR, { issue: state.issue.number, commonDir: state.commonDir });
+		this.show(ctx);
+	}
+	/** Suelta el flujo: la sesión vuelve al repo principal, con sus tools y su modelo. */
+	async unbind(ctx: ExtensionContext): Promise<void> {
+		const state = this.state;
+		await this.leaveImplementer(ctx);
+		this.link.set(this.sessionId(ctx), undefined);
+		if (state && this.alive) this.pi.appendEntry(FLOW_ANCHOR, { issue: state.issue.number, commonDir: state.commonDir, released: true });
+		this.state = undefined;
+		this.show(ctx);
+	}
+
+	/** Al abrir o retomar la sesión: un flujo que quedó corriendo en un OMI que se cerró pasa a pausado. */
+	async restore(ctx: ExtensionContext, source: "start" | "reload" | "tree"): Promise<void> {
+		this.state = undefined; this.implementing = false; this.yielded = false; this.nudged = false; this.context = ctx;
+		this.link.set(this.sessionId(ctx), undefined);
+		this.loadout.recall(ctx.sessionManager.getBranch(), source);
+		this.loadout.release();
+		const entry = ctx.sessionManager.getBranch().findLast((e) => e.type === "custom" && e.customType === FLOW_ANCHOR);
+		const anchor: unknown = entry?.type === "custom" ? entry.data : undefined;
+		if (!Value.Check(AnchorSchema, anchor) || anchor.released) { this.show(ctx); return; }
+		try {
+			const state = await readFlowState(anchor.commonDir, anchor.issue);
+			if (!state || state.status === "done") { this.show(ctx); return; }
+			const foreign = this.foreignOwner(state, ctx);
+			if (foreign) { ctx.ui.notify(`El flujo #${state.issue.number} corre en ${foreign}: esta sesión no se ata a él.`, "warning"); this.show(ctx); return; }
+			this.bind(ctx, state, false);
+			if (state.status === "running") await this.pause(ctx, "OMI se cerró con el flujo corriendo");
+		} catch (error) {
+			ctx.ui.notify(`No se pudo retomar el flujo #${anchor.issue}: ${error instanceof Error ? error.message : "error"}`, "warning");
+		}
+	}
+
+	/** El flujo queda quieto con el motivo. La sesión sigue en el worktree: el chat queda libre ahí hasta /omi-flow stop. */
+	async pause(ctx: ExtensionContext, reason: string): Promise<void> {
+		this.controller.abort();
+		await this.leaveImplementer(ctx);
+		if (!this.state) return;
+		await this.save((s) => { if (s.status !== "done") { s.status = "paused"; s.reason = reason.slice(0, 4000); delete s.owner; } });
+		if (this.alive) ctx.ui.notify(`Flujo #${this.current().issue.number} pausado: ${reason}\nSeguí con /omi-flow · /omi-flow stop vuelve al repo principal.`, "warning");
+	}
+
+	/** El turno pasa al Implementador: sus tools, su modelo y nada más. */
+	async enterImplementer(ctx: ExtensionContext): Promise<string> {
+		const line = await this.model.enter(ctx);
+		const held = this.loadout.hold();
+		const available = new Set([...held, ...this.pi.getAllTools().map((tool) => tool.name)]);
+		this.pi.setActiveTools(IMPLEMENTER_TOOLS.filter((name) => available.has(name)));
+		this.implementing = true; this.yielded = false; this.nudged = false;
+		this.show(ctx);
+		return line;
+	}
+	async leaveImplementer(ctx: ExtensionContext): Promise<void> {
+		if (!this.implementing) return;
+		this.implementing = false;
+		this.loadout.release();
+		await this.model.leave(ctx).catch((error: unknown) => { ctx.ui.notify(`No se pudo devolver el modelo del chat: ${error instanceof Error ? error.message : "error"}`, "warning"); });
+		this.show(ctx);
+	}
+
+	/** La línea de estado: qué flujo, en qué step y si espera algo. */
+	show(ctx = this.context): void {
+		if (!this.alive || !ctx) return;
+		const s = this.state;
+		const label = s && (s.status === "paused" ? "pausado" : s.status === "done" ? "terminado" : this.implementing ? "Implementador" : "OMI");
+		ctx.ui.setStatus("omi-flow", s ? `Flow #${s.issue.number} · ${s.step} · ${label}` : undefined);
+	}
+
+	/** Al cerrar la sesión: un flujo que corría acá queda pausado, sin tocar la pantalla. */
+	async shutdown(): Promise<void> {
+		this.alive = false; this.controller.abort();
+		const state = this.state;
+		if (!state || state.status !== "running" || state.owner?.pid !== process.pid) return;
+		await this.save((s) => { if (s.status === "running") { s.status = "paused"; s.reason = "La sesión de OMI se cerró con el flujo corriendo"; delete s.owner; } }).catch(() => {});
+	}
+	isAlive(): boolean { return this.alive; }
+}

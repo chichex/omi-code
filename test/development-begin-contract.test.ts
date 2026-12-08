@@ -17,9 +17,9 @@ test("begin_contract: tool explica clasificación previa, salida chat y ausencia
 });
 
 // #133: el harness está apagado. El README sólo dice eso; el contrato queda en su documento hasta la Fase 8.
-test("begin_contract: el contrato describe orden, parámetros KB y límites de la estimación, y el README dice que el harness está apagado", async () => {
+test("begin_contract: el contrato describe orden, parámetros KB y límites de la estimación, y el README dice que el harness está apagado y lo reemplaza OMI Flow", async () => {
 	const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
-	assert.match(readme, /### Harness de desarrollo: apagado/); assert.doesNotMatch(readme, /omi_work_begin/);
+	assert.match(readme, /### OMI Flow/); assert.match(readme, /El harness de desarrollo anterior sigue apagado/); assert.doesNotMatch(readme, /omi_work_begin/);
 	for (const path of ["docs/development-harness.md"]) {
 		const text = await readFile(new URL(`../${path}`, import.meta.url), "utf8");
 		assert.match(text, /antes de crear/i, path); assert.match(text, /omi-development-triage/, path);

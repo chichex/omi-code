@@ -1,37 +1,27 @@
 import { constants } from "node:fs";
-import { lstat, mkdir, open, rename, unlink, type FileHandle } from "node:fs/promises";
+import { lstat, open, rename, unlink, type FileHandle } from "node:fs/promises";
 import { hostname } from "node:os";
-import { dirname, isAbsolute, join, parse, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { migrateWorkflow, parseWorkflow, type Workflow, type WorkflowV2 } from "./model.ts";
+import { codeIs, directories } from "../flow/fs.ts";
 import { assertLifecycleContinuity, lifecycleReceiptReserveBytes } from "./lifecycle-invariants.ts";
 import { preserveCorrectionWorkflow } from "./correction-invariants.ts";
+
+// Desde la Fase 1 de #133 viven en flow/fs.ts; se reexportan para el harness viejo.
+export { codeIs, directories } from "../flow/fs.ts";
 
 const MAX_BYTES = 8 * 1024 * 1024;
 export class WorkflowConflictError extends Error {
  constructor(message = "El workflow cambió o está bloqueado por otro proceso") { super(message); this.name = "WorkflowConflictError"; }
 }
-export function codeIs(error: unknown, code: string): boolean { return error instanceof Error && "code" in error && error.code === code; }
 function requireCondition(condition: unknown, message: string): asserts condition { if (!condition) throw new Error(`Harness store: ${message}`); }
 export function workflowPath(checkout: Workflow["checkout"], issueNumber: number): string {
  requireCondition(Number.isSafeInteger(issueNumber) && issueNumber > 0, "número de issue inválido");
  for (const path of [checkout.root, checkout.commonDir]) requireCondition(isAbsolute(path) && resolve(path) === path && !path.includes("\0"), "checkout debe tener rutas absolutas normalizadas");
  return join(checkout.commonDir, "omi", "development", `${issueNumber}.json`);
 }
-// No se siguen symlinks, ni en el archivo ni en sus directorios. Un lock abandonado
-// requiere intervención explícita: jamás se roba por su edad o por un PID remoto.
-export async function directories(path: string, create: boolean): Promise<void> {
- const root = parse(path).root;
- let current = root;
- for (const component of path.slice(root.length).split("/").filter(Boolean)) {
-  current = join(current, component);
-  if (create) {
-   try { await mkdir(current, { mode: 0o700 }); } catch (error) { if (!codeIs(error, "EEXIST")) throw error; }
-  }
-  const entry = await lstat(current);
-  requireCondition(entry.isDirectory() && !entry.isSymbolicLink(), `directorio inseguro: ${current}`);
- }
-}
+// El lock jamás se roba por su edad o por un PID remoto: requiere intervención explícita.
 async function checkFile(path: string): Promise<void> {
  try {
   const entry = await lstat(path);

@@ -1,5 +1,5 @@
 // Carga del detalle GitHub y preparación local; los modales conservan el renderer del workspace.
-// Enter en un issue sólo muestra su detalle: no clasifica, no crea worktree ni arranca un trabajo (#133).
+// El detalle de un issue (d) o un PR (Enter) es de sólo lectura: no clasifica, no crea worktree ni arranca nada (#133).
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { readGithubDetail, type GithubItem, type GitSnapshot } from "./data.ts";
 import { githubDetail, type InfoDetail } from "./details.ts";
