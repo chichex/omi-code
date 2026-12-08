@@ -15,10 +15,12 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
 
 export interface FlowExtensionDeps extends FlowDeps { link: FlowWorkspaceLink; offline: boolean }
 
-async function record(session: FlowSession, text: string, delivered: boolean): Promise<void> {
+/** Anota lo que escribió la persona para el flujo. Devuelve por qué no se pudo, si no se pudo. */
+async function record(session: FlowSession, text: string, delivered: boolean): Promise<string | undefined> {
 	const state = session.state;
-	if (!state) return;
-	await session.save((s) => { s.indications.push({ at: session.now(), step: state.step, text: text.slice(0, 8000), delivered }); }).catch(() => {});
+	if (!state) return "la sesión ya no tiene el flujo";
+	try { await session.save((s) => { s.indications.push({ at: session.now(), step: state.step, text: text.slice(0, 8000), delivered }); }); return undefined; }
+	catch (error) { return message(error); }
 }
 
 function registerCommand(pi: ExtensionAPI, session: FlowSession, deps: FlowExtensionDeps): void {
@@ -28,8 +30,9 @@ function registerCommand(pi: ExtensionAPI, session: FlowSession, deps: FlowExten
 		if (args === "stop") {
 			if (!state) { ctx.ui.notify("Esta sesión no tiene un flujo.", "info"); return; }
 			if (session.implementing && !ctx.isIdle()) ctx.abort();
-			if (state.status === "running") await session.pause(ctx, "Pausado con /omi-flow stop");
-			await session.unbind(ctx);
+			// La sesión vuelve al repo principal aunque no se pueda guardar la pausa: el motivo se avisa.
+			try { if (state.status === "running") await session.pause(ctx, "Pausado con /omi-flow stop"); }
+			finally { await session.unbind(ctx); }
 			ctx.ui.notify(`La sesión volvió al repo principal. El flujo #${state.issue.number} queda pausado con su worktree: /omi-flow #${state.issue.number} lo retoma.`, "info");
 			return;
 		}
@@ -57,10 +60,11 @@ function registerTurns(pi: ExtensionAPI, session: FlowSession): void {
 		return { entries: [...event.entries, { type: "custom_message" as const, customType: FLOW_MESSAGE, content: nudge(session.state), display: true }], continue: true };
 	});
 	pi.on("agent_settled", async (event, ctx) => {
-		if (!session.implementing) return;
+		// Se pausó con el turno en curso: recién ahora vuelven las tools y el modelo de la persona.
+		if (!session.implementing) { await session.unfence(ctx); return; }
 		if (session.yielded) {
 			await session.leaveImplementer(ctx);
-			if (session.state?.status === "running") drive(session, ctx);
+			if (session.state && session.state.status !== "paused") drive(session, ctx);
 			return;
 		}
 		await session.pause(ctx, event.aborted ? "Cortaste al Implementador" : "El Implementador terminó el turno sin cerrar el step: leé su último mensaje");
@@ -68,10 +72,11 @@ function registerTurns(pi: ExtensionAPI, session: FlowSession): void {
 	pi.on("input", async (event, ctx) => {
 		const state = session.state;
 		if (!state || state.status !== "running" || event.source === "extension") return;
+		// Al Implementador le llega en su turno; lo anotado es para el cuerpo del PR, así que un fallo al anotar no la frena.
 		if (session.implementing && event.streamingBehavior) { await record(session, event.text, true); return { action: "transform" as const, text: `Indicación de la persona para el flujo: ${event.text}` }; }
 		if (session.hostBusy || session.driving) {
-			await record(session, event.text, false);
-			ctx.ui.notify(`Anotado para el flujo #${state.issue.number}: le llega al próximo step.`, "info");
+			const failed = await record(session, event.text, false);
+			ctx.ui.notify(failed ? `No se pudo anotar tu indicación (${failed}): escribila de nuevo cuando el flujo te pregunte o con /omi-flow pausado.` : `Anotado para el flujo #${state.issue.number}: le llega al próximo step.`, failed ? "warning" : "info");
 			return { action: "handled" as const };
 		}
 	});
@@ -83,7 +88,7 @@ function registerTurns(pi: ExtensionAPI, session: FlowSession): void {
 		event.systemPromptOptions.sections.omi_flow = flowSection(state, session.implementing);
 	});
 	pi.on("tool_call", (event) => {
-		if (session.implementing && !(IMPLEMENTER_TOOLS as readonly string[]).includes(event.toolName)) return { block: true, reason: `El Implementador de OMI Flow no usa ${event.toolName}: trabajá con ${IMPLEMENTER_TOOLS.join(", ")}.` };
+		if (session.fenced && !(IMPLEMENTER_TOOLS as readonly string[]).includes(event.toolName)) return { block: true, reason: `El Implementador de OMI Flow no usa ${event.toolName}: trabajá con ${IMPLEMENTER_TOOLS.join(", ")}.` };
 		if (!session.implementing && event.toolName.startsWith("omi_flow_")) return { block: true, reason: "Sólo el Implementador de un flujo usa esta tool." };
 	});
 }

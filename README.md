@@ -311,6 +311,8 @@ para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual
 - **`implementation`.** OMI corre `setup` y los `gates` una vez antes de tocar código. Después trabaja el **Implementador**, con el modelo de su fila en
   Perfiles: lee y edita el worktree, sin bash. `omi_flow_gates` corre los gates, `omi_flow_git` muestra status, diff y log, y `omi_flow_done` cierra el step.
   OMI corre los gates: si pasan, commitea con el mensaje del Implementador; si no, gasta un intento. Al agotar `max_attempts`, el flujo se pausa.
+  Que no tenga bash quiere decir que no elige comandos: los de `setup` y `gates` salen de `.omi/flow.json`. Pero esos comandos corren el código del
+  worktree, que el Implementador edita, con tus credenciales. **No es un sandbox**: un pedido de un issue ajeno se lee antes de correrlo.
 - **`pr`.** Push del commit y PR draft con `Closes #N`, titulado con el commit. Si la rama ya tiene PR, lo reusa: un corte no abre otro.
 - **Perillas.** Con `"auto": false`, OMI pregunta antes del step: **Seguir**, **Comentar** (una indicación para el step) o **Pausar**. Todo fallo pausa con
   el motivo; `/omi-flow` reintenta ese step. Mientras corre, lo que escribís le llega al flujo como indicación. Con el flujo pausado el chat es libre, sobre el worktree.

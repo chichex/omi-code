@@ -27,6 +27,9 @@ export class FlowSession {
 	state: FlowState | undefined;
 	/** El agente de `implementation` tiene el turno en esta sesión: tools y modelo del Implementador. */
 	implementing = false;
+	/** Las tools siguen restringidas a las del Implementador. Al pausar con el turno en curso se mantiene hasta que el turno
+	 * termine: un Esc o un stop no le devuelven bash a un tool call que el agente ya tenía en camino. */
+	fenced = false;
 	/** Una tool del flujo cerró el turno a propósito (step cerrado o pausado): no se empuja ni se pausa al asentarse. */
 	yielded = false;
 	/** El Implementador ya cortó una vez sin cerrar el step: la próxima, el flujo se pausa. */
@@ -41,6 +44,8 @@ export class FlowSession {
 	driving: Promise<void> | undefined;
 	private alive = true;
 	private writes: Promise<unknown> = Promise.resolve();
+	/** Sube al soltar o retomar el flujo: un guardado que termina después no vuelve a cargar el flujo en la sesión. */
+	private epoch = 0;
 	private context: ExtensionContext | undefined;
 	constructor(pi: ExtensionAPI, io: Io, link: FlowWorkspaceLink, flags: ConstructorParameters<typeof HeldLoadout>[1], deps: FlowDeps) {
 		this.pi = pi; this.io = io; this.link = link;
@@ -67,15 +72,15 @@ export class FlowSession {
 	 * en otra sesión no se pisa. */
 	save(change: (state: FlowState) => void): Promise<FlowState> {
 		const result = this.writes.then(async () => {
-			const known = this.current();
-			this.state = await updateFlowState(known.commonDir, known.issue.number, known.revision, (current) => {
+			const known = this.current(), epoch = this.epoch;
+			const saved = await updateFlowState(known.commonDir, known.issue.number, known.revision, (current) => {
 				if (!current) throw new Error("El estado del flujo desapareció");
 				const next = structuredClone(current);
 				change(next);
 				return { ...next, revision: current.revision + 1, updatedAt: this.now() };
 			});
-			this.show();
-			return this.state;
+			if (epoch === this.epoch) { this.state = saved; this.show(); }
+			return saved;
 		});
 		this.writes = result.catch(() => {});
 		return result;
@@ -91,16 +96,18 @@ export class FlowSession {
 	/** Suelta el flujo: la sesión vuelve al repo principal, con sus tools y su modelo. */
 	async unbind(ctx: ExtensionContext): Promise<void> {
 		const state = this.state;
+		this.controller.abort();
 		await this.leaveImplementer(ctx);
 		this.link.set(this.sessionId(ctx), undefined);
 		if (state && this.alive) this.pi.appendEntry(FLOW_ANCHOR, { issue: state.issue.number, commonDir: state.commonDir, released: true });
-		this.state = undefined;
+		this.state = undefined; this.epoch++;
 		this.show(ctx);
 	}
 
 	/** Al abrir o retomar la sesión: un flujo que quedó corriendo en un OMI que se cerró pasa a pausado. */
 	async restore(ctx: ExtensionContext, source: "start" | "reload" | "tree"): Promise<void> {
-		this.state = undefined; this.implementing = false; this.yielded = false; this.nudged = false; this.context = ctx;
+		this.controller.abort(); this.epoch++;
+		this.state = undefined; this.implementing = false; this.fenced = false; this.yielded = false; this.nudged = false; this.context = ctx;
 		this.link.set(this.sessionId(ctx), undefined);
 		this.loadout.recall(ctx.sessionManager.getBranch(), source);
 		this.loadout.release();
@@ -113,7 +120,7 @@ export class FlowSession {
 			const foreign = this.foreignOwner(state, ctx);
 			if (foreign) { ctx.ui.notify(`El flujo #${state.issue.number} corre en ${foreign}: esta sesión no se ata a él.`, "warning"); this.show(ctx); return; }
 			this.bind(ctx, state, false);
-			if (state.status === "running") await this.pause(ctx, "OMI se cerró con el flujo corriendo");
+			if (state.status === "running") await this.pause(ctx, source === "tree" ? "La conversación cambió de rama con el flujo corriendo" : "OMI se cerró con el flujo corriendo");
 		} catch (error) {
 			ctx.ui.notify(`No se pudo retomar el flujo #${anchor.issue}: ${error instanceof Error ? error.message : "error"}`, "warning");
 		}
@@ -134,13 +141,21 @@ export class FlowSession {
 		const held = this.loadout.hold();
 		const available = new Set([...held, ...this.pi.getAllTools().map((tool) => tool.name)]);
 		this.pi.setActiveTools(IMPLEMENTER_TOOLS.filter((name) => available.has(name)));
-		this.implementing = true; this.yielded = false; this.nudged = false;
+		this.implementing = true; this.fenced = true; this.yielded = false; this.nudged = false;
 		this.show(ctx);
 		return line;
 	}
 	async leaveImplementer(ctx: ExtensionContext): Promise<void> {
 		if (!this.implementing) return;
 		this.implementing = false;
+		// Con el turno todavía en curso, las tools y el modelo se devuelven cuando termina (unfence en agent_settled).
+		if (!ctx.isIdle()) { this.show(ctx); return; }
+		await this.unfence(ctx);
+	}
+	/** Devuelve las tools y el modelo de la persona. */
+	async unfence(ctx: ExtensionContext): Promise<void> {
+		if (!this.fenced || this.implementing) return;
+		this.fenced = false;
 		this.loadout.release();
 		await this.model.leave(ctx).catch((error: unknown) => { ctx.ui.notify(`No se pudo devolver el modelo del chat: ${error instanceof Error ? error.message : "error"}`, "warning"); });
 		this.show(ctx);

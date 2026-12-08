@@ -20,11 +20,17 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
 
 /** Avanza el flujo en segundo plano, uno a la vez. Un fallo pausa con el motivo; `/omi-flow` reintenta ese step. */
 export function drive(session: FlowSession, ctx: ExtensionContext): void {
-	if (session.driving || !session.isAlive()) return;
+	if (!session.isAlive()) return;
+	// Uno que se cortó todavía puede estar cerrando: el nuevo arranca cuando termine, así el flujo no queda corriendo sin nadie.
+	if (session.driving) { if (session.controller.signal.aborted) void session.driving.then(() => drive(session, ctx)); return; }
 	const controller = session.controller = new AbortController();
 	session.driving = (async () => {
 		try { await advance(session, ctx, controller.signal); }
-		catch (error) { if (!controller.signal.aborted && session.state?.status === "running") await session.pause(ctx, message(error)).catch(() => {}); }
+		catch (error) {
+			if (controller.signal.aborted || session.state?.status !== "running") return;
+			try { await session.pause(ctx, message(error)); }
+			catch (failure) { ctx.ui.notify(`El flujo #${session.state.issue.number} falló (${message(error)}) y no se pudo guardar la pausa: ${message(failure)}`, "error"); }
+		}
 		finally { session.driving = undefined; session.hostBusy = false; }
 	})();
 }
@@ -40,9 +46,15 @@ export async function begin(session: FlowSession, ctx: ExtensionContext, request
 	const existing = await readFlowState(commonDir, issue.number);
 	if (existing) { await resume(session, ctx, existing); return; }
 	ctx.ui.notify(`Flujo #${issue.number} · ${issue.title}\nTrayendo origin/main…`, "info");
-	const base = await fetchBase(git, root);
-	const configFile = await readFlowFile(git, root, base);
-	const config = configFile === null ? defaultFlowConfig() : parseFlowConfig(configFile);
+	let base: string, configFile: unknown, config: ReturnType<typeof defaultFlowConfig>;
+	try {
+		base = await fetchBase(git, root);
+		configFile = await readFlowFile(git, root, base);
+		config = configFile === null ? defaultFlowConfig() : parseFlowConfig(configFile);
+	} catch (error) {
+		// El issue ya existe: se dice cuál, así reintentar no crea otro.
+		throw "text" in request ? new Error(`${message(error)}\nEl issue #${issue.number} ya se creó: reintentá con /omi-flow #${issue.number}.`, { cause: error }) : error;
+	}
 	const now = session.now();
 	const state = await updateFlowState(commonDir, issue.number, undefined, () => ({
 		version: 1, id: randomUUID(), revision: 0, repo, issue, base: { commit: base }, configFile, mainRoot: snapshot.mainRoot, commonDir,
@@ -80,7 +92,7 @@ async function prepare(session: FlowSession, ctx: ExtensionContext, carryFrom: s
 	const carried = carryFrom ? await carryChanges(git, carryFrom, worktree, `omi-flow #${state.issue.number}`) : [];
 	await session.save((s) => { s.prepared = true; s.worktree = worktree; });
 	ctx.ui.notify([`Flujo #${state.issue.number} · worktree ${worktree} · rama ${state.branch}`,
-		carried.length ? `Llevé ${carried.length} ${carried.length === 1 ? "archivo sin commitear" : "archivos sin commitear"} del repo principal al worktree: ${carried.slice(0, 5).join(", ")}${carried.length > 5 ? "…" : ""}. En el repo principal ya no están.` : ""].filter(Boolean).join("\n"), carried.length ? "warning" : "info");
+		carried.length ? `Llevé ${carried.length} ${carried.length === 1 ? "archivo sin commitear" : "archivos sin commitear"} del repo principal al worktree: ${carried.slice(0, 10).join(", ")}${carried.length > 10 ? "…" : ""}. En el repo principal ya no están; si quedan en el worktree, entran en el commit y el PR del flujo.` : ""].filter(Boolean).join("\n"), carried.length ? "warning" : "info");
 }
 
 async function advance(session: FlowSession, ctx: ExtensionContext, signal: AbortSignal): Promise<void> {
@@ -133,18 +145,22 @@ async function implementation(session: FlowSession, ctx: ExtensionContext, step:
 		if (!step.settings.auto && !await confirm(session, ctx, "implementation", `Implementación · issue #${state.issue.number}\n${state.issue.title}\n¿Implemento el pedido?`, ["Seguir", "Comentar", "Pausar"], signal)) return;
 		session.hostBusy = true;
 		const checkout = { root: state.worktree, commonDir: state.commonDir }, deps = { ...session.gates, now: session.now, onCommand: (command: string, owner?: string) => ctx.ui.setStatus("omi-flow", `Flow #${state.issue.number} · ${owner ? `esperando turno de checks (${owner})` : command}`) };
+		// Un comando cortado devuelve su corrida en vez de fallar: un stop no es un setup en rojo.
 		const setup = await runCommands(checkout, step.settings.setup ?? [], "setup", signal, deps);
+		signal.throwIfAborted();
 		if (!green(setup)) { await session.pause(ctx, `El setup falló:\n${runLines(setup).join("\n")}\n${setup.at(-1)?.output.slice(-1500) ?? ""}`); return; }
 		const baseline = await runCommands(checkout, step.settings.gates ?? [], "gate", signal, deps);
+		signal.throwIfAborted();
 		state = await session.save((s) => { s.stage = "working"; s.attempts = 0; s.baseline = baseline; });
 		session.hostBusy = false;
 	}
 	const model = await session.enterImplementer(ctx);
+	if (signal.aborted) { await session.leaveImplementer(ctx); signal.throwIfAborted(); }
 	ctx.ui.notify(`Flujo #${state.issue.number} · implementation · ${model}`, "info");
-	const kickoff = implementationKickoff(state, session.config(), resumed);
-	// Lo que la persona escribió antes (Comentar, o mientras OMI corría el setup) le llega a este step.
-	await session.save((s) => { for (const i of s.indications) if (!i.delivered) { i.delivered = true; i.step = "implementation"; } });
-	session.pi.sendMessage({ customType: FLOW_MESSAGE, content: kickoff, display: true }, { triggerTurn: true });
+	// Lo que la persona escribió antes (Comentar, o mientras OMI corría el setup) le llega a este step, también lo que
+	// anotó hasta recién: el arranque sale del estado ya marcado.
+	const marked = await session.save((s) => { for (const i of s.indications) if (!i.delivered) { i.delivered = true; i.step = "implementation"; } });
+	session.pi.sendMessage({ customType: FLOW_MESSAGE, content: implementationKickoff(marked, session.config(marked), resumed), display: true }, { triggerTurn: true });
 }
 
 /** `pr`: push del commit con los gates en verde y PR draft con `Closes #N`. Si la rama ya tiene PR, lo reusa. */

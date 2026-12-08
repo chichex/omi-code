@@ -42,7 +42,7 @@ export const nudge = (state: FlowState) => `OMI Flow · el step implementation d
 export function flowSection(state: FlowState, implementing: boolean): string {
 	if (implementing) return `Sos el Implementador de OMI Flow para el issue #${state.issue.number}. Trabajás sólo en el worktree ${state.worktree}. No hay bash: los comandos los corre OMI con omi_flow_gates. Cerrá el step con omi_flow_done.`;
 	const why = state.status === "paused" && state.reason ? ` (${state.reason})` : "";
-	return `Hay un flujo de OMI Flow ${state.status === "paused" ? "pausado" : "en curso"} para el issue #${state.issue.number}, en el step ${state.step}${why}. El chat trabaja en su worktree ${state.worktree} (rama ${state.branch}): las tools de archivos y bash corren ahí y rechazan rutas de afuera. La persona lo retoma con /omi-flow y vuelve al repo principal con /omi-flow stop.`;
+	return `Hay un flujo de OMI Flow ${state.status === "paused" ? "pausado" : "en curso"} para el issue #${state.issue.number}, en el step ${state.step}${why}. El chat trabaja en su worktree ${state.worktree} (rama ${state.branch}): las tools de archivos y bash corren ahí, y las de archivos rechazan rutas de afuera. La persona lo retoma con /omi-flow y vuelve al repo principal con /omi-flow stop.`;
 }
 
 export function statusText(state: FlowState): string {

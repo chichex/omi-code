@@ -140,3 +140,33 @@ test("flow_fase1: un .omi/flow.json inválido no arranca nada; sin archivo vale 
 	assert.match(state.skipped[2]!.reason, /Fase 2/);
 	assert.deepEqual(await readdir(join(f.home, "repo-worktrees")), ["omi-42"]);
 });
+
+test("flow_fase1: /omi-flow stop con el Implementador en pleno turno mantiene sus tools restringidas hasta que el turno termina", async (t) => {
+	const f = await flowFixture(t, { flow: flowFile() });
+	const d = drive(f);
+	await d.command("#42");
+	await until(() => f.sent.length === 1, "el arranque");
+	const busy = f.ctx as unknown as { isIdle: () => boolean };
+	busy.isIdle = () => false;
+	await d.command("stop");
+	assert.equal((await d.state())!.status, "paused");
+	assert.equal((await d.call("bash", { command: "cat ~/.ssh/id_rsa" })).blocked, true, "el tool call que venía en camino no recupera bash");
+	assert.notDeepEqual(f.active(), ["read", "bash", "edit", "write"]);
+	busy.isIdle = () => true;
+	await d.settle(true);
+	assert.deepEqual(f.active(), ["read", "bash", "edit", "write"], "al terminar el turno vuelven las tools de la persona");
+	assert.equal(await d.emit("tool_call", { toolName: "bash", input: { command: "true" }, toolCallId: "c" }), undefined, "bash ya no se bloquea");
+});
+
+test("flow_fase1: un stop durante el setup no es un setup en rojo ni le pasa el turno al Implementador", async (t) => {
+	const f = await flowFixture(t, { flow: flowFile({ setup: [`node -e "setTimeout(() => {}, 1500)"`] }) });
+	const d = drive(f);
+	await d.command("#42");
+	await until(async () => (await d.state())?.prepared === true, "el worktree");
+	await d.command("stop");
+	await new Promise((resolve) => setTimeout(resolve, 1800));
+	const state = (await d.state())!;
+	assert.equal(state.status, "paused"); assert.equal(state.reason, "Pausado con /omi-flow stop");
+	assert.equal(f.sent.length, 0, "no arrancó el Implementador");
+	assert.deepEqual(f.active(), ["read", "bash", "edit", "write"]);
+});

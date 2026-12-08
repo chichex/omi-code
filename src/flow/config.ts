@@ -105,7 +105,7 @@ function settingsOf(raw: unknown, step: { id: string; kind: FlowKind }, hasLense
 		out.max_attempts = integer(given.max_attempts, "max_attempts", DEFAULTS.max_attempts, 10, c);
 	}
 	if (allowed.includes("method")) {
-		const method = given.method ?? DEFAULTS.method;
+		const method = given.method === undefined ? DEFAULTS.method : given.method;
 		if (!(MERGE_METHODS as readonly unknown[]).includes(method)) c.problems.push(`${c.where}: settings.method tiene que ser squash, merge o rebase`);
 		out.method = MERGE_METHODS.find((m) => m === method) ?? DEFAULTS.method;
 	}
@@ -121,7 +121,7 @@ function identity(raw: Record<string, unknown>, isOmi: (id: string) => boolean, 
 	}
 	if (isOmi(id)) { c.problems.push(`${c.where}: «${id}» es un ${what} de OMI: uno propio lleva otro id`); return undefined; }
 	const kind = typeof raw.path === "string" ? pathKind(raw.path) : undefined;
-	if (!kind || typeof raw.path !== "string") { c.problems.push(`${c.where}: path tiene que terminar en .sh o .md, o estar en .github/workflows/`); return undefined; }
+	if (!kind || typeof raw.path !== "string") { c.problems.push(`${c.where}: path tiene que ser una ruta relativa del repo, sin .. ni /, que termine en .sh o .md, o un .yml de .github/workflows/`); return undefined; }
 	return { id, kind, path: raw.path };
 }
 
@@ -157,7 +157,7 @@ function confidenceOf(raw: unknown, problems: string[]): FlowConfig["confidence"
 	if (raw === undefined) return { what: DEFAULTS.confidence, how: DEFAULTS.confidence };
 	if (!record(raw)) { problems.push("settings tiene que ser un objeto"); return { what: DEFAULTS.confidence, how: DEFAULTS.confidence }; }
 	for (const key of Object.keys(raw)) if (key !== "confidence") problems.push(`settings.${key} no va arriba`);
-	const confidence = raw.confidence ?? {};
+	const confidence = raw.confidence === undefined ? {} : raw.confidence;
 	if (!record(confidence)) { problems.push("settings.confidence tiene que ser un objeto con what y how"); return { what: DEFAULTS.confidence, how: DEFAULTS.confidence }; }
 	for (const key of Object.keys(confidence)) if (key !== "what" && key !== "how") problems.push(`settings.confidence.${key} no existe`);
 	const pct = (value: unknown, key: string) => {

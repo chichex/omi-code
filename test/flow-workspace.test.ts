@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -13,6 +13,7 @@ async function fixture(t: Parameters<typeof tempDir>[0]) {
 	await mkdir(main, { recursive: true }); await mkdir(join(worktree, ".git-dir"), { recursive: true });
 	await writeFile(join(main, "a.txt"), "MAIN\n"); await writeFile(join(worktree, "a.txt"), "WORKTREE\n"); await writeFile(join(worktree, ".git"), "gitdir: x\n");
 	await writeFile(join(home, "secret.txt"), "SECRET\n"); await symlink(join(home, "secret.txt"), join(worktree, "escape.txt"));
+	await symlink(join(home, "no-existe"), join(worktree, "colgante"));
 	const tools = new Map<string, ToolDefinition>();
 	const pi = { registerTool: (tool: ToolDefinition) => { tools.set(tool.name, tool); } } as unknown as ExtensionAPI;
 	const link = new FlowWorkspaceLink();
@@ -53,6 +54,10 @@ test("flow_workspace con flujo: rechaza rutas de afuera, symlinks que salen y Gi
 		["read", { path: join(f.main, "a.txt") }], ["read", { path: "../../repo/a.txt" }], ["read", { path: "escape.txt" }], ["read", { path: "~/secret.txt" }],
 		["write", { path: join(f.main, "x.txt"), content: "x" }], ["write", { path: ".git", content: "x" }], ["edit", { path: ".git-dir/../../repo/a.txt", edits: [{ oldText: "MAIN", newText: "X" }] }],
 		["grep", { pattern: "MAIN", path: f.main }], ["find", { pattern: "*.txt", path: ".." }], ["ls", { path: f.home }],
+		["write", { path: "colgante/dentro.txt", content: "x" }], ["write", { path: "colgante", content: "x" }],
 	] as const) await assert.rejects(f.call(name, params), OutsideWorktreeError, `${name} ${JSON.stringify(params)}`);
+	await assert.rejects(access(join(f.home, "no-existe")), "un symlink colgante no crea su destino");
+	// read de algo que no existe no prueba variantes del nombre (AM/PM, NFD, comillas) que nadie validó.
+	await assert.rejects(f.call("read", { path: "no-hay.txt" }), /No existe no-hay\.txt en el worktree/);
 	assert.equal(await readFile(join(f.main, "a.txt"), "utf8"), "MAIN\n");
 });

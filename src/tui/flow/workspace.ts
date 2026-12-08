@@ -35,16 +35,19 @@ function piPath(input: string): string {
 const inside = (root: string, path: string) => { const rel = relative(root, path); return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)); };
 const missing = (error: unknown) => error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR");
 
-/** Dónde cae de verdad una ruta que quizás todavía no existe: el ancestro que existe, resuelto, más lo que falta. */
+/** Dónde cae de verdad una ruta que quizás todavía no existe: el ancestro que existe, resuelto, más lo que falta. Un symlink
+ * colgante en el camino no cuenta como «lo que falta»: crearía su destino, quién sabe dónde. */
 async function physical(path: string): Promise<string> {
 	try { return await realpath(path); }
 	catch (error) {
 		if (!missing(error) || dirname(path) === path) throw error;
+		if (await lstat(path).then((entry) => entry.isSymbolicLink(), () => false)) throw new Error(`${path} es un symlink a algo que no existe`);
 		return join(await physical(dirname(path)), basename(path));
 	}
 }
 
-type Mode = "read" | "write";
+/** read: la ruta tiene que existir (si no, read de Pi prueba variantes del nombre que nadie validó); look: grep, find y ls. */
+type Mode = "read" | "look" | "write";
 
 export class OutsideWorktreeError extends Error {
 	constructor(root: string, path: string, why = "queda fuera del worktree del flujo") {
@@ -58,8 +61,11 @@ export async function worktreePath(root: string, input: string, mode: Mode): Pro
 	const raw = piPath(input);
 	const target = isAbsolute(raw) ? resolve(raw) : resolve(root, raw);
 	const realRoot = await realpath(root);
-	const real = await physical(target);
+	let real: string;
+	try { real = await physical(target); }
+	catch (error) { if (error instanceof Error && /symlink a algo que no existe/.test(error.message)) throw new OutsideWorktreeError(root, input, "pasa por un symlink colgante"); throw error; }
 	if (!inside(realRoot, real)) throw new OutsideWorktreeError(root, input);
+	if (mode === "read") await lstat(target).catch(() => { throw new Error(`No existe ${input} en el worktree del flujo (${root})`); });
 	if (mode === "write") {
 		if (relative(realRoot, real).split(sep)[0] === ".git") throw new OutsideWorktreeError(root, input, "es parte de Git del worktree y no se edita");
 		try { if ((await lstat(target)).isSymbolicLink()) throw new OutsideWorktreeError(root, input, "es un symlink: se edita su destino"); }
@@ -87,7 +93,8 @@ export async function registerWorkspaceTools(pi: ExtensionAPI, link: FlowWorkspa
 	bound(pi, link, cwd, pkg.createReadToolDefinition, "read", (p) => p.path);
 	bound(pi, link, cwd, pkg.createEditToolDefinition, "write", (p) => p.path);
 	bound(pi, link, cwd, pkg.createWriteToolDefinition, "write", (p) => p.path);
-	bound(pi, link, cwd, pkg.createGrepToolDefinition, "read", (p) => p.path ?? ".");
-	bound(pi, link, cwd, pkg.createFindToolDefinition, "read", (p) => p.path ?? ".");
-	bound(pi, link, cwd, pkg.createLsToolDefinition, "read", (p) => p.path ?? ".");
+	// grep y find de Pi pasan `--` antes del patrón: el patrón no puede ser una opción de rg ni de fd.
+	bound(pi, link, cwd, pkg.createGrepToolDefinition, "look", (p) => p.path ?? ".");
+	bound(pi, link, cwd, pkg.createFindToolDefinition, "look", (p) => p.path ?? ".");
+	bound(pi, link, cwd, pkg.createLsToolDefinition, "look", (p) => p.path ?? ".");
 }
