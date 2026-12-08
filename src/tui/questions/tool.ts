@@ -61,7 +61,7 @@ export function registerAskTool(pi: ExtensionAPI): void {
 export function questionsExtension(): Exclude<InlineExtension, ExtensionFactory> {
 	return { name: "omi-questions", factory: (pi: ExtensionAPI) => {
 		registerAskTool(pi);
-		// Sin TUI interactiva siempre fallaría: no se le ofrece al modelo. Va antes del harness, que conserva lo que la sesión ofrece.
+		// Sin TUI interactiva siempre fallaría: no se le ofrece al modelo. Va antes de otras extensiones, que conservan lo que la sesión ofrece.
 		pi.on("session_start", (_event, ctx) => { if (!canAsk(ctx)) pi.setActiveTools(pi.getActiveTools().filter((name) => name !== ASK_TOOL)); });
 	} };
 }

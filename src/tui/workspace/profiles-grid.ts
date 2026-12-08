@@ -19,7 +19,7 @@ export function cellLabel(cell: ProfileCell | undefined): string {
 }
 /** Qué quiere decir cada marca. Con sólo el Orquestador no hay qué heredar: la celda vacía usa el modelo del chat. */
 export const gridLegend = (rows: readonly ProfileRowDef[]): string =>
-	`${rows.length > 1 ? `${EMPTY_CELL} hereda del orquestador   ` : ""}${DEFAULT_MARK} predeterminado   ${SESSION_MARK} esta sesión`;
+	`${EMPTY_CELL} ${rows.length > 1 ? "hereda del orquestador" : "usa el modelo del chat"}   ${DEFAULT_MARK} predeterminado   ${SESSION_MARK} esta sesión`;
 export const cellIdentity = (cell: ProfileCell): string => text(cell.thinking ? `${profileModelKey(cell)} · ${cell.thinking}` : profileModelKey(cell));
 
 export interface GridLayout { column: number; visible: number }

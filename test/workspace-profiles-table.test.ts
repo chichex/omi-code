@@ -201,7 +201,7 @@ test("tabla de perfiles con sólo el Orquestador: una fila, y guardar conserva l
 	const view = screen();
 	assert.match(view, /Orquestador\s+│\[sonnet-5-5 · medium\s*\]│ ·/);
 	for (const label of ["Clasificar", "Explorar", "Implementar", "Review local", "hereda del orquestador"]) assert.doesNotMatch(view, new RegExp(label), label);
-	assert.match(view, /★ predeterminado\s+▸ esta sesión/);
+	assert.match(view, /· usa el modelo del chat\s+★ predeterminado\s+▸ esta sesión/, "la leyenda explica la celda vacía");
 	// ↓ no sale de la única fila: Supr vacía el Orquestador de Rápido, no otra celda.
 	press(KEY.down, KEY.del, KEY.save);
 	assert.equal(results.length, 1);

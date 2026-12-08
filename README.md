@@ -191,7 +191,7 @@ el historial y la edición siguen usando el renderer de Pi; no hay un segundo pr
   Distingue `Repo principal`, `Worktree · nombre`, HEAD separado y carpetas sin Git. Un worktree no es un sandbox.
   **Volver al repo principal:** si estás en un worktree, aparece esa opción en la paleta **Ctrl K** y **volver al repo / Cerrar** en `/omi-workspace` (elegí con **Tab / Shift+Tab** y confirmá con **Enter**) (también al hacer clic en Proyecto). **Esc** cierra sin cambiar de sesión. `/omi-main` ejecuta el regreso directamente.
   Retoma primero la conversación de origen si pertenece al principal; si no está disponible, busca la más reciente de ese checkout. Si no hay ninguna, crea una sesión vacía allí, sin copiar el contexto del issue ni llamar al modelo. Los reintentos reutilizan esa sesión, incluso si se canceló el cambio anterior.
-  Vuelve al **directorio del checkout principal**, no fuerza la branch `main`: conserva la rama o HEAD separado, índice y cambios que ya tenía. No hace checkout, reset, stash, fetch ni borra el worktree del issue; podés retomarlo después desde Issues. Si ya estás en el principal, `/omi-main` no cambia nada.
+  Vuelve al **directorio del checkout principal**, no fuerza la branch `main`: conserva la rama o HEAD separado, índice y cambios que ya tenía. No hace checkout, reset, stash, fetch ni borra el worktree del issue. Si ya estás en el principal, `/omi-main` no cambia nada.
   Funciona sin conexión ni auth del modelo, con proyecto de confianza, sesión persistente y agente en reposo. Verifica la identidad Git del destino y no pisa sesiones inválidas. Un lock compartido (`<git-common-dir>/omi/main-session.lock`) evita crear dos sesiones nuevas en simultáneo; tras un cierre abrupto hay que revisar el PID/host antes de quitar un lock abandonado.
   `↑N ↓N` son **commits** por subir/traer, no archivos ni líneas sin commit. Se comparan con la referencia local del último fetch;
   la lateral muestra `Al día (local)` si ambos son cero, `sin upstream` si no está configurado y `↑— ↓—` si el conteo no está disponible.
@@ -306,7 +306,7 @@ El harness de desarrollo no se carga mientras se construye OMI Flow ([#133](http
 - El chat es libre: pedir un cambio, por ejemplo «mostrá el total del carrito», no ofrece el harness ni crea issues, ramas o worktrees.
 - Una sesión nueva no abre nada sola y no hay ofertas de configuración.
 - No existen `/omi-work`, `/omi-foundations` ni la pestaña Progreso (Ctrl 6).
-- Los trabajos en curso no se retoman.
+- Los trabajos en curso no se retoman. En el worktree y la rama de un issue que preparó el harness, la lateral sigue mostrando **ISSUE ACTIVO** con su número y tipo: es un dato de ese checkout, no un trabajo que siga.
 - Quedan los perfiles de modelos: la tabla muestra sólo el Orquestador, que es el modelo del chat.
 
 El código del harness sigue en el repo hasta la Fase 8. [Su documentación](docs/development-harness.md) describe cómo funcionaba.
