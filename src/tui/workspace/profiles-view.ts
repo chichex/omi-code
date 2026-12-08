@@ -1,11 +1,11 @@
 // Presenter puro de la subvista Perfiles (#122): primero el estado (el perfil que usa esta sesión, el que fijó el trabajo
-// activo y el predeterminado, con una línea si difieren) y después la grilla. Si no entran todos los perfiles, se lee uno
-// completo a la vez y ← → recorren los demás, en vez de recortar varias columnas.
-// Sólo recibe el snapshot ya publicado por el harness: renderizar no lee disco ni cambia ninguna selección.
+// activo si lo hay y el predeterminado, con una línea si difieren) y después la grilla, con las filas del snapshot. Si no
+// entran todos los perfiles, se lee uno completo a la vez y ← → recorren los demás, en vez de recortar varias columnas.
+// Sólo recibe el snapshot ya publicado: renderizar no lee disco ni cambia ninguna selección.
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { ProfileSnapshot } from "../development-profile-view.ts";
-import { DEFAULT_MARK, EMPTY_CELL, SESSION_MARK, gridLayout, gridLines } from "./profiles-grid.ts";
+import { gridLayout, gridLegend, gridLines } from "./profiles-grid.ts";
 import { surface, text } from "./presentation.ts";
 import { mark } from "./semantics.ts";
 
@@ -33,14 +33,15 @@ export function profilesFocus(profile: ProfileSnapshot | undefined, current: num
 export function profilesViewLines(theme: Theme, profile: ProfileSnapshot | undefined, width: number, error?: string, focus?: number): string[] {
 	const head = [theme.bold(" PERFILES DE MODELOS"), ...wrap([theme.fg("dim", "Enter editar la tabla · r releer · Esc volver a OMI")], width)];
 	if (!profile) return [...head, "", ...wrap([error ? mark(theme, "failed", `No se pudieron leer los perfiles: ${text(error)}. r vuelve a intentar.`) : mark(theme, "loading", "Todavía no hay datos de perfiles para esta sesión.")], width)].map(line => surface(theme, line, width));
-	const { catalog, session, work } = profile, count = catalog.profiles.length;
+	const { catalog, rows, session, work } = profile, count = catalog.profiles.length;
 	// Estado: lo primero que se mira. Cada valor dice lo que es; lo que no se sabe o no aplica no se presenta como un perfil.
 	const effective = profileName(session.effective);
 	const fromSession = session.explicit !== undefined && session.missing === undefined ? " · elegido acá" : session.effective === null ? "" : " · el predeterminado";
-	const pinned = !work ? mark(theme, "na", "no hay un trabajo del harness en esta sesión")
+	// Sin un trabajo con perfil fijado no hay nada que mostrar en esa fila: no se dice que falta.
+	const pinned = !work ? undefined
 		: work.selection === undefined ? mark(theme, "unknown", "sin selección guardada · legado")
 		: `${theme.bold(profileName(work.selection?.name ?? null))} · fijado`;
-	const state: string[] = [...field(theme, "Esta sesión", `${theme.bold(effective)}${fromSession}`, width), ...field(theme, "Trabajo activo", pinned, width), ...field(theme, "Predeterminado", `${theme.bold(profileName(catalog.defaultProfile))} · de esta máquina`, width)];
+	const state: string[] = [...field(theme, "Esta sesión", `${theme.bold(effective)}${fromSession}`, width), ...(pinned === undefined ? [] : field(theme, "Trabajo activo", pinned, width)), ...field(theme, "Predeterminado", `${theme.bold(profileName(catalog.defaultProfile))} · de esta máquina`, width)];
 	const lines: string[] = [...head, ""];
 	lines.push(...state);
 	if (session.missing !== undefined) lines.push(...wrap([mark(theme, "attention", `El perfil elegido acá («${text(session.missing)}») ya no existe: elegí otro en la tabla.`)], width));
@@ -50,16 +51,18 @@ export function profilesViewLines(theme: Theme, profile: ProfileSnapshot | undef
 	}
 	// La grilla: completa si entra; si no, el perfil a la vista con su posición y cómo recorrer.
 	const inner = Math.max(1, width - 1);
-	const all = gridLayout(catalog, inner).visible >= count;
+	const all = gridLayout(catalog, inner, rows).visible >= count;
 	const at = profilesFocus(profile, focus);
 	lines.push("");
 	if (!count) lines.push(theme.fg("muted", " Todavía no hay perfiles."));
 	else {
 		if (!all) lines.push(...wrap([theme.fg("accent", `Perfil ${at + 1} de ${count} · ← → recorrer`)], width));
 		const shown = all ? catalog : { ...catalog, profiles: [catalog.profiles[at]!] };
-		lines.push(...gridLines(theme, { catalog: shown, session: session.effective, first: 0 }, inner));
-		lines.push(...wrap([theme.fg("dim", `${EMPTY_CELL} hereda del orquestador   ${DEFAULT_MARK} predeterminado   ${SESSION_MARK} esta sesión`)], width));
+		lines.push(...gridLines(theme, { catalog: shown, rows, session: session.effective, first: 0 }, inner));
+		lines.push(...wrap([theme.fg("dim", gridLegend(rows))], width));
 	}
-	lines.push("", ...wrap([theme.fg("dim", "El orquestador es el modelo de la sesión: lo usan las etapas vacías. Un trabajo nuevo fija el perfil de la sesión; los ya iniciados conservan su captura.")], width));
+	lines.push("", ...wrap([theme.fg("dim", rows.length > 1
+		? "El orquestador es el modelo de la sesión: lo usan las etapas vacías. Un trabajo nuevo fija el perfil de la sesión; los ya iniciados conservan su captura."
+		: "El Orquestador es el modelo del chat de esta sesión.")], width));
 	return lines.map(line => surface(theme, line, width));
 }

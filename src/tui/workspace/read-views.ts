@@ -2,7 +2,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import type { ChangedFile, GitSnapshot, GithubItem } from "./data.ts";
-import type { IssuePreparationEntry } from "./issue-registry.ts";
 import { fileCounts, fit, surface, text } from "./presentation.ts";
 import { CHANGE_KINDS, changeKind, mark, SEMANTICS, type Semantic } from "./semantics.ts";
 
@@ -15,8 +14,6 @@ interface GithubSnapshot {
 	state: GithubListSnapshot;
 	hasGit: boolean;
 	remoteBusy: boolean;
-	preparations: ReadonlyMap<number, IssuePreparationEntry>;
-	preparationsError: string | undefined;
 	detailBusy: boolean;
 	now: number;
 }
@@ -89,11 +86,6 @@ export function changesViewLines(t: Theme, snapshot: ChangesSnapshot, width: num
 	return lines.map((line) => surface(t, line, width));
 }
 
-/** Estado accionable de un issue según su registro local. El tipo, el worktree y el autor están en el detalle (Enter), no en la fila. */
-function issueStatus(saved: IssuePreparationEntry | undefined, preparationsError: string | undefined): readonly [Semantic, string] {
-	if (saved?.record) return saved.error ? ["attention", "Revisar"] : saved.record.phase === "ready" ? ["ok", "Listo para retomar"] : ["waiting", "Pendiente"];
-	return saved?.error || preparationsError ? ["unknown", "Registro no disponible"] : ["empty", "Sin triage"];
-}
 const MIN_TITLE = 8;
 /** Número y título a la izquierda, el estado a la derecha. El título se corta con …; el estado nunca: si no entra la etiqueta, queda su símbolo. */
 function listRow(t: Theme, selected: boolean, number: number, title: string, status: readonly [Semantic, string] | undefined, width: number): string {
@@ -107,17 +99,17 @@ function listRow(t: Theme, selected: boolean, number: number, title: string, sta
 }
 
 export function githubViewLines(t: Theme, snapshot: GithubSnapshot, width: number): string[] {
-	const { kind, state, hasGit, remoteBusy, preparations, preparationsError, detailBusy, now } = snapshot;
+	const { kind, state, hasGit, remoteBusy, detailBusy, now } = snapshot;
 	const name = kind === "issues" ? "Issues" : "PRs";
 	const lines = [t.bold(` ${name} abiertos`), t.fg("dim", " ↑ ↓ seleccionar · Enter detalle · r actualizar · Esc chat"), t.fg("dim", ` Todo el repositorio · ${age(state.at, now)}`), ""];
 	// Un error con datos previos los marca como desactualizados; sin datos, es un aviso, no una lista vacía.
 	if (state.error) lines.push(t.fg(SEMANTICS[state.items ? "stale" : "attention"].color, ` ${SEMANTICS[state.items ? "stale" : "attention"].symbol} ${state.error}${state.items ? " · datos desactualizados" : ""}`));
-	if (kind === "issues" && preparationsError) lines.push(` ${mark(t, "attention", preparationsError)}`);
 	if (!hasGit) lines.push(` ${mark(t, "na", "No hay un repositorio Git disponible.")}`);
 	else if (!state.items && !state.error) lines.push(` ${remoteBusy ? mark(t, "loading", "Consultando GitHub…") : mark(t, "unknown", "Sin datos. Pulsá r para actualizar.")}`);
 	else if (state.items?.length === 0) lines.push(` ${mark(t, "empty", `No hay ${name.toLowerCase()} abiertos en la última consulta.`)}`);
 	for (const [index, item] of (state.items ?? []).entries()) {
-		const status = kind === "issues" ? issueStatus(preparations.get(item.number), preparationsError) : item.draft ? ["waiting", "Borrador"] as const : undefined;
+		// Un issue no tiene estado en la fila (#133): sin harness no hay trabajo preparado que retomar.
+		const status = kind === "prs" && item.draft ? ["waiting", "Borrador"] as const : undefined;
 		lines.push(listRow(t, index === state.selected, item.number, item.title, status, width));
 	}
 	if (state.items?.length === 100) lines.push(t.fg("dim", " Mostrando hasta 100 resultados abiertos."));

@@ -1,5 +1,5 @@
 // omi_pr_merge: la persona pide el merge en el chat y lo autoriza con su sí en la pantalla de OMI, nunca con el chat.
-// Mergea el SHA exacto que vio y lo confirma leyendo el PR. Dentro del harness no corre: Land es /omi-work land.
+// Mergea el SHA exacto que vio y lo confirma leyendo el PR. Dentro del harness viejo (apagado desde #133) no corría: Land mergeaba.
 import { Type, type TSchema, type Static } from "typebox";
 import { Value } from "typebox/value";
 import type { ExtensionAPI, ExtensionContext, ExtensionFactory, InlineExtension } from "@earendil-works/pi-coding-agent";

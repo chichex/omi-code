@@ -19,6 +19,7 @@ import { beginDevelopment, registerBeginTool, type BeginChatResult } from "./dev
 import { developmentProfiles, type DevelopmentProfiles } from "./development-profile-selection.ts";
 import { DevelopmentProfileState } from "./development-profile-state.ts";
 import { developmentProfileRouter } from "./development-profile-routing.ts";
+import { LEGACY_PROFILE_ROWS } from "../harness/model-profiles.ts";
 import { beginCommand, BEGIN_SUBCOMMAND, holdSessionSwitch, revokeDevelopmentTicket, sessionSwitchOwner, takeDevelopmentTicket } from "./development-tickets.ts";
 import { restoreIssueTriage } from "./workspace/issue-triage.ts";
 import { IssuePreparationBusyError } from "./workspace/issue-registry.ts";
@@ -67,7 +68,7 @@ export function developmentHarnessExtension(io: Io, args: readonly string[], dep
 		const router = developmentProfileRouter(pi, session, profiles);
 		const onboarding = new LifecycleOnboarding(session);
 		const background = deps.background ?? ((work: Promise<void>) => { void work.catch(() => {}); });
-		const profileState = new DevelopmentProfileState(pi, session, profiles, background);
+		const profileState = new DevelopmentProfileState(pi, { work: () => session.state, rows: LEGACY_PROFILE_ROWS, savedNotice: "Perfiles guardados. Los trabajos ya iniciados conservan su perfil fijado." }, profiles, background);
 		// Pi lee sus rutas al importarse: se importa al cargar la extensión, no con el módulo.
 		const cli = (await import("@earendil-works/pi-coding-agent")).parseArgs([...args]);
 		// Fuera de un trabajo, el orquestador del perfil de la sesión es el modelo del chat.

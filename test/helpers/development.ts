@@ -7,6 +7,7 @@ import { Value } from "typebox/value";
 import { SessionManager, type ExtensionAPI, type ExtensionContext, type ExtensionToolContext, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { processRunner, type Runner } from "../../src/core/exec.ts";
 import { developmentHarnessExtension } from "../../src/tui/development.ts";
+import { profilesExtension } from "../../src/tui/profiles.ts";
 import type { DevelopmentProfiles } from "../../src/tui/development-profile-selection.ts";
 import type { DevelopmentDeps } from "../../src/tui/development-session.ts";
 import type { ConfigSetupDeps } from "../../src/tui/development-config-setup.ts";
@@ -29,8 +30,8 @@ import { acceptFoundations } from "./foundations.ts";
 import { fakeLensModel } from "./lens-model.ts";
 
 /** `foundations`: una revisión v2 aceptada con esas políticas y `confirmar` (por defecto `*`). Sin ella, vale el default: nada pregunta. */
-/** `repo`: owner/name de origin y del issue. `github`: responde primero una llamada a gh (undefined sigue con la falsa de siempre). `deps`: puertos extra del harness. `args`: los de la CLI, por ejemplo --offline. */
-export async function developmentFixture(t: TestContext, options: { kb?: KbClient; foundations?: FoundationsPolicy; confirmar?: readonly string[]; foundationsExtra?: Partial<Pick<FoundationsBlock, "reglas" | "intentos" | "confirmar_apagado">>; repo?: string; github?: (args: string[], input: string | undefined) => { code?: number; stdout: string; hang?: true } | undefined; deps?: Omit<DevelopmentDeps & ConfigSetupDeps & { profiles?: DevelopmentProfiles }, "runner" | "kb">; args?: readonly string[] } = {}) {
+/** `extension`: «profiles» carga la extensión de perfiles en lugar del harness (#133). `repo`: owner/name de origin y del issue. `github`: responde primero una llamada a gh (undefined sigue con la falsa de siempre). `deps`: puertos extra del harness. `args`: los de la CLI, por ejemplo --offline. */
+export async function developmentFixture(t: TestContext, options: { kb?: KbClient; foundations?: FoundationsPolicy; confirmar?: readonly string[]; foundationsExtra?: Partial<Pick<FoundationsBlock, "reglas" | "intentos" | "confirmar_apagado">>; repo?: string; github?: (args: string[], input: string | undefined) => { code?: number; stdout: string; hang?: true } | undefined; deps?: Omit<DevelopmentDeps & ConfigSetupDeps & { profiles?: DevelopmentProfiles }, "runner" | "kb">; args?: readonly string[]; extension?: "harness" | "profiles" } = {}) {
 	const repo = options.repo ?? "test/repo"; const github = options.github; const deps = options.deps ?? {}; const args = options.args ?? [];
 	const home = await realpath(await tempDir(t)); const root = join(home, "repo"); await mkdir(root);
 	const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -216,7 +217,9 @@ export async function developmentFixture(t: TestContext, options: { kb?: KbClien
 	} as unknown as ExtensionContext;
 	const emit = (name: string, event: unknown = {}) => emitLikePi(events.get(name) ?? [], name, event, context);
 	if (options.foundations) await acceptFoundations(foundationsDir(home), options.foundations, { ...(options.kb ? { kbUrl: options.kb.url } : {}), ...(options.confirmar ? { confirmar: options.confirmar } : {}), ...(options.repo ? { repo: options.repo } : {}), ...(options.foundationsExtra ? { extra: options.foundationsExtra } : {}) });
-	const attach = async () => { busHandlers.clear(); events.clear(); tools.clear(); commands.clear(); const extension = developmentHarnessExtension(testIo({ homeDir: home, cwd: checkout.root }), args, { loader, ...deps, runner, ...(options.kb ? { kb: options.kb } : {}) }); if (typeof extension === "function") await extension(pi); else await extension.factory(pi); await questionsExtension().factory(pi); await emit("session_start"); };
+	const attach = async () => { busHandlers.clear(); events.clear(); tools.clear(); commands.clear(); const io = testIo({ homeDir: home, cwd: checkout.root });
+		// «profiles»: lo que carga OMI desde #133, los perfiles sin el harness.
+		const extension = options.extension === "profiles" ? profilesExtension(io, args, { ...(deps.profiles ? { profiles: deps.profiles } : {}), ...(deps.background ? { background: deps.background } : {}) }) : developmentHarnessExtension(io, args, { loader, ...deps, runner, ...(options.kb ? { kb: options.kb } : {}) }); if (typeof extension === "function") await extension(pi); else await extension.factory(pi); await questionsExtension().factory(pi); await emit("session_start"); };
 	await attach();
 	const invoke = async (name: string, input: unknown, signal = new AbortController().signal) => {
 		const tool = tools.get(name); if (!tool || !Value.Check(tool.parameters, input)) throw new Error("Argumentos de tool inválidos");
@@ -229,6 +232,8 @@ export async function developmentFixture(t: TestContext, options: { kb?: KbClien
 	const explore = async () => { await readReference(); await action({ action: "explored", exploration: { references: [{ path: "value.cjs", line: 1, detail: "Valor actual" }], findings: ["Devuelve 1"], approach: "Corregir el valor", missingFoundation: [], dependencies: [], disposition: "continue", reason: "Existe" } }); await action({ action: "inferences", inferences: [] }); };
 	const plan = (size: "small" | "large" = "small", causeKnown = true): Plan => ({ classification: { type: "fix", size, risk: "low", riskAreas: [], causeKnown }, objective: "Devolver 2", approach: "Corregir el valor exportado", scope: ["valor"], outOfScope: ["infra"], cases: [{ id: "D1", description: "Devuelve 2", command: "node test.cjs" }, ...(size === "large" ? [{ id: "D2", description: "Otro devuelve 2", command: "node other-test.cjs" }] : [])], lenses: ["quality"], executor: { mode: "inline", writers: 0 } });
 	return { home, checkout, manager, runner, remote, calls, statuses, selects, editors, asked, permissionScreens, foundationsScreens, profileScreens, loader, loaderTitles, activeTools: () => activeTools, prompts, confirmationDetails, messages, progress, modelCalls, modelControl, uiControl, reviewScreens, reviews: () => reviews, tools, context, emit, emitBus, busEvents, attach, invoke, action, state, readReference, explore, plan, command: (input: string) => commands.get("omi-work")!.handler(input, context),
+		/** Los nombres de los comandos registrados. */
+		commandNames: () => [...commands.keys()],
 		/** Cualquier comando registrado, por ejemplo /omi-foundations. Falla si no existe. */
 		run: (name: string, input = "") => { const command = commands.get(name); if (!command) throw new Error(`Comando no registrado: /${name}`); return command.handler(input, context); },
 		// Lo que hace el panel de Issues o la tool del agente estando ya en el worktree del issue: un pedido de un solo uso y su sí.

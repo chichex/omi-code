@@ -1,5 +1,5 @@
 // El Orquestador del perfil de la sesión es el modelo del chat. Fuera de un trabajo lo aplica este módulo; dentro,
-// manda el enrutador del harness (que también parte del Orquestador). Nunca cambia de modelo en medio de un turno
+// manda el enrutador del trabajo (que también parte del Orquestador). Nunca cambia de modelo en medio de un turno
 // ni hacia uno que no entra el contexto actual: lo deja pendiente y reintenta cuando se puede.
 import { clampThinkingLevel } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -8,13 +8,16 @@ import { profileModelKey } from "../harness/model-profiles.ts";
 import { isProfileRouter } from "./development-profile-routing.ts";
 import type { DevelopmentProfiles } from "./development-profile-selection.ts";
 import { resolveSessionProfile, sessionProfileName } from "./development-profile-session.ts";
-import type { DevelopmentSession } from "./development-session.ts";
 import { canAsk } from "./questions/ask.ts";
 
 /** Por qué se revisa. `saved`: la persona cerró la tabla con Ctrl+S (con o sin cambios), el único pedido explícito de cambiar el chat.
  * `session`: se abrió otra sesión dentro del mismo proceso (/new, /resume, fork). */
 export type ChatReason = "start" | "session" | "tree" | "saved" | "foundations" | "stop" | "settled" | "compact";
 export interface SessionChat { apply(ctx: ExtensionContext, reason: ChatReason): Promise<void> }
+/** Lo que el chat mira del trabajo de la sesión: con uno activo o bloqueado, el modelo lo pone su enrutador. */
+export interface ChatWork { readonly state: unknown; readonly lockedReason: string | undefined }
+/** Una sesión sin trabajos: el chat siempre sigue al Orquestador. */
+export const NO_WORK: ChatWork = { state: undefined, lockedReason: undefined };
 
 export interface ChatDeps {
 	/** El `--model` con que se lanzó OMI, si lo hubo. */
@@ -22,7 +25,7 @@ export interface ChatDeps {
 	/** El chat pasó a ese modelo: el enrutador actualiza el base que usan las etapas sin asignación. */
 	onChange?: (ctx: ExtensionContext, model: { provider: string; id: string }, thinking: NonNullable<ExtensionContext["thinkingLevel"]>) => void;
 }
-export function sessionChat(pi: ExtensionAPI, session: Pick<DevelopmentSession, "state" | "lockedReason">, profiles: Pick<DevelopmentProfiles, "readCatalog">, deps: ChatDeps = {}): SessionChat {
+export function sessionChat(pi: ExtensionAPI, session: ChatWork, profiles: Pick<DevelopmentProfiles, "readCatalog">, deps: ChatDeps = {}): SessionChat {
 	// El flag gana en la sesión con que arrancó el proceso. Lo dejan de lado guardar la tabla, que es pedir el cambio,
 	// y abrir otra sesión, que ya no es ese arranque.
 	let launch = deps.launchModel;
@@ -56,7 +59,7 @@ export function sessionChat(pi: ExtensionAPI, session: Pick<DevelopmentSession, 
 		const same = !!model && !isProfileRouter(ctx.model) && ctx.model?.provider === model.provider && ctx.model.id === model.id;
 		// Ya es lo vigente: no hay nada que cambiar ni que avisar, tampoco si el proceso se lanzó con ese mismo --model.
 		if (same && (level === undefined || level === ctx.thinkingLevel)) return;
-		if (launch !== undefined) { once(ctx, "launch", `El chat de este arranque usa --model ${visibleText(launch)}. ${where} se aplica al chat con Ctrl+S en Perfiles (OMI › p); un trabajo nuevo usa el perfil igual.`, "info"); return; }
+		if (launch !== undefined) { once(ctx, "launch", `El chat de este arranque usa --model ${visibleText(launch)}. ${where} se aplica al chat con Ctrl+S en Perfiles (OMI › p).`, "info"); return; }
 		if (!model) { once(ctx, `gone:${key}`, `${where} no está disponible en esta máquina: el chat no cambia. Elegí otro en Perfiles (OMI › p).`, "warning"); return; }
 		if (!ctx.modelRegistry.hasConfiguredAuth(model)) { once(ctx, `auth:${key}`, `${where} no tiene autenticación: el chat no cambia. Usá /login.`, "warning"); return; }
 		if (!ctx.isIdle() || ctx.hasPendingMessages()) { pending = "settled"; return; }

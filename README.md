@@ -61,9 +61,9 @@ Una instalación nueva trae estas integraciones **en la distribución de OMI**, 
 | Integración | Qué trae | Autenticación |
 |---|---|---|
 | Subagentes | Tool `subagent` con `scout`, `planner`, `reviewer` y `worker`; background, espera explícita y panel `SUBAGENTES` | El modelo y razonamiento elegidos en la sesión |
-| Desarrollo | Harness que arranca ante un pedido de desarrollo, con un sí humano; Directa, Diagnóstico y Con spec, evidencia y progreso hasta PR draft | Modelo de la sesión y `gh` autenticado |
-| Preguntas | Tool `omi_ask`: el agente pregunta en tandas de 1 a 4, con una recomendada, alternativas y respuesta libre; también con el harness activo. Una respuesta no autoriza nada | No requiere |
-| Codemode | Tool `codemode` de Pi activa junto a `read`, `bash`, `edit` y `write`; el harness de desarrollo y los subagentes la dejan afuera | No requiere |
+| Perfiles | Tabla de perfiles de modelos en OMI › `p`; el Orquestador del perfil es el modelo del chat. El harness de desarrollo está [apagado](#harness-de-desarrollo-apagado) | Los modelos que ya tengas configurados |
+| Preguntas | Tool `omi_ask`: el agente pregunta en tandas de 1 a 4, con una recomendada, alternativas y respuesta libre. Una respuesta no autoriza nada | No requiere |
+| Codemode | Tool `codemode` de Pi activa junto a `read`, `bash`, `edit` y `write`; los subagentes la dejan afuera | No requiere |
 | Claude Bridge | Catálogo `claude-bridge/...` con `pi-claude-bridge@0.13.0` (parcheado) incluido; requiere ejecutable externo | Claude Code con `claude auth login` o `CLAUDE_CODE_OAUTH_TOKEN` |
 | KB de [Harness](https://github.com/chichex/harness/tree/main/kb) | MCP `harness-kb`, por Streamable HTTP en `https://kb-prod-chiche.ohmyinfra.com/mcp` | OAuth desde `/mcp login harness-kb` |
 | OMI | El mismo catálogo de `omi mcp`, integrado **nativamente** en el agente, con confirmaciones en la UI | `omi login` |
@@ -172,21 +172,8 @@ el historial y la edición siguen usando el renderer de Pi; no hay un segundo pr
   Ambas listas requieren `gh` instalado y autenticado; flechas seleccionan, **Enter** carga la descripción del elemento elegido y **r** actualiza.
   Los errores se muestran por separado y conservan la última lista como desactualizada, no como una lista vacía exitosa.
   Las listas no crean issues ni cierran o fusionan PRs. El detalle de PR sigue siendo de sólo lectura.
-  **Trabajar en un issue:** **Enter en la lista siempre abre el detalle**, también si el issue ya está preparado. **Esc** sólo lo cierra, sin cambiar de workspace.
-  Sin preparación guardada, el detalle ofrece **iniciar trabajo / Cerrar** (sin selección inicial; **Tab / Shift+Tab** elige y **Enter** confirma): le pide al [harness de desarrollo](#harness-de-desarrollo-hasta-pr-draft) que empiece. Arranca sin preguntar; con `arranque: ask` en Foundations, antes pide tu confirmación. Al arrancar, usa el modelo seleccionado (sin tools) para clasificarlo como **Nuevo feature**, **Fix**, **Mejora** o **Chore**, con objetivo, alcance inicial, criterios de aceptación sugeridos y dudas.
-  Crea una rama `feat/issue-N-título`, `fix/issue-N-título`, `improve/issue-N-título` o `chore/issue-N-título` desde el commit de **`main` local**, no desde HEAD ni `origin/main`.
-  El worktree queda en `<repo-principal>-worktrees/issue-N`, fuera del checkout original. No hace fetch, pull, stash, commit ni push; tampoco mueve la rama, índice o cambios del origen.
-  Abre una sesión nueva en ese directorio, con el issue y su triage en el contexto, y el harness sigue en **Explorar**. La lateral muestra **PROGRESO · #N** (o **ISSUE ACTIVO** si no hay un trabajo) debajo de **Recursos**; se restaura con `/reload` y `/resume`.
-  No se escribe código hasta que apruebes la receta. La conversación anterior queda en su sesión.
-  **Idempotente:** la lista muestra badges locales, por ejemplo `#42 [Fix] [issue-42]`, o `[Sin triage]`. No son etiquetas de GitHub ni generan llamadas al modelo al abrir la lista.
-  El detalle de uno preparado muestra clasificación, rama y ruta, con **retomar trabajo / Cerrar** (elegí con **Tab / Shift+Tab** y confirmá con **Enter**): pide tu confirmación y vuelve a la misma sesión, conservando conversación y cambios, sin reclasificar ni crear otra rama, worktree o sesión; el trabajo sigue desde su etapa guardada, y si estaba pausado el sí lo reanuda. Si ya estás trabajando en ese issue, permanece ahí.
-  El vínculo se guarda por issue en `<git-common-dir>/omi/issue-workspaces/N.json`, compartido por todos los worktrees del clon. `/resume` y `/fork` explícitos vinculan la sesión elegida si conserva el mismo triage y worktree.
-  Las preparaciones anteriores se reconocen por su metadata de sesión y su identidad Git, no sólo por el nombre de la carpeta. Si coinciden varias sesiones antiguas, pide elegir con `/resume`.
-  **Empezar o retomar** requiere `gh`, conexión, proyecto de confianza, modelo autenticado y sesión persistente (sin `--offline`, `PI_OFFLINE` ni `--no-session`), con el agente en reposo; sin GitHub el detalle no ofrece iniciar ni retomar. Retomar no reclasifica. Para abrir offline la sesión de un issue preparado, usá `/resume`.
-  Se puede cancelar con **Esc** mientras clasifica. Si falta `main`, el modelo falla o una ruta/rama ajena ya existe, no usa otra base ni sobrescribe nada.
-  Guarda el progreso de preparación para continuar un intento interrumpido sin repetir el triage. Si falta un worktree o una conversación que ya estaban listos, o no coincide su identidad, indica recuperación pendiente en lugar de reemplazarlos.
-  Un lock por issue impide preparaciones simultáneas desde dos ventanas. Tras un cierre abrupto, un lock abandonado no se roba por antigüedad: hay que verificar el PID/host indicado en `N.lock` antes de quitarlo.
-  Si se cancela el cambio de sesión, conserva la preparación y volver a pedir el issue permite retomarla. Un worktree no es un sandbox.
+  **Enter** abre el detalle de sólo lectura: autor, etiquetas, descripción y, si el harness anterior lo había preparado, su clasificación, rama y worktree como dato.
+  No clasifica, no crea ramas ni worktrees y no cambia de sesión; **Esc** lo cierra. Mientras se construye OMI Flow ([#133](https://github.com/chichex/omi-code/issues/133)), no se empieza ni se retoma un trabajo desde acá.
 - **4 · Cambios:** lista de hasta 100 archivos y diffs de working tree / stage, sin drivers de diff ni textconv externos.
   Cada archivo con seguimiento muestra `+líneas` en verde y `−líneas` en rojo, alineadas a la derecha incluso al acortar una ruta larga.
   Es el cambio neto respecto de HEAD (stage + working tree, sin contar dos veces la misma edición); sin commits se compara con el árbol vacío.
@@ -197,14 +184,14 @@ el historial y la edición siguen usando el renderer de Pi; no hay un segundo pr
   Esta vista no edita, agrega al stage, comitea ni cambia de branch.
 - **5 · OMI:** proyecto vinculado, servicios y ambientes con versión y estado informados por OMI.
   Usa el vínculo local y la sesión de `omi login`; **r** actualiza. Sin vínculo se indica `omi init`, sin inventar servicios.
-  Abajo muestra todo, sin apretar nada: Foundations, lifecycle (Review · Land · Ship), continuidad y lo que falta configurar. **r** también relee la configuración de la KB y **f** abre `/omi-foundations` ([detalle](docs/development-harness.md#pestaña-omi)).
+  **p** abre **Perfiles**: el Orquestador de tu perfil es el modelo del chat. Sin el harness (#133) no muestra Foundations, lifecycle ni lo que falta configurar.
   Es el punto de consulta de infraestructura, separado de GitHub. Las operaciones de variables, recursos, registry, visibilidad, jobs, versiones, logs y deploys
   siguen disponibles mediante las herramientas en Chat, con sus confirmaciones habituales; el panel no las ejecuta automáticamente.
 - **Ubicación del repo:** la lateral y `/omi-workspace` muestran branch, cambios locales, divergencia cuando existe upstream, tipo de checkout y ruta activa.
   Distingue `Repo principal`, `Worktree · nombre`, HEAD separado y carpetas sin Git. Un worktree no es un sandbox.
   **Volver al repo principal:** si estás en un worktree, aparece esa opción en la paleta **Ctrl K** y **volver al repo / Cerrar** en `/omi-workspace` (elegí con **Tab / Shift+Tab** y confirmá con **Enter**) (también al hacer clic en Proyecto). **Esc** cierra sin cambiar de sesión. `/omi-main` ejecuta el regreso directamente.
   Retoma primero la conversación de origen si pertenece al principal; si no está disponible, busca la más reciente de ese checkout. Si no hay ninguna, crea una sesión vacía allí, sin copiar el contexto del issue ni llamar al modelo. Los reintentos reutilizan esa sesión, incluso si se canceló el cambio anterior.
-  Vuelve al **directorio del checkout principal**, no fuerza la branch `main`: conserva la rama o HEAD separado, índice y cambios que ya tenía. No hace checkout, reset, stash, fetch ni borra el worktree del issue; podés retomarlo después desde Issues. Si ya estás en el principal, `/omi-main` no cambia nada.
+  Vuelve al **directorio del checkout principal**, no fuerza la branch `main`: conserva la rama o HEAD separado, índice y cambios que ya tenía. No hace checkout, reset, stash, fetch ni borra el worktree del issue. Si ya estás en el principal, `/omi-main` no cambia nada.
   Funciona sin conexión ni auth del modelo, con proyecto de confianza, sesión persistente y agente en reposo. Verifica la identidad Git del destino y no pisa sesiones inválidas. Un lock compartido (`<git-common-dir>/omi/main-session.lock`) evita crear dos sesiones nuevas en simultáneo; tras un cierre abrupto hay que revisar el PID/host antes de quitar un lock abandonado.
   `↑N ↓N` son **commits** por subir/traer, no archivos ni líneas sin commit. Se comparan con la referencia local del último fetch;
   la lateral muestra `Al día (local)` si ambos son cero, `sin upstream` si no está configurado y `↑— ↓—` si el conteo no está disponible.
@@ -234,8 +221,9 @@ el historial y la edición siguen usando el renderer de Pi; no hay un segundo pr
   El modo classic/regular y el volcado de transcript al salir siguen usando la presentación nativa de Pi.
 - **Modelo:** fila dedicada en el pie con nombre destacado, proveedor, razonamiento y atajo según el ancho disponible.
   El modelo de la sesión es el **Orquestador** de su perfil de modelos. `/model`, su atajo configurado (por defecto Ctrl L), Ctrl P,
-  `/omi-model` o esa fila abren la **tabla de perfiles**: una fila por etapa y una columna por perfil, con modelo y effort en cada celda.
-  Ctrl S guarda y Esc descarta; ver [Perfiles de modelos](docs/development-harness.md#perfiles-de-modelos).
+  `/omi-model` o esa fila abren la **tabla de perfiles**: una columna por perfil, con modelo y effort en cada celda.
+  Por ahora muestra una sola fila, el **Orquestador** (#133). Lo elegido antes en las otras filas queda guardado para las etapas de OMI Flow.
+  Ctrl S guarda y Esc descarta. Ejemplo: Enter sobre la celda de «Rápido», elegir `anthropic/claude-sonnet-5-5`, Ctrl S: el chat pasa a ese modelo (con un turno en curso, al terminarlo).
   **Enter** sobre una celda abre el selector de modelos de OMI para elegirla.
   Abre en el proveedor del modelo de la celda (o en todos si está vacía); **Tab / Shift+Tab** recorren los proveedores configurados y la vista de todos.
   Por defecto reduce versiones repetidas por familia conocida (Claude, GPT, Gemini, Grok y Kimi), conservando el modelo actual, los favoritos y los modelos custom.
@@ -263,9 +251,7 @@ el historial y la edición siguen usando el renderer de Pi; no hay un segundo pr
 | Ctrl 2 o `/omi-issues` | Issues abiertos de GitHub |
 | Ctrl 3 o `/omi-prs` | PRs abiertos de GitHub |
 | Ctrl 4 o `/omi-changes` | Cambios locales |
-| Ctrl 5 o `/omi-platform` | OMI: proyecto, servicios, ambientes, Foundations, lifecycle, continuidad y lo que falta configurar |
-| **f** en OMI, «Foundations» en Ctrl K o `/omi-foundations` | Configurar el proceso del repo en una pasada: primero el camino (en detalle, todo automático, de punta a punta o todo con tu sí) y después autonomía, comandos, Review, intentos, Land, Ship y modelos; un solo Guardar escribe todo. Ejemplo: `f` → `2` → `1` deja todo en automático ([detalle](docs/development-harness.md#configurar-el-proceso-omi-foundations)) |
-| Ctrl 6 o `/omi-workflow` | Progreso: recorrido completo del harness y modo previsto/real por etapa |
+| Ctrl 5 o `/omi-platform` | OMI: proyecto, servicios, ambientes y **p** Perfiles |
 | Ctrl K o `/omi` | Paleta de comandos (Ctrl K reemplaza borrar hasta fin de línea en el editor) |
 | F4 o `/omi-sidebar` | Mostrar / ocultar lateral |
 | `/omi-sidebar-settings` | Elegir qué bloques mostrar en la lateral |
@@ -279,7 +265,7 @@ el historial y la edición siguen usando el renderer de Pi; no hay un segundo pr
 | `/omi-context` | Detalle del contexto |
 
 Los atajos son **Control** también en Mac, no Option ni Command. **Esc** vuelve a Chat desde las vistas de consulta.
-Las pestañas también funcionan por clic; en panes angostos conservan los seis números y el nombre de la vista activa.
+Las pestañas también funcionan por clic; en panes angostos conservan los cinco números y el nombre de la vista activa.
 
 El pie muestra **`[ PR #123 ↗ ]`** como botón junto a la rama actual, incluso si debe recortar su nombre.
 Se resuelve con `gh pr status`, incluyendo el remoto y los forks, sin inferirlo de la lista de PRs del repo.
@@ -313,23 +299,17 @@ OMI_TUI=classic npm run omi
 RPC, JSON, print y MCP no abren recursos de la UI. El adaptador del layout está verificado con Pi 1.7.0;
 si cambia su contrato, conserva la vista base y avisa. No parchea archivos de `node_modules`.
 
-### Harness de desarrollo hasta PR draft
+### Harness de desarrollo: apagado
 
-**Clasifica antes de crear.** Ante un pedido de código que vale la pena seguir, el agente llama a `omi_work_begin` con el pedido completo. Sin issue, OMI clasifica **antes de crear issue, rama, worktree o sesión**. Si es un cambio simple, continúa en el chat original sin activar harness. Las dudas del triage no frenan: van al issue para Explorar. Si falta un dato que puede cambiar el destino (por ejemplo, todo simple pero sin saber si es reversible), OMI te pregunta en la TUI si va al harness o sigue en el chat; sin TUI, o con Esc, vuelve al chat con lo que falta. Siguen vigentes las reglas y permisos del proyecto: clasificar no autoriza comandos ni cambios sensibles. Error, resultado inválido o cancelación no crean recursos ni se interpretan como simpleza. Si amerita harness, crea el issue sin preguntar (avisa qué creó) y reutiliza el triage para preparar worktree desde `main` local, cambiar a su sesión y seguir en **Explorar**. Con `arranque: ask` en Foundations, antes muestra qué va a crear y pide **un solo sí**; rechazar no crea nada. Con un issue existente (`#N`), siempre usa harness y ese mismo número; retoma sin reclasificar ni duplicar recursos. **Enter iniciar trabajo** en Issues conserva ese camino. Preguntas, explicaciones y operaciones de OMI siguen en el chat normal.
+El harness de desarrollo no se carga mientras se construye OMI Flow ([#133](https://github.com/chichex/omi-code/issues/133)). Hoy:
 
-Los criterios son configurables por repo en un bloque **`omi-development-triage` de las perillas del producto en la KB**: salida chat habilitada, alcance máximo e impactos permitidos. La evaluación estima alcance, impacto, reversibilidad, verificación y riesgo desde el pedido; no mide líneas del diff ni inspecciona código. El default exige un cambio localizado, reversible, verificable y sin riesgo sensible. La ruta **Directa** sigue siendo trabajo dentro del harness, no sinónimo de simpleza. [Formato, fallback y límites](docs/development-harness.md#criterios-de-clasificación-previa).
+- El chat es libre: pedir un cambio, por ejemplo «mostrá el total del carrito», no ofrece el harness ni crea issues, ramas o worktrees.
+- Una sesión nueva no abre nada sola y no hay ofertas de configuración.
+- No existen `/omi-work`, `/omi-foundations` ni la pestaña Progreso (Ctrl 6).
+- Los trabajos en curso no se retoman. En el worktree y la rama de un issue que preparó el harness, la lateral sigue mostrando **ISSUE ACTIVO** con su número y tipo: es un dato de ese checkout, no un trabajo que siga.
+- Quedan los perfiles de modelos: la tabla muestra sólo el Orquestador, que es el modelo del chat.
 
-Explora código, resuelve inferencias y deja una receta persistente. Tiene tres rutas: **Directa**, **Diagnóstico** para bugs sin causa confirmada y **Con spec** para trabajo grande. Antes de escribir aprueba la receta completa: sola por defecto, o con tu revisión si Foundations dice `receta: ask`. Registra rojo/verde reales, commits por paso, verificación por caso y lentes; sólo entonces sube la rama y abre un **PR draft** (con `push_pr: ask`, antes pide permiso). Hasta ahí no mergea, no dispara workflows ni despliega.
-
-Después del PR draft, `/omi-work adopt | review | fix | land | ship` sigue el mismo trabajo por Review, correcciones, Land y Ship, cada efecto con su permiso (`ask` por defecto). Con Land en `auto`, OMI mergea el PR sin preguntar, también en `chichex/omi-code`; se configura con [`/omi-foundations`](docs/development-harness.md#configurar-el-proceso-omi-foundations) en la TUI ([detalle](docs/development-harness.md#review-land-y-ship)).
-
-La lateral muestra **PROGRESO · #N** con ruta, etapa, actividad, pasos, checks y bloqueos, y el recorrido completo cuando hay altura. En compacto conserva los demás bloques y anuncia **Ctrl 6**: **6 · Progreso** (`/omi-workflow`) muestra todas las etapas, también pendientes, con estado textual y ejecución prevista separada de la real. Se desplaza con flechas, PgUp/PgDn o rueda; Esc vuelve a Chat. `?`/«sin observar» no atribuye una delegación: la receta sólo informa lo previsto; los lentes se identifican como llamadas aisladas, y los trabajos antiguos conservan modo desconocido. Clic o **`/omi-progress`** abre el detalle, también con la lateral oculta. El avance sale del estado y de resultados observados, no de frases del modelo. `/omi-work status`, `pause`, `resume`, `refresh`, `approve`, `pr` y `stop` permiten controlarlo; no hay un comando para empezar. Dos salidas destraban un trabajo frenado y las usa sólo una persona en la TUI, con un motivo: `/omi-work accept-risk` acepta los blockers de Seguridad del contenido actual (quedan en el PR como riesgo aceptado) y `/omi-work extra-round` suma una vuelta cuando no quedan retry, hasta 10. Ninguna tool las expone. Un trabajo pausado sigue pausado y después va `resume`; uno activo sigue solo: el host relanza al agente ([detalle](docs/development-harness.md#empezar-y-continuar)). Cargar una sesión no reejecuta efectos automáticamente.
-
-**Foundations v2** configura por repo, en las perillas del producto en la KB de Harness, **patrones glob que requieren confirmación**, no una allowlist, y si el arranque, la receta y el push + PR draft piden un sí (`ask`) o no (`auto`). **Sin Foundations v2 aceptada, nada pregunta:** los tres puntos van en `auto` y los comandos corren sin preguntar; un bloque v1 o inválido cuenta como ausente. Con v2, sólo los comandos simples que no coinciden con un patrón corren sin preguntar; la sintaxis compuesta o no soportada pide sí, y la receta aprobada no dispensa esa confirmación. Ejemplo: con `git push *`, `npm test` corre solo y `git push origin main` o `npm test && npm run build` piden sí. Cada revisión nueva de la KB se aplica sola, con un aviso de qué cambió, y queda fija en la sesión; sin KB vale la última aceptada o, si no hay, el default. Si falta configurar Foundations o el lifecycle, OMI lo ofrece solo al entrar al harness y al abrir una sesión nueva: **Configurar ahora** abre `/omi-foundations` y **Más adelante** posterga esa revisión ([detalle](docs/development-harness.md#ofertas-automáticas)). [`/omi-foundations`](docs/development-harness.md#configurar-el-proceso-omi-foundations) se abre con **f** en la vista OMI, «Foundations» en Ctrl K o **Editar reglas**: son preguntas en tanda que muestran lo vigente primero y sólo persisten/aceptan con Guardar explícito. Abrir, cancelar o guardar no ejecuta un comando pendiente ni concede grants: se debe reintentar. El sí humano recuerda únicamente el comando exacto para ese trabajo/pedido, también al retomar; cambiar pedido/refresh lo invalida. Es sólo del harness, no del shell general, y no es un sandbox.
-
-La descripción humana del issue se conserva: receta, evidencia y acuerdos van en una **sección administrada al final del cuerpo**, entre `<!-- omi:harness:start -->` y `<!-- omi:harness:end -->`, que el harness reescribe sin tocar el pedido. No crea comentarios. Lo que la persona dice en el chat vale como autorización de alcance: el agente lo registra con su cita textual, o le pide el sí en la TUI, sin editar el issue. El estado local vive bajo el Git common-dir, independiente del vínculo de infraestructura OMI. Este corte es para repos existentes; quedan afuera la etapa Fundación, prototipos y perfiles avanzados de modelos.
-
-[Contrato, permisos, recuperación y límites del harness](docs/development-harness.md).
+El código del harness sigue en el repo hasta la Fase 8. [Su documentación](docs/development-harness.md) describe cómo funcionaba.
 
 ### Herdr
 

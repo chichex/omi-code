@@ -1,6 +1,6 @@
 // Operaciones puras sobre el borrador de la tabla de perfiles. Ninguna muta el catálogo que recibe ni hace I/O:
 // la tabla las encadena y sólo al guardar se valida con parseProfileCatalog y se escribe.
-import { isProfileName, type ModelProfile, type ProfileCatalog, type ProfileCell, type ProfileRow } from "./model-profiles.ts";
+import { isProfileName, type ModelProfile, type ProfileCatalog, type ProfileCell } from "./model-profiles.ts";
 
 export const MAX_PROFILES = 64;
 
@@ -14,8 +14,11 @@ export function profileNameProblem(catalog: ProfileCatalog, text: string, except
 const update = (catalog: ProfileCatalog, name: string, change: (profile: ModelProfile) => ModelProfile): ProfileCatalog =>
 	({ ...catalog, profiles: catalog.profiles.map((profile) => profile.name === name ? change(profile) : profile) });
 
-/** Asigna una celda o, con `undefined`, la vacía: esa etapa vuelve a heredar del orquestador. */
-export function setCell(catalog: ProfileCatalog, name: string, row: ProfileRow, cell: ProfileCell | undefined): ProfileCatalog {
+/**
+ * Asigna una celda o, con `undefined`, la vacía: esa etapa vuelve a heredar del orquestador.
+ * `row`: `orchestrator` o la clave de texto de la fila, como `implementer`.
+ */
+export function setCell(catalog: ProfileCatalog, name: string, row: string, cell: ProfileCell | undefined): ProfileCatalog {
 	return update(catalog, name, (profile) => {
 		if (row === "orchestrator") {
 			const { orchestrator: _removed, ...rest } = profile;

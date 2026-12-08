@@ -107,22 +107,15 @@ async function runtime(home: string) {
  click(x: number, y: number) { const box = getLayoutBoxesAt(frame(), x, y).find((box) => box.component.handleMouse); box?.component.handleMouse?.({ type: "click", x: x - box.rect.x, y: y - box.rect.y, width: box.rect.width, height: box.rect.height } as never); } };
 }
 
-test("workflow runtime: startup event after workspace, click/detail, palette while hidden, navigation and shutdown reset", async (t) => {
+// #133: sin el harness no hay pestaña Progreso ni lateral de progreso. El presenter queda hasta borrar lo viejo.
+test("workflow runtime sin harness: ignora omi:workflow, no tiene /omi-progress ni /omi-workflow y Ctrl+6 no abre nada", async (t) => {
  const home = await tempDir(t); const ui = await runtime(home); t.after(ui.stop);
  ui.events.emit("omi:workflow", { progress: progress({ worktree: home }) });
- for (let i = 0; i < 100 && !plain(ui.frame().lines).includes("PROGRESO"); i++) await setTimeout(20);
- assert.match(plain(ui.frame().lines), /PROGRESO/);
- const row = ui.frame().lines.findIndex((line) => stripTerminalSequences(line).includes("PROGRESO")); ui.click(120, row);
- assert.ok(ui.modal() instanceof OmiInfoModal); assert.match(plain(ui.modal().render(104)), /Progreso de desarrollo/);
- await ui.commands.get("omi-progress")!.handler();
- ui.frame(80, 16); await ui.commands.get("omi")!.handler(); assert.equal(ui.palette(), true); assert.match(plain(ui.modal().render(72)), /Etapa: Desarrollo/);
+ for (let i = 0; i < 5; i++) await setTimeout(20);
+ assert.doesNotMatch(plain(ui.frame().lines), /PROGRESO|Progreso/);
+ for (const gone of ["omi-progress", "omi-workflow"]) assert.ok(!ui.commands.has(gone), gone);
+ const before = plain(ui.frame().lines); ui.key("\x1b[54;5u"); assert.equal(plain(ui.frame().lines), before, "Ctrl+6 no cambia de vista");
  assert.equal(ui.executions(), 0);
- ui.tree(); assert.doesNotMatch(plain(ui.frame().lines), /PROGRESO/);
- ui.events.emit("omi:workflow", { progress: progress({ worktree: home, branch: "other" }) }); assert.doesNotMatch(plain(ui.frame().lines), /PROGRESO/);
- ui.events.emit("omi:workflow", { progress: progress({ worktree: home }) }); assert.match(plain(ui.frame().lines), /PROGRESO/);
- ui.events.emit("omi:workflow", { progress: undefined }); assert.doesNotMatch(plain(ui.frame().lines), /PROGRESO/);
- await ui.commands.get("omi-progress")!.handler(); assert.match(plain(ui.modal().render(80)), /Sin progreso/);
- await ui.stop(); ui.events.emit("omi:workflow", { progress: progress({ worktree: home }) }); assert.doesNotMatch(plain(ui.frame().lines), /PROGRESO/);
 });
 
 test("workflow detail uses existing modal with scrolling, responsive width and no inferred check success", () => {
@@ -132,29 +125,6 @@ test("workflow detail uses existing modal with scrolling, responsive width and n
  assert.match(plain(modal.render(33)), /Issue: #42/); modal.handleInput("\x1b[F"); assert.match(plain(modal.render(33)), /Detalle 39/);
  modal.handleInput("\x1b[H"); assert.match(plain(modal.render(33)), /Issue: #42/); modal.handleInput("\x1b"); assert.equal(closed, true);
  for (const row of modal.render(33)) assert.equal(visibleWidth(row), 33);
-});
-
-test("screen 6: Ctrl+6, tab click and command, live events, scrolling, hidden sidebar and Esc", async t => {
- const home = await tempDir(t); const ui = await runtime(home); t.after(ui.stop);
- const { createWorkflow } = await import("../src/harness/state.ts");
- const { developmentProgress } = await import("../src/tui/development-view.ts");
- const p = developmentProgress(createWorkflow({ number: 42, title: "Feature", body: "Details", url: "https://example.test/42", hash: "old" }, { root: home, commonDir: "/git", branch: "feat/issue-42", baseCommit: "base" }, "work", "now"));
- ui.events.emit("omi:workflow", { progress: p });
- for (let i = 0; i < 100 && !plain(ui.frame().lines).includes("PROGRESO"); i++) await setTimeout(20);
- ui.key("\x1b[54;5u");
- assert.match(plain(ui.frame().lines), /Recorrido del harness/);
- ui.key("\x1b"); assert.doesNotMatch(plain(ui.frame().lines), /Recorrido del harness/);
- assert.ok(ui.commands.has("omi-workflow")); await ui.commands.get("omi-workflow")!.handler();
- ui.frame(80, 16); assert.match(plain(ui.frame(80, 16).lines), /Recorrido del harness/);
- for (let i = 0; i < 15; i++) ui.key("\x1b[6~");
- assert.match(plain(ui.frame(80, 16).lines), /Cerrado sin cambio/);
- ui.key("\x1b[H");
- p.activity = "LIVE_UPDATE"; ui.events.emit("omi:workflow", { progress: p }); assert.match(plain(ui.frame(80, 16).lines), /LIVE_UPDATE/);
- ui.key("\x1b"); ui.frame();
- const { workspaceTabs } = await import("../src/tui/workspace/navigation.ts");
- const tab = workspaceTabs(132, "chat").find(tab => tab.view === "workflow"); assert.ok(tab); ui.click(tab.start + 1, 1);
- assert.match(plain(ui.frame().lines), /Recorrido del harness/); assert.equal(ui.executions(), 0);
- ui.events.emit("omi:workflow", { progress: undefined }); assert.match(plain(ui.frame().lines), /Sin progreso/);
 });
 
 test("lens warnings stay visible in the sidebar, screen 6 and the detail, sanitized and without blocking", async () => {

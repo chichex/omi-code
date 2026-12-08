@@ -17,22 +17,14 @@ import { createIssueWorktree } from "../src/tui/workspace/issue-worktree.ts";
 import { ISSUE_TRIAGE_ENTRY, issueTriageState, type IssueTriage } from "../src/tui/workspace/issue-triage.ts";
 import { prepareIssue } from "../src/tui/workspace/issue-preparation.ts";
 import { readGit, type GithubItem } from "../src/tui/workspace/data.ts";
-import { takeDevelopmentTicket } from "../src/tui/development-tickets.ts";
 import { tempDir, testIo } from "./helpers/io.ts";
 import { linkedProject } from "./helpers/project.ts";
 import { WORKSPACE_VIEWS, workspaceTabs } from "../src/tui/workspace/navigation.ts";
 import { agentDir } from "../src/core/paths.ts";
 import { OmiSidebarSettings } from "../src/tui/workspace/sidebar-settings.ts";
-import { FoundationsGate } from "../src/tui/development-foundations.ts";
-import type { KbDoc } from "../src/tui/kb-client.ts";
-import { omiViewLines } from "../src/tui/workspace/omi-view.ts";
 import { CHANGE_KINDS, PERMISSIONS, SEMANTICS } from "../src/tui/workspace/semantics.ts";
-import { createWorkflow } from "../src/harness/state.ts";
-import { developmentProgress } from "../src/tui/development-view.ts";
-import { foundationsHash } from "../src/harness/foundations.ts";
-import { lifecycleHash } from "../src/harness/lifecycle-config.ts";
-import { assembleConfigSnapshot, CONFIG_EVENT, CONFIG_REFRESH_EVENT, lifecycleSnapshot, storeConfigView } from "../src/tui/development-config-view.ts";
 import { PROFILE_EDIT_EVENT, PROFILE_EVENT, PROFILE_REFRESH_EVENT, storeProfileView } from "../src/tui/development-profile-view.ts";
+import { LEGACY_PROFILE_ROWS, ORCHESTRATOR_ROW } from "../src/harness/model-profiles.ts";
 
 const theme = { fg: (_role: string, value: string) => value, bold: (value: string) => value, style: (value: string) => value, getColorMode: () => "truecolor" } as unknown as Theme;
 
@@ -220,7 +212,7 @@ test("workspace_geometría real: lateral de 41, sesión agrupada y círculos en 
 		assert.equal(side.filter((line) => /[●○]{10}/.test(line)).length, 4, "contexto, CPU, RAM y disco");
 		assert.doesNotMatch(side.join("\n"), /█|▌/);
 		assert.ok(side.some((line) => /^└─+┘$/.test(line))); assert.match(side.at(-1)!, /Personalizar lateral/);
-		assert.match(lines[height - 2]!, /Ctrl 1–6 vistas/); assert.doesNotMatch(lines.slice(-3).join("\n"), /Contexto|56k/);
+		assert.match(lines[height - 2]!, /Ctrl 1–5 vistas/); assert.doesNotMatch(lines.slice(-3).join("\n"), /Contexto|56k/);
 		assert.match(lines[height - 1]!, /Modelo: Modelo real.*proveedor-real.*Razonamiento: ●{4}○{2} high.*Ctrl L cambiar/);
 		assert.match(lines[height - 4]!, /Enter enviar/);
 	}
@@ -327,7 +319,7 @@ test("workspace_no tapa conversación ni diagnósticos y el clic abre el detalle
 	}
 });
 
-test("workspace_las seis vistas funcionan por teclado, comandos, clic y Escape sin perder el chat", async (t) => {
+test("workspace_las cinco vistas funcionan por teclado, comandos, clic y Escape sin perder el chat", async (t) => {
 	const ui = await visualHarness(await tempDir(t)); t.after(ui.stop); ui.messages();
 	assert.equal(ui.commands.has("omi-deliveries"), false);
 	for (const width of [132, 80, 40, 28]) for (const [index, item] of WORKSPACE_VIEWS.entries()) {
@@ -346,23 +338,23 @@ test("workspace_las seis vistas funcionan por teclado, comandos, clic y Escape s
 		assert.ok(ui.frame(width, 32).lines.map(stripTerminalSequences)[1]!.includes(`${index + 1} ${item.label}]`));
 		if (item.id !== "chat") { ui.input("\x1b"); assert.match(ui.frame(width, 32).lines.map(stripTerminalSequences)[1]!, /\[1 Chat\]/); }
 	}
-	await ui.command("omi"); assert.deepEqual(ui.paletteOptions.at(-1)?.slice(0, 6), ["Chat", "Issues", "PRs", "Cambios", "OMI", "Progreso"]);
+	await ui.command("omi"); assert.deepEqual(ui.paletteOptions.at(-1)?.slice(0, 6), ["Chat", "Issues", "PRs", "Cambios", "OMI", "PR de la rama actual"], "sin Progreso: el harness no se carga");
 });
 
 test("workspace_Perfiles abre sólo desde OMI, explica las selecciones y vuelve sin alterar la pestaña global", async (t) => {
 	const home = await tempDir(t), sessionFile = join(home, "profiles.jsonl"), ui = await visualHarness(home, { sessionFile }); t.after(ui.stop);
-	storeProfileView(sessionFile, { catalog: { version: 1, defaultProfile: "Rápido", profiles: [{ name: "Rápido", orchestrator: { provider: "anthropic", id: "claude-sonnet-5-5", thinking: "medium" }, models: {} }, { name: "Cuidadoso", models: {} }] }, session: { explicit: "Cuidadoso", effective: "Cuidadoso" }, work: { selection: null } });
+	storeProfileView(sessionFile, { catalog: { version: 1, defaultProfile: "Rápido", profiles: [{ name: "Rápido", orchestrator: { provider: "anthropic", id: "claude-sonnet-5-5", thinking: "medium" }, models: {} }, { name: "Cuidadoso", models: {} }] }, rows: [ORCHESTRATOR_ROW], session: { explicit: "Cuidadoso", effective: "Cuidadoso" }, work: { selection: null } });
 	ui.events.emit(PROFILE_EVENT, { sessionFile });
 	assert.equal(ui.terminal("p"), undefined, "el chat conserva letras normales");
 	await ui.command("omi-platform");
 	const screen = () => ui.frame(132, 40).lines.map(stripTerminalSequences).join("\n");
-	assert.match(screen(), /p\/P perfiles/);
+	assert.match(screen(), /p perfiles/);
 	ui.setOverlay(true); assert.equal(ui.terminal("P"), undefined, "un overlay recibe la tecla"); assert.equal(ui.terminal("p"), undefined, "un overlay recibe ambas teclas"); assert.doesNotMatch(screen(), /PERFILES DE MODELOS/); ui.setOverlay(false);
 	ui.emitSession("ui_prompt_start"); assert.equal(ui.terminal("P"), undefined, "un diálogo recibe la tecla"); assert.equal(ui.terminal("p"), undefined, "un diálogo recibe ambas teclas"); assert.match(screen(), /\[1 Chat\]/); assert.doesNotMatch(screen(), /PERFILES DE MODELOS/); ui.emitSession("ui_prompt_end");
 	await ui.command("omi-platform");
 	assert.deepEqual(ui.terminal("P"), { consume: true });
 	assert.match(screen(), /PERFILES DE MODELOS/); assert.match(screen(), /Rápido ★\s+│ Cuidadoso ▸/); assert.match(screen(), /Orquestador\s+│ sonnet-5-5 · medium\s+│ ·/); assert.match(screen(), /Predeterminado\s+Rápido · de esta máquina/);
-	assert.match(screen(), /Esta sesión\s+Cuidadoso · elegido acá/); assert.match(screen(), /Trabajo activo\s+ningún perfil · fijado/); assert.match(screen(), /Un trabajo nuevo fija/);
+	assert.match(screen(), /Esta sesión\s+Cuidadoso · elegido acá/); assert.match(screen(), /Trabajo activo\s+ningún perfil · fijado/); assert.match(screen(), /El Orquestador es el modelo del chat de esta sesión/);
 	assert.match(screen(), /△ Difieren: el trabajo conserva «ningún perfil»/, "la sesión y el trabajo fijado difieren y la vista lo explica");
 	assert.ok(screen().indexOf("Esta sesión") < screen().indexOf("Orquestador"), "el estado va antes de la grilla");
 	let refresh: unknown; const unsubscribeRefresh = ui.events.on(PROFILE_REFRESH_EVENT, event => { refresh = event; });
@@ -449,7 +441,7 @@ console.log(JSON.stringify(args[1] === 'view' ? {body: 'DETAIL_' + args[0] + '_'
 	assert.ok(linked.omi.requests.every((request) => request.method === "GET"), "la vista OMI no muta infraestructura");
 	data.issue[0]!.title = "ISSUE_REFRESHED"; data.failPr = true; data.failRuns = true; await writeFile(dataPath, JSON.stringify(data));
 	await app.command("omi-issues"); app.input("r"); await waitFor(() => screen().includes("ISSUE_REFRESHED"));
-	assert.match(screen(), /› #2 ISSUE_SECOND.*· Sin triage/, "se conserva el issue seleccionado al refrescar");
+	assert.match(screen(), /› #2 ISSUE_SECOND/, "se conserva el issue seleccionado al refrescar"); assert.doesNotMatch(screen(), /Sin triage/, "sin estado del harness");
 	await app.command("omi-prs"); await waitFor(() => screen().includes("datos desactualizados"));
 	assert.match(screen(), /PR_OPEN/); assert.doesNotMatch(screen(), /No hay prs abiertos/);
 	await waitFor(() => screen().includes("Datos desactualizados"));
@@ -567,7 +559,8 @@ test("workspace_Perfiles a 80×24 con muchos perfiles: el estado primero, un per
 	const home = await tempDir(t), sessionFile = join(home, "profiles-narrow.jsonl"), ui = await visualHarness(home, { sessionFile }); t.after(ui.stop);
 	const cell = { provider: "anthropic", id: "claude-sonnet-5-5", thinking: "medium" } as const;
 	const profiles = Array.from({ length: 9 }, (_, index) => ({ name: `Perfil${index + 1}`, orchestrator: cell, models: {} }));
-	storeProfileView(sessionFile, { catalog: { version: 1, defaultProfile: "Perfil1", profiles }, session: { explicit: "Perfil3", effective: "Perfil3" }, work: { selection: profiles[0]! } });
+	// Las filas del harness viejo: la grilla es más alta que la pantalla y PgDn tiene a dónde ir.
+	storeProfileView(sessionFile, { catalog: { version: 1, defaultProfile: "Perfil1", profiles }, rows: LEGACY_PROFILE_ROWS, session: { explicit: "Perfil3", effective: "Perfil3" }, work: { selection: profiles[0]! } });
 	ui.events.emit(PROFILE_EVENT, { sessionFile });
 	await ui.command("omi-platform"); assert.deepEqual(ui.terminal("P"), { consume: true });
 	const frame = (): string[] => ui.frame(80, 24).lines.map(stripTerminalSequences).map((line) => line.trimEnd());
@@ -641,8 +634,8 @@ test("workspace_triage muestra issue y categoría debajo de recursos, incluso en
 });
 
 // El panel no prepara ni cambia nada: deja un pedido de un solo uso para el harness, que pide el sí.
-const beginToken = (text: string) => /^\/omi-work begin ([0-9a-f-]{36})$/.exec(text)?.[1];
-test("workspace_Enter en el detalle de un issue pide empezar el trabajo; Esc y el detalle de PR siguen sin mutaciones", { skip: process.platform === "win32" }, async (t) => {
+// #133: Enter en Issues sólo abre el detalle. No clasifica, no crea worktree ni pide arrancar un trabajo.
+test("workspace_Enter en un issue abre su detalle de sólo lectura y no despacha nada; el detalle de PR tampoco", { skip: process.platform === "win32" }, async (t) => {
 	const home = await tempDir(t); const root = join(home, "repo"); const bin = join(home, "bin"); await mkdir(root); await mkdir(bin);
 	execFileSync("git", ["init", "-b", "main"], { cwd: root, stdio: "ignore" });
 	await writeFile(join(bin, "gh"), `#!${process.execPath}\nconst args = process.argv.slice(2); if (args[0] === 'run') { console.log('[]'); } else if (args[1] === 'status') { console.log('{}'); } else { console.log(JSON.stringify(args[1] === 'view' ? {body: 'ISSUE_BODY'} : [{number: 42, title: 'ISSUE_TO_TRIAGE', url: 'https://github.com/test/repo/issues/42', labels: [], author: {login: 'ada'}}])); }\n`, { mode: 0o755 });
@@ -653,44 +646,23 @@ test("workspace_Enter en el detalle de un issue pide empezar el trabajo; Esc y e
 		try {
 			await ui.command("omi-issues");
 			for (let i = 0; i < 100 && !ui.frame().lines.map(stripTerminalSequences).some((line) => line.includes("ISSUE_TO_TRIAGE")); i++) await setTimeout(20);
+			assert.doesNotMatch(ui.frame().lines.map(stripTerminalSequences).join("\n"), /Sin triage|retomar/, "la fila no tiene estado del harness");
 			ui.input("\r");
 			for (let i = 0; i < 100 && !ui.prompts.length; i++) await setTimeout(20);
 			for (let i = 0; i < 5; i++) await Promise.resolve();
-			assert.match(ui.prompts.at(-1)!, /iniciar trabajo · Cerrar/); assert.match(ui.prompts.at(-1)!, /desde main actualizada/); assert.match(ui.prompts.at(-1)!, /confirmación/);
-			assert.equal(ui.dispatched.length, key === "\r" ? 1 : 0); assert.deepEqual(ui.switches, []);
-			// El trabajo sigue en el chat: el sí, el aviso y el agente se ven ahí, y Ctrl-D vuelve a cerrar OMI.
-			assert.match(ui.frame().lines.map(stripTerminalSequences).join("\n"), key === "\r" ? /\[1 Chat\]/ : /\[2 Issues\]/);
-			if (key === "\r") {
-				assert.deepEqual(ui.dispatched[0]!.options, { expandPromptTemplates: true });
-				const token = beginToken(ui.dispatched[0]!.text)!; assert.ok(token, ui.dispatched[0]!.text);
-				assert.deepEqual(takeDevelopmentTicket(token, sessionFile), { kind: "request", sessionFile, origin: "panel", request: { issue: 42 } });
-				assert.equal(takeDevelopmentTicket(token, sessionFile), undefined, "el pedido se consume una sola vez");
-			}
-			const before = ui.dispatched.length; await ui.command("omi-prs"); ui.input("\r");
+			assert.match(ui.prompts.at(-1)!, /Issue #42/); assert.match(ui.prompts.at(-1)!, /sólo lectura/);
+			assert.doesNotMatch(ui.prompts.at(-1)!, /iniciar trabajo|retomar trabajo|harness|confirmación/);
+			assert.deepEqual(ui.dispatched, [], "ni Enter ni Esc piden un trabajo"); assert.deepEqual(ui.switches, []); assert.equal(ui.authChecks(), 0, "no consulta un modelo");
+			assert.match(ui.frame().lines.map(stripTerminalSequences).join("\n"), /\[2 Issues\]/, "sigue en Issues");
+			await ui.command("omi-prs"); ui.input("\r");
 			for (let i = 0; i < 100 && !ui.prompts.at(-1)?.includes("PR #42"); i++) await setTimeout(20);
-			assert.match(ui.prompts.at(-1)!, /PR #42/); assert.equal(ui.dispatched.length, before);
+			assert.match(ui.prompts.at(-1)!, /PR #42/); assert.deepEqual(ui.dispatched, []);
 		} finally { await ui.stop(); }
 	}
 });
 
-test("workspace_con PI_OFFLINE el detalle de un issue no ofrece empezar: el harness no puede leer GitHub", { skip: process.platform === "win32" }, async (t) => {
-	const home = await tempDir(t); const root = join(home, "repo"); const bin = join(home, "bin"); await mkdir(root); await mkdir(bin);
-	execFileSync("git", ["init", "-b", "main"], { cwd: root, stdio: "ignore" });
-	await writeFile(join(bin, "gh"), `#!${process.execPath}\nconst args = process.argv.slice(2); if (args[0] === 'run') { console.log('[]'); } else if (args[1] === 'status') { console.log('{}'); } else { console.log(JSON.stringify(args[1] === 'view' ? {body: 'ISSUE_BODY'} : [{number: 42, title: 'ISSUE_OFFLINE', url: 'https://github.com/test/repo/issues/42', labels: [], author: {login: 'ada'}}])); }\n`, { mode: 0o755 });
-	const previous = process.env.PATH; process.env.PATH = bin + delimiter + (previous ?? ""); t.after(() => { if (previous === undefined) delete process.env.PATH; else process.env.PATH = previous; });
-	const ui = await visualHarness(home, { cwd: root, trusted: true, online: true, detailKey: "\r", sessionFile: join(home, "main.jsonl"), env: { PI_OFFLINE: "1" } });
-	try {
-		await ui.command("omi-issues");
-		for (let i = 0; i < 100 && !ui.frame().lines.map(stripTerminalSequences).some((line) => line.includes("ISSUE_OFFLINE")); i++) await setTimeout(20);
-		ui.input("\r");
-		for (let i = 0; i < 100 && !ui.prompts.length; i++) await setTimeout(20);
-		for (let i = 0; i < 5; i++) await Promise.resolve();
-		assert.doesNotMatch(ui.prompts.at(-1)!, /iniciar trabajo|retomar trabajo/); assert.match(ui.prompts.at(-1)!, /PI_OFFLINE/); assert.match(ui.prompts.at(-1)!, /\/resume/);
-		assert.deepEqual(ui.dispatched, [], "Enter no pide un arranque que va a fallar");
-	} finally { await ui.stop(); }
-});
-
-test("workspace_issue preparado: badges locales, Enter siempre detalle, Esc no cambia y el segundo Enter pide retomar el trabajo sin que el panel cambie de sesión", { skip: process.platform === "win32" }, async (t) => {
+// #133: lo que preparó el harness viejo se ve como dato. La fila no promete retomar y el detalle no ofrece hacerlo.
+test("workspace_issue preparado por el harness viejo: la fila no promete retomar y el detalle lo muestra como dato, sin cambiar de sesión", { skip: process.platform === "win32" }, async (t) => {
 	const home = await tempDir(t); const root = join(home, "repo"); const bin = join(home, "bin"); await mkdir(root); await mkdir(bin);
 	const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 	git("init", "-b", "main"); git("config", "user.email", "test@example.test"); git("config", "user.name", "Test");
@@ -712,36 +684,22 @@ test("workspace_issue preparado: badges locales, Enter siempre detalle, Esc no c
 			...(here ? { entries: SessionManager.open(sessionFile!).getBranch() } : {}) });
 		try {
 			await ui.command("omi-issues");
-			for (let i = 0; i < 100 && !ui.frame().lines.map(stripTerminalSequences).join("\n").includes("Listo para retomar"); i++) await setTimeout(20);
-			assert.match(ui.frame().lines.map(stripTerminalSequences).join("\n"), /#42 ISSUE_PREPARED.*✓ Listo para retomar/);
-			assert.doesNotMatch(ui.frame().lines.map(stripTerminalSequences).join("\n"), /\[Fix\]|\[issue-42\]|@ada/, "tipo, worktree y autor están en el detalle, no en la fila");
-			assert.equal(ui.dispatched.length, 0); assert.equal(ui.authChecks(), 0, "abrir la lista no consulta el clasificador");
+			// La lateral ya nombra el issue activo: se espera la fila de la lista.
+			for (let i = 0; i < 100 && !ui.frame().lines.map(stripTerminalSequences).join("\n").includes("#42 ISSUE_PREPARED"); i++) await setTimeout(20);
+			const list = ui.frame().lines.map(stripTerminalSequences).join("\n");
+			assert.match(list, /#42 ISSUE_PREPARED/); assert.doesNotMatch(list, /Listo para retomar|Pendiente|Revisar|\[Fix\]|\[issue-42\]|@ada/);
 			ui.input("\r");
 			for (let i = 0; i < 100 && !ui.prompts.length; i++) await setTimeout(20);
 			for (let i = 0; i < 5; i++) await Promise.resolve();
 			const detail = ui.prompts.at(-1)!;
-			assert.match(detail, /retomar trabajo · Cerrar/); assert.match(detail, /confirmación/); assert.match(detail, /Clasificación local: Fix/); assert.match(detail, /Rama: fix\/issue-42-issue-prepared/);
-			assert.ok(detail.includes(state.worktree)); assert.match(detail, /Etiquetas GitHub: bug/); assert.equal(ui.modals.at(-1)!.dispatchedBefore, 0, "el Enter de la lista sólo abre el detalle");
-			assert.equal(ui.dispatched.length, key === "\r" ? 1 : 0); assert.equal(ui.switches.length, 0);
-			if (key === "\r") {
-				const token = beginToken(ui.dispatched[0]!.text)!; assert.ok(token, ui.dispatched[0]!.text);
-				assert.deepEqual(takeDevelopmentTicket(token, current), { kind: "request", sessionFile: current, origin: "panel", request: { issue: 42 } }, "retomar también pasa por el sí del harness");
-			}
+			assert.doesNotMatch(detail, /retomar trabajo|iniciar trabajo|confirmación/); assert.match(detail, /Clasificación local: Fix/); assert.match(detail, /Rama: fix\/issue-42-issue-prepared/);
+			assert.ok(detail.includes(state.worktree)); assert.match(detail, /Etiquetas GitHub: bug/);
+			assert.deepEqual(ui.dispatched, []); assert.equal(ui.switches.length, 0);
 			assert.ok(!ui.commands.has("omi-triage"), "no queda una entrada manual de triage");
 			assert.equal(ui.authChecks(), 0); assert.equal(await readFile(sessionFile!, "utf8"), conversation);
 			assert.equal(await readFile(join(state.worktree, "keep"), "utf8"), "Trabajo sin commit");
 		} finally { await ui.stop(); }
 	}
-	// Ni el badge ni el detalle prometen retomar cuando falta la conversación guardada.
-	await writeFile(sessionFile!, "sesión dañada");
-	const broken = await visualHarness(home, { cwd: root, trusted: true, online: true, sessionDir, detailKey: "\r" });
-	try {
-		await broken.command("omi-issues");
-		for (let i = 0; i < 100 && !broken.frame().lines.map(stripTerminalSequences).join("\n").includes("ISSUE_PREPARED"); i++) await setTimeout(20);
-		broken.input("\r"); for (let i = 0; i < 100 && !broken.prompts.length; i++) await setTimeout(20);
-		assert.match(broken.prompts.at(-1)!, /Recuperación pendiente/); assert.doesNotMatch(broken.prompts.at(-1)!, /retomar trabajo · Cerrar/);
-		assert.equal(broken.dispatched.length, 0); assert.match(broken.frame().lines.map(stripTerminalSequences).join("\n"), /ISSUE_PREPARED.*△ Revisar/);
-	} finally { await broken.stop(); }
 });
 
 test("workspace_main sólo ofrece volver en worktrees: paleta, Enter en Ubicación, Esc cancela y /omi-main retoma sin auth ni red", async (t) => {
@@ -774,20 +732,20 @@ test("workspace_main sólo ofrece volver en worktrees: paleta, Enter en Ubicaci�
 	} finally { await main.stop(); }
 });
 
-// #115: un solo comando, /omi-foundations. La paleta tiene una sola entrada de configuración.
-test("workspace_paleta: una sola entrada «Foundations» despacha /omi-foundations; ya no hay «Configurar lo que falta» ni «Perfiles del harness»", async (t) => {
-	const ui = await visualHarness(await tempDir(t), { paletteAction: "Foundations" }); t.after(ui.stop);
+// #133: sin el harness, la paleta no ofrece Foundations, Progreso ni trabajar en un issue.
+test("workspace_paleta: sin Foundations, Progreso ni «Trabajar en el issue seleccionado»; Perfiles sigue", async (t) => {
+	const ui = await visualHarness(await tempDir(t)); t.after(ui.stop);
 	await ui.command("omi");
 	const options = ui.paletteOptions.at(-1) ?? [];
-	assert.equal(options.filter((option) => option === "Foundations").length, 1);
-	for (const gone of ["Configurar lo que falta", "Perfiles del harness"]) assert.ok(!options.includes(gone), gone);
-	assert.deepEqual(ui.dispatched.at(-1), { text: "/omi-foundations", options: { expandPromptTemplates: true } });
+	for (const gone of ["Foundations", "Progreso", "Progreso de desarrollo", "Trabajar en el issue seleccionado", "Configurar lo que falta", "Perfiles del harness"]) assert.ok(!options.includes(gone), gone);
+	assert.ok(options.includes("Perfiles de modelos"));
+	for (const gone of ["omi-progress", "omi-workflow", "omi-foundations", "omi-work"]) assert.ok(!ui.commands.has(gone), gone);
 });
 
 test("workspace_SUBAGENTS: bus real, render inmediato, sigue al quedar padre idle y finaliza por end", async (t) => {
 	const ui = await visualHarness(await tempDir(t)); t.after(ui.stop);
 	const screen = () => ui.frame(132, 70).lines.map(stripTerminalSequences).join("\n");
-	assert.equal(ui.subscriptions(), 5, "listeners de subagentes, progreso, configuración, perfiles y favoritos del selector"); assert.match(screen(), /SUBAGENTES/); assert.match(screen(), /Sin subagentes activos/);
+	assert.equal(ui.subscriptions(), 3, "listeners de subagentes, perfiles y favoritos del selector"); assert.match(screen(), /SUBAGENTES/); assert.match(screen(), /Sin subagentes activos/);
 	ui.emitSession("tool_execution_start", { toolCallId: "native", toolName: "subagent", args: { agent: "worker", task: "No duplicar" } });
 	await ui.command("omi-subagents"); assert.match(ui.prompts.at(-1)!, /Sin subagentes activos/);
 	ui.events.emit("omi:subagents", { phase: "start", id: "bus-job", args: { tasks: [{ agent: "worker", task: "Implementar monitor" }, { agent: "scout", task: "Inspeccionar código" }] }, details: { results: [{ status: "pending" }, { status: "pending" }] } });
@@ -929,74 +887,17 @@ test("workspace_SUBAGENTS: no instala panel ni listener en classic, RPC, JSON o 
 	}
 });
 
-test("workspace_OMI: un catálogo largo de Foundations se parte en líneas, no se corta", () => {
-	const block = { version: 2 as const, repo: "test/repo", confirmar: Array.from({ length: 8 }, (_, i) => `npm run check:${i}`), politica: { arranque: "ask" as const, receta: "ask" as const, push_pr: "ask" as const } };
-	const hash = foundationsHash(block); const perillas = { id: "abcdef0123456789", titulo: "Perillas", cuerpo: "", producto: "repo", tipo: "perillas" };
-	const pin = { version: 2 as const, origin: "kb" as const, block, hash, docId: perillas.id, author: "", date: "", notice: "", reading: { kind: "valid" as const, key: { kbUrl: "https://kb.example.test/mcp", product: "repo", repo: "test/repo" }, block, hash, perillas } };
-	const lines = omiViewLines(theme, { project: undefined, services: [], environments: [], error: undefined, at: 1, now: 1, pin, config: undefined, session: true }, 40).map(stripTerminalSequences);
-	assert.ok(lines.every((line) => visibleWidth(line) <= 40));
-	assert.match(lines.join(" ").replace(/\s+/g, " "), /npm run check:7/, "el último comando también se ve");
-});
-
-// Cambio de requisito del dueño (2026-11-23): «no hagamos que tengas que apretar F para verlo, sino que se muestre todo
-// directamente». La pantalla OMI ya no es un resumen corto: muestra el detalle de Foundations, el lifecycle y lo que falta.
-test("workspace_OMI muestra Foundations completo con su procedencia; f y la paleta abren /omi-foundations y s ya no hace nada", async (t) => {
-	const home = await tempDir(t); const sessionFile = join(home, "sesion.jsonl");
-	const plain = await visualHarness(home);
-	try {
-		await plain.command("omi-platform");
-		const empty = plain.frame().lines.map((line) => stripTerminalSequences(sliceByColumn(line, 0, 91))).join("\n");
-		assert.match(empty, /FOUNDATIONS/); assert.match(empty, /Todavía no se leyó de la KB/, "sin pin todavía, lo dice");
-		assert.match(empty, /Sin sesión persistente: la configuración no se lee/, "sin sesión no hay datos de configuración y lo dice");
-		assert.match(empty, /r actualizar · f configurar \(\/omi-foundations\) · p\/P perfiles · Esc chat/, "las teclas están en la ayuda de la vista");
-	} finally { await plain.stop(); }
-	// El pin vive en el harness, otra extensión: se fija con su propia API, como lo haría una sesión.
-	const gate = new FoundationsGate({ kb: undefined, runner: { run: async () => ({ code: 1, stdout: "", stderr: "" }) }, trustDir: join(home, "trust"), now: () => "" });
-	const session = { cwd: home, hasUI: false, sessionManager: { getSessionFile: () => sessionFile } } as unknown as ExtensionContext;
-	gate.load(session); const base = await gate.pin(session);
-	const block = { version: 2 as const, repo: "test/repo", confirmar: ["npm test", "git push *", "npm publish*", "rm -rf *"], politica: { arranque: "ask" as const, receta: "ask" as const, push_pr: "auto" as const } };
-	const hash = foundationsHash(block); const perillas = { id: "abcdef0123456789", titulo: "Perillas", cuerpo: "", producto: "repo", tipo: "perillas" } as unknown as KbDoc;
-	gate.replace(session, { ...base, origin: "kb", block, hash, docId: "abcdef0123456789", author: "ana@example.test", date: "", notice: "", reading: { kind: "valid", key: { kbUrl: "https://kb.example.test/mcp", product: "repo", repo: "test/repo" }, block, hash, perillas } });
-	const ui = await visualHarness(home, { sessionFile, paletteAction: "Foundations" }); t.after(ui.stop);
+// #133: la pestaña OMI queda con el proyecto, sus servicios y ambientes, y Perfiles. f ya no abre nada.
+test("workspace_OMI sin harness: ni Foundations ni lo que falta configurar, f no despacha nada y p abre Perfiles", async (t) => {
+	const home = await tempDir(t), sessionFile = join(home, "omi.jsonl"), ui = await visualHarness(home, { sessionFile }); t.after(ui.stop);
 	await ui.command("omi-platform");
-	const screen = () => ui.frame(132, 70).lines.map((line) => stripTerminalSequences(sliceByColumn(line, 0, 91))).join("\n");
-	assert.match(screen(), new RegExp(`KB · revisión ${foundationsHash(block).slice(0, 8)} · perillas abcdef01 · ana@example\\.test`));
-	assert.match(screen(), /Arranque +◆ requiere confirmación · Te pide el sí antes de crear el issue/); assert.match(screen(), /Push \+ PR draft +▶ automático · Hace push de la rama/);
-	assert.match(screen(), /Push \+ PR draft no incluye merge/, "push + PR draft no se confunde con merge");
-	assert.match(screen(), /Patrones que requieren confirmación:/, "la pantalla OMI muestra el detalle, no un resumen");
-	for (const rule of block.confirmar) assert.match(screen(), new RegExp(`^ {3}${rule.replace(/[*+]/g, "\\$&")}\\s*$`, "m"), `cada patrón en su línea: ${rule}`);
-	assert.doesNotMatch(screen(), /y \d+ más/);
-	assert.match(screen(), /Todavía no hay datos: se leen al abrir la sesión/, "sin datos del harness, lo dice");
-	// El harness publica la configuración y avisa por el bus: la pantalla se redibuja sin apretar nada.
-	const config = { version: 1 as const, repo: "test/repo", review: { mode: "ask" as const, provider: { kind: "local" as const }, timeoutSeconds: 1200 }, corrections: { mode: "ask" as const, maxRounds: 2 }, land: { mode: "ask" as const, base: "main", method: "squash" as const, maxRisk: "low" as const, requiredChecks: [] }, ship: { status: "not-applicable" as const, targets: [] }, budget: { maxAttempts: 12, maxFixForwardPRs: 1, activeSeconds: 7200 } };
-	const key = { kbUrl: "https://kb.example.test/mcp", product: "repo", repo: "test/repo" };
-	const lifecycleReading = { kind: "valid" as const, key, perillas, block: config, hash: lifecycleHash(config) };
-	const reading = { kind: "valid" as const, key, block, hash, perillas };
-	storeConfigView(sessionFile, { status: "ready", at: Date.now(), refreshing: false, error: null, snapshot: assembleConfigSnapshot({ reading, local: { kind: "missing" }, detection: undefined,
-		lifecycle: lifecycleSnapshot(lifecycleReading, { kind: "valid", record: { version: 1, ...key, revision: 0, accepted: { docId: perillas.id, blockHash: lifecycleHash(config), block: config, author: "", date: "", acceptedAt: "" }, deferred: null } }, undefined) }) });
-	const before = ui.renders(); ui.events.emit(CONFIG_EVENT, { sessionFile });
-	assert.ok(ui.renders() > before, "el aviso del harness pide render");
-	assert.match(screen(), /Estado: configurado · revisión [0-9a-f]{8} · aceptada en esta máquina/);
-	assert.match(screen(), /Review: ask · Revisor local/); assert.match(screen(), /Deshabilitada: el trabajo para en el PR draft/);
-	assert.match(screen(), /✗ Lifecycle · falta: Continuidad sin configurar: el trabajo para en el PR draft\./, "lo que falta se lista con su estado");
-	// A 80×24 lo largo se parte, no se corta: recorriendo la vista, el final de la política sigue a la vista.
-	const pages: string[] = [];
-	for (let page = 0; page < 12; page++) { pages.push(ui.frame(80, 24).lines.map(stripTerminalSequences).join(" ").replace(/\s+/g, " ")); ui.input("\x1b[6~"); }
-	assert.ok(pages.some((frame) => /abre el PR draft sin preguntar; nunca mergea ni fuerza\./.test(frame)), "el final de la política se alcanza al recorrer la vista");
-	assert.match(pages[0]!, /FALTA CONFIGURAR/, "lo que requiere atención va primero");
-	const refreshes: unknown[] = []; const off = ui.events.on(CONFIG_REFRESH_EVENT, (event: unknown) => refreshes.push(event));
-	ui.input("r"); off();
-	assert.deepEqual(refreshes, [{ sessionFile }], "r también le pide al harness releer la configuración");
-	ui.input("f");
-	assert.deepEqual(ui.dispatched.at(-1), { text: "/omi-foundations", options: { expandPromptTemplates: true } });
-	const dispatched = ui.dispatched.length; ui.input("s");
-	assert.equal(ui.dispatched.length, dispatched, "s ya no despacha nada");
-	await ui.command("omi");
-	assert.ok(ui.paletteOptions.at(-1)?.includes("Foundations"));
-	assert.equal(ui.dispatched.filter((entry) => entry.text === "/omi-foundations").length, 2, "la paleta lleva al mismo comando");
+	const screen = () => ui.frame(132, 40).lines.map((line) => stripTerminalSequences(sliceByColumn(line, 0, 91))).join("\n");
+	assert.match(screen(), /r actualizar · p perfiles · Esc chat/); assert.match(screen(), /PROYECTO OMI/); assert.match(screen(), /^ PERFILES\s*$/m); assert.doesNotMatch(screen(), /PERFILES DE MODELOS/);
+	for (const gone of [/FOUNDATIONS/, /LIFECYCLE/, /CONTINUIDAD/, /FALTA CONFIGURAR/, /omi-foundations/]) assert.doesNotMatch(screen(), gone);
+	ui.input("f"); assert.deepEqual(ui.dispatched, [], "f no abre /omi-foundations");
+	assert.deepEqual(ui.terminal("p"), { consume: true }); assert.match(screen(), /PERFILES DE MODELOS/);
 });
 
-// #122: la validación transversal usa los renderers reales (no el HTML): cada vista, en claro y oscuro, a 132×40 y a 80×24, con y sin lateral.
 test("workspace_matriz #122: cada vista conserva su estado, el contexto y los controles en claro/oscuro, 132×40 y 80×24, con y sin lateral", async (t) => {
 	const home = await tempDir(t);
 	const git = (...args: string[]) => execFileSync("git", args, { cwd: home, stdio: "ignore" });
@@ -1004,15 +905,12 @@ test("workspace_matriz #122: cada vista conserva su estado, el contexto y los co
 	const longName = `${"nombre-largo-".repeat(8)}.txt`;
 	await mkdir(join(home, "src")); await writeFile(join(home, "src", longName), "viejo\n"); await writeFile(join(home, "README.md"), "uno\n"); git("add", "."); git("-c", "commit.gpgsign=false", "commit", "-m", "initial");
 	await writeFile(join(home, "src", longName), "nuevo\notra\n"); await rm(join(home, "README.md")); await writeFile(join(home, "NUEVO.md"), "x\n");
-	const base = developmentProgress(createWorkflow({ number: 42, title: "Feature", body: "Details", url: "https://example.test/42", hash: "old" }, { root: home, commonDir: "/git", branch: "main", baseCommit: "base" }, "work", "now"));
-	const progress = { ...base, status: "waiting" as const, activity: "Esperando la revisión de la receta ".repeat(5), blockedReason: "Falta aprobación de la receta", dependsOn: "person" as const };
 	// Lo que cada vista muestra primero: es por lo que se abre y tiene que verse aun a 80×24.
 	const primary: Record<string, RegExp[]> = {
 		chat: [/CONVERSACIÓN REAL/],
 		issues: [/Offline/], prs: [/Offline/],
 		changes: [/raíz del repositorio · 1 archivo/, /src\/ · 1 archivo/, /E eliminado/, /N nuevo/, /M modificado/, /\+2 −1/],
-		omi: [/OMI/, /FALTA CONFIGURAR/],
-		workflow: [/Recorrido del harness/, /Issue #42/, /En espera/, /Bloqueo · Falta aprobación/, /Requiere tu intervención · depende de la persona/],
+		omi: [/OMI/, /PROYECTO OMI/],
 	};
 	const visible = (lines: string[], width: number, sidebar: boolean) => {
 		const wide = sidebar && width >= 110; const body = lines.slice(3, -3);
@@ -1023,7 +921,6 @@ test("workspace_matriz #122: cada vista conserva su estado, el contexto y los co
 			const active = getThemeByName(appearance)!; setThemeInstance(active);
 			// Cada tema parte de sus propias preferencias (la lateral oculta se guarda), sobre el mismo repo.
 			const ui = await visualHarness(await tempDir(t), { cwd: home, theme: active }); t.after(ui.stop); ui.messages();
-			ui.events.emit("omi:workflow", { progress });
 			for (const sidebar of [true, false]) {
 				if (!sidebar) await ui.command("omi-sidebar");
 				for (const [width, height] of [[132, 40], [80, 24]] as const) for (const [index, view] of WORKSPACE_VIEWS.entries()) {
@@ -1045,7 +942,6 @@ test("workspace_matriz #122: cada vista conserva su estado, el contexto y los co
 					// El mismo estado lleva el mismo color en todas las vistas y en los dos temas; el texto y el símbolo lo dicen igual.
 					if (width === 132 && sidebar) {
 						const row = (pattern: RegExp) => ui.frame(width, height).lines.find((line) => pattern.test(stripTerminalSequences(line))) ?? "";
-						if (view.id === "workflow") assert.ok(row(/Bloqueo · Falta aprobación/).includes(active.getFgAnsi(SEMANTICS.blocked.color)), `${where}: un bloqueo va en el color de error`);
 						// La fila seleccionada se resalta con el acento; para ver el color del tipo se baja un archivo.
 						if (view.id === "changes") { ui.input("\x1b[B"); assert.ok(row(/E eliminado\s+README/).includes(active.getFgAnsi(CHANGE_KINDS.deleted.color)), `${where}: un eliminado va en el color de error`); assert.ok(row(/N nuevo\s+NUEVO/).includes(active.getFgAnsi(CHANGE_KINDS.added.color)), `${where}: un nuevo va en el color de éxito`); }
 					}

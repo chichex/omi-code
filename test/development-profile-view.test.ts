@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { ProfileCatalog } from "../src/harness/model-profiles.ts";
+import { LEGACY_PROFILE_ROWS, ORCHESTRATOR_ROW, type ProfileCatalog } from "../src/harness/model-profiles.ts";
 import { editLocalProfiles } from "../src/tui/development-profile-editor.ts";
 import { developmentProfiles, type DevelopmentProfiles } from "../src/tui/development-profile-selection.ts";
 import { SESSION_PROFILE_ENTRY, copySessionProfile, resolveSessionProfile, sessionProfileName } from "../src/tui/development-profile-session.ts";
@@ -18,6 +18,8 @@ const catalog: ProfileCatalog = {
 	profiles: [{ name: "Rápido", models: {} }, { name: "Cuidadoso", models: {} }],
 };
 const follows = { explicit: undefined, effective: "Rápido" };
+/** Las filas del harness viejo: estas pruebas miran la grilla con todas sus etapas. */
+const rows = LEGACY_PROFILE_ROWS;
 /** Una sesión mínima: sólo la rama con sus entradas custom. */
 function branch(...chosen: (string | null)[]) {
 	const entries = chosen.map((profile) => ({ type: "custom", customType: SESSION_PROFILE_ENTRY, data: { profile } }));
@@ -28,9 +30,9 @@ const closes = (result: Partial<ProfilesTableResult> & Pick<ProfilesTableResult,
 
 test("contrato de perfiles conserva catálogo, perfil de la sesión, errores y aislamiento por sessionFile", () => {
 	const first = "/tmp/omi-profile-view/../profile.json", second = "/tmp/other-profile.json";
-	const snapshot = { catalog, session: { explicit: "Cuidadoso", effective: "Cuidadoso" }, work: { selection: null } };
+	const snapshot = { catalog, rows, session: { explicit: "Cuidadoso", effective: "Cuidadoso" }, work: { selection: null } };
 	storeProfileView(first, snapshot);
-	storeProfileView(second, { catalog, session: follows, work: { selection: undefined } });
+	storeProfileView(second, { catalog, rows, session: follows, work: { selection: undefined } });
 	assert.deepEqual(sessionProfileView("/tmp/profile.json"), snapshot);
 	assert.equal(PROFILE_EVENT, "omi:profiles");
 	assert.equal(PROFILE_EDIT_EVENT, "omi:profiles:edit");
@@ -92,19 +94,19 @@ test("el estado de perfiles filtra recargas ajenas e invalida y recupera publica
 test("presenter de Perfiles muestra la grilla, el perfil de la sesión, la captura fijada, el legado y un elegido que ya no existe", () => {
 	const theme = { fg: (_tone: string, value: string) => value, bold: (value: string) => value, style: (value: string) => value, appearance: "dark", getColorMode: () => "truecolor" } as never;
 	const filled: ProfileCatalog = { ...catalog, profiles: [{ name: "Rápido", orchestrator: { provider: "anthropic", id: "claude-sonnet-5-5", thinking: "medium" }, models: { classify: { provider: "anthropic", id: "claude-haiku-5-5" } } }, catalog.profiles[1]!] };
-	const named = profilesViewLines(theme, { catalog: filled, session: { explicit: "Cuidadoso", effective: "Cuidadoso" }, work: { selection: { name: "Cuidadoso", models: {} } } }, 132).join("\n");
+	const named = profilesViewLines(theme, { catalog: filled, rows, session: { explicit: "Cuidadoso", effective: "Cuidadoso" }, work: { selection: { name: "Cuidadoso", models: {} } } }, 132).join("\n");
 	assert.match(named, /Rápido ★\s+│ Cuidadoso ▸/, "la misma grilla que la tabla, con ★ y ▸"); assert.match(named, /Orquestador\s+│ sonnet-5-5 · medium\s+│ ·/); assert.match(named, /Clasificar\s+│ haiku-5-5/);
 	assert.doesNotMatch(named, /\[sonnet|\[·/, "sin cursor: es de sólo lectura");
 	assert.match(named, /Enter editar la tabla/); assert.match(named, /Esta sesión\s+Cuidadoso · elegido acá/); assert.match(named, /Predeterminado\s+Rápido · de esta máquina/); assert.match(named, /Trabajo activo\s+Cuidadoso · fijado/);
-	const legacy = profilesViewLines(theme, { catalog: { ...catalog, defaultProfile: null }, session: { explicit: undefined, effective: null }, work: { selection: undefined } }, 132).join("\n");
+	const legacy = profilesViewLines(theme, { catalog: { ...catalog, defaultProfile: null }, rows, session: { explicit: undefined, effective: null }, work: { selection: undefined } }, 132).join("\n");
 	assert.match(legacy, /Esta sesión\s+ningún perfil\s/); assert.match(legacy, /Predeterminado\s+ningún perfil · de esta máquina/); assert.match(legacy, /\? sin selección guardada · legado/);
-	const follow = profilesViewLines(theme, { catalog, session: follows, work: undefined }, 132).join("\n");
-	assert.match(follow, /Esta sesión\s+Rápido · el predeterminado/); assert.match(follow, /Trabajo activo\s+– no hay un trabajo del harness/);
-	const missing = profilesViewLines(theme, { catalog, session: { explicit: "Borrado", effective: "Rápido", missing: "Borrado" }, work: undefined }, 132).join("\n");
+	const follow = profilesViewLines(theme, { catalog, rows, session: follows, work: undefined }, 132).join("\n");
+	assert.match(follow, /Esta sesión\s+Rápido · el predeterminado/); assert.doesNotMatch(follow, /Trabajo activo/, "sin trabajo no hay una fila que diga que falta");
+	const missing = profilesViewLines(theme, { catalog, rows, session: { explicit: "Borrado", effective: "Rápido", missing: "Borrado" }, work: undefined }, 132).join("\n");
 	assert.match(missing, /Esta sesión\s+Rápido · el predeterminado/); assert.match(missing, /El perfil elegido acá \(«Borrado»\) ya no existe: elegí otro en la tabla\./);
-	const many = profilesViewLines(theme, { catalog: { version: 1, defaultProfile: null, profiles: Array.from({ length: 9 }, (_, index) => ({ name: `P${index + 1}`, models: {} })) }, session: { explicit: "P9", effective: "P9" }, work: undefined }, 80).join("\n");
+	const many = profilesViewLines(theme, { catalog: { version: 1, defaultProfile: null, profiles: Array.from({ length: 9 }, (_, index) => ({ name: `P${index + 1}`, models: {} })) }, rows, session: { explicit: "P9", effective: "P9" }, work: undefined }, 80).join("\n");
 	assert.match(many, /P9 ▸/, "si no entran todos, se ve el de la sesión"); assert.match(many, /Perfil 9 de 9 · ← → recorrer/);
-	assert.match(profilesViewLines(theme, { catalog: { version: 1, defaultProfile: null, profiles: [] }, session: { explicit: undefined, effective: null }, work: undefined }, 132).join("\n"), /Todavía no hay perfiles\./);
+	assert.match(profilesViewLines(theme, { catalog: { version: 1, defaultProfile: null, profiles: [] }, rows, session: { explicit: undefined, effective: null }, work: undefined }, 132).join("\n"), /Todavía no hay perfiles\./);
 	const failed = profilesViewLines(theme, undefined, 132, "lectura local fallida").join("\n");
 	assert.match(failed, /No se pudieron leer los perfiles: lectura local fallida\. r vuelve a intentar/);
 });
@@ -114,12 +116,12 @@ const plainTheme = { fg: (_tone: string, value: string) => value, bold: (value: 
 const tonedTheme = { fg: (tone: string, value: string) => `<${tone}>${value}</${tone}>`, bold: (value: string) => value, style: (value: string) => value, appearance: "dark", getColorMode: () => "truecolor" } as never;
 const cell = { provider: "anthropic", id: "claude-sonnet-5-5", thinking: "medium" } as const;
 const nine: ProfileCatalog = { version: 1, defaultProfile: "P1", profiles: Array.from({ length: 9 }, (_, index) => ({ name: `P${index + 1}`, orchestrator: cell, models: index % 2 ? { classify: { provider: "anthropic", id: "claude-haiku-5-5" } } : {} })) };
-const onNine = (effective: string | null = "P9") => ({ catalog: nine, session: { explicit: effective ?? undefined, effective }, work: undefined });
+const onNine = (effective: string | null = "P9") => ({ catalog: nine, rows, session: { explicit: effective ?? undefined, effective }, work: undefined });
 const lowerCase = (value: string) => value.replace(/\s+/g, " ");
 
 test("Perfiles: el perfil efectivo de la sesión y el fijado del trabajo van antes de la grilla, y si difieren lo explica en una línea", () => {
 	const two: ProfileCatalog = { ...catalog, profiles: [{ name: "Rápido", orchestrator: cell, models: {} }, catalog.profiles[1]!] };
-	const differ = { catalog: two, session: { explicit: "Cuidadoso", effective: "Cuidadoso" }, work: { selection: two.profiles[0]! } };
+	const differ = { catalog: two, rows, session: { explicit: "Cuidadoso", effective: "Cuidadoso" }, work: { selection: two.profiles[0]! } };
 	for (const width of [132, 80, 40]) {
 		const lines = profilesViewLines(plainTheme, differ, width).map(stripTerminalSequences); const at = (re: RegExp) => lines.findIndex((line) => re.test(line));
 		const order = [/Esta sesión/, /Trabajo activo/, /Predeterminado/, /△ Difieren/, /│ (Rápido|Cuidadoso)/].map(at);
@@ -132,7 +134,7 @@ test("Perfiles: el perfil efectivo de la sesión y el fijado del trabajo van ant
 	for (const work of [undefined, { selection: undefined }]) assert.doesNotMatch(lowerCase(profilesViewLines(plainTheme, { ...differ, work }, 132).join(" ")), /Difieren/, "sin trabajo o legado no se inventa una diferencia");
 	const colored = profilesViewLines(tonedTheme, differ, 300).join("\n");
 	assert.match(colored, /<warning>△ Difieren/);
-	assert.match(profilesViewLines(tonedTheme, { ...differ, work: undefined }, 300).join("\n"), /<dim>– no hay un trabajo del harness en esta sesión<\/dim>/, "no aplica");
+	assert.doesNotMatch(profilesViewLines(tonedTheme, { ...differ, work: undefined }, 300).join("\n"), /Trabajo activo|no hay un trabajo/, "sin trabajo, la fila no aparece");
 	assert.match(profilesViewLines(tonedTheme, { ...differ, work: { selection: undefined } }, 300).join("\n"), /<muted>\? sin selección guardada · legado<\/muted>/, "desconocido");
 	assert.match(profilesViewLines(tonedTheme, undefined, 132, "falló").join("\n"), /<error>✗ No se pudieron leer los perfiles: falló\. r vuelve a intentar\.<\/error>/, "un fallo de lectura no se confunde con no tener datos");
 	assert.match(profilesViewLines(tonedTheme, undefined, 132).join("\n"), /<muted>… Todavía no hay datos de perfiles para esta sesión\.<\/muted>/);
@@ -154,14 +156,26 @@ test("Perfiles: si no entran todos, un perfil legible a la vez con ← → para 
 	}
 	// Legible: a 80 columnas la celda muestra el modelo y su effort enteros, no recortados a una fracción.
 	const narrow = profilesViewLines(plainTheme, snapshot, 80, undefined, 2).map(stripTerminalSequences).join("\n"); assert.match(narrow, /Orquestador\s+│ sonnet-5-5 · medium\s/); assert.doesNotMatch(narrow, /…/);
-	const fits = { catalog: { ...catalog, profiles: [{ name: "Rápido", orchestrator: cell, models: {} }, catalog.profiles[1]!] }, session: follows, work: undefined };
+	const fits = { catalog: { ...catalog, profiles: [{ name: "Rápido", orchestrator: cell, models: {} }, catalog.profiles[1]!] }, rows, session: follows, work: undefined };
 	for (const width of [132, 80]) { const wide = lowerCase(profilesViewLines(plainTheme, fits, width).map(stripTerminalSequences).join(" ")); assert.doesNotMatch(wide, /Perfil \d+ de \d+|← →/, `${width}: si entran todos, la grilla completa y sin recorrido`); assert.match(wide, /Rápido ★ ▸\s+│ Cuidadoso/); }
+});
+
+// #133: sin el harness, Perfiles muestra sólo el Orquestador. Lo guardado en las otras filas no se ve, pero sigue en el catálogo.
+test("Perfiles con sólo el Orquestador: una fila, sin herencia que explicar ni trabajo que nombrar", () => {
+	const kept: ProfileCatalog = { ...catalog, profiles: [{ name: "Rápido", orchestrator: cell, models: { implement: { provider: "anthropic", id: "claude-haiku-5-5" } } }, catalog.profiles[1]!] };
+	const shown = profilesViewLines(plainTheme, { catalog: kept, rows: [ORCHESTRATOR_ROW], session: follows, work: undefined }, 132).map(stripTerminalSequences);
+	const grid = shown.filter((line) => line.includes("│"));
+	assert.equal(grid.length, 2, `el encabezado y la fila del Orquestador\n${shown.join("\n")}`);
+	assert.match(grid[1]!, /Orquestador\s+│ sonnet-5-5 · medium\s+│ ·/);
+	const all = lowerCase(shown.join(" "));
+	assert.doesNotMatch(all, /haiku|Implementar|hereda del orquestador|Trabajo activo/, "lo de otras filas queda guardado, no a la vista");
+	assert.match(all, /★ predeterminado ▸ esta sesión/); assert.match(all, /El Orquestador es el modelo del chat de esta sesión\./);
 });
 
 test("profilesFocus: arranca en el perfil de la sesión, ← → lo mueven sin pasarse y la vista corrige un foco que ya no existe", () => {
 	assert.equal(profilesFocus(onNine(), undefined), 8, "arranca en el perfil de la sesión"); assert.equal(profilesFocus(onNine("P3"), undefined), 2); assert.equal(profilesFocus(onNine(null), undefined), 0, "sin perfil de sesión, el primero");
 	assert.equal(profilesFocus(onNine(), undefined, 1), 8); assert.equal(profilesFocus(onNine(), 3, 1), 4); assert.equal(profilesFocus(onNine(), 3, -1), 2); assert.equal(profilesFocus(onNine(), 0, -1), 0);
-	assert.equal(profilesFocus(undefined, 5, 1), 0); assert.equal(profilesFocus({ catalog: { ...catalog, profiles: [] }, session: { explicit: undefined, effective: null }, work: undefined }, 4, 1), 0);
+	assert.equal(profilesFocus(undefined, 5, 1), 0); assert.equal(profilesFocus({ catalog: { ...catalog, profiles: [] }, rows, session: { explicit: undefined, effective: null }, work: undefined }, 4, 1), 0);
 	assert.match(lowerCase(profilesViewLines(plainTheme, onNine(), 80, undefined, 99).join(" ")), /Perfil 9 de 9/, "un foco viejo (el catálogo se achicó) no deja la vista vacía");
 	assert.match(lowerCase(profilesViewLines(plainTheme, onNine(), 80, undefined, -4).join(" ")), /Perfil 1 de 9/);
 });
