@@ -101,7 +101,9 @@ function listRow(t: Theme, selected: boolean, number: number, title: string, sta
 export function githubViewLines(t: Theme, snapshot: GithubSnapshot, width: number): string[] {
 	const { kind, state, hasGit, remoteBusy, detailBusy, now } = snapshot;
 	const name = kind === "issues" ? "Issues" : "PRs";
-	const lines = [t.bold(` ${name} abiertos`), t.fg("dim", " ↑ ↓ seleccionar · Enter detalle · r actualizar · Esc chat"), t.fg("dim", ` Todo el repositorio · ${age(state.at, now)}`), ""];
+	// Enter en un issue es /omi-flow #N (#133, Fase 1); su detalle queda en d.
+	const keys = kind === "issues" ? " ↑ ↓ seleccionar · Enter /omi-flow · d detalle · r actualizar · Esc chat" : " ↑ ↓ seleccionar · Enter detalle · r actualizar · Esc chat";
+	const lines = [t.bold(` ${name} abiertos`), t.fg("dim", keys), t.fg("dim", ` Todo el repositorio · ${age(state.at, now)}`), ""];
 	// Un error con datos previos los marca como desactualizados; sin datos, es un aviso, no una lista vacía.
 	if (state.error) lines.push(t.fg(SEMANTICS[state.items ? "stale" : "attention"].color, ` ${SEMANTICS[state.items ? "stale" : "attention"].symbol} ${state.error}${state.items ? " · datos desactualizados" : ""}`));
 	if (!hasGit) lines.push(` ${mark(t, "na", "No hay un repositorio Git disponible.")}`);

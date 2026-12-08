@@ -15,7 +15,11 @@ import { canAsk } from "./questions/ask.ts";
 export type ChatReason = "start" | "session" | "tree" | "saved" | "foundations" | "stop" | "settled" | "compact";
 export interface SessionChat { apply(ctx: ExtensionContext, reason: ChatReason): Promise<void> }
 /** Lo que el chat mira del trabajo de la sesión: con uno activo o bloqueado, el modelo lo pone su enrutador. */
-export interface ChatWork { readonly state: unknown; readonly lockedReason: string | undefined }
+export interface ChatWork {
+	readonly state: unknown; readonly lockedReason: string | undefined;
+	/** Qué decir si la persona guarda la tabla con el trabajo activo. Por defecto, el texto del harness viejo. */
+	readonly savedNotice?: string;
+}
 /** Una sesión sin trabajos: el chat siempre sigue al Orquestador. */
 export const NO_WORK: ChatWork = { state: undefined, lockedReason: undefined };
 
@@ -43,7 +47,7 @@ export function sessionChat(pi: ExtensionAPI, session: ChatWork, profiles: Pick<
 		// volver a su modelo: ahí el orquestador es justamente la salida.
 		const working = () => !!session.state || !!session.lockedReason;
 		// Quien guarda la tabla en pleno trabajo tiene que saber cuándo le llega al chat.
-		if (working()) { if (reason === "saved") ctx.ui.notify("Hay un trabajo activo y conserva su perfil fijado: el chat toma el orquestador del perfil de la sesión al salir con /omi-work stop.", "info"); return; }
+		if (working()) { if (reason === "saved") ctx.ui.notify(session.savedNotice ?? "Hay un trabajo activo y conserva su perfil fijado: el chat toma el orquestador del perfil de la sesión al salir con /omi-work stop.", "info"); return; }
 		const catalog = await profiles.readCatalog();
 		// Un trabajo pudo arrancar mientras se leía el catálogo: desde ahí el modelo es del enrutador.
 		if (working()) return;

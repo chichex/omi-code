@@ -12,6 +12,17 @@ export class Lines implements Component {
 	invalidate(): void {}
 }
 
+// Pi marca el comienzo de cada mensaje con OSC 133 (A, B, C) y el renderer la saca antes de escribir, pero sólo si está al
+// principio de la línea. Pintar el fondo adelante la dejaba en el medio: llegaba a la terminal, que lee 133;A como un
+// prompt nuevo del shell y da por terminado el estado del programa (OSC 7501). rex mostraba a OMI quieto mientras
+// trabajaba, y el salto entre mensajes no encontraba las marcas.
+const OSC133_PREFIX = /^(?:\x1b\]133;[ABC](?:\x07|\x1b\\))+/;
+/** El fondo de OMI debajo de una línea del transcript, con su marca OSC 133 todavía al principio. */
+export function paintTranscriptLine(theme: Theme, line: string, width: number): string {
+	const marker = OSC133_PREFIX.exec(line)?.[0] ?? "";
+	return marker + surface(theme, line.slice(marker.length), width);
+}
+
 export class PaintedDocument extends Container {
 	private theme: () => Theme;
 	private minimumHeight: (width: number) => number;
@@ -20,7 +31,7 @@ export class PaintedDocument extends Container {
 		// Pi cachea el render de un Container y lo devuelve en el frame siguiente: rellenar sobre una copia.
 		const lines = [...super.render(width)];
 		while (lines.length < this.minimumHeight(width)) lines.push("");
-		return lines.map((line) => surface(this.theme(), line, width));
+		return lines.map((line) => paintTranscriptLine(this.theme(), line, width));
 	}
 }
 

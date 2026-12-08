@@ -1,6 +1,6 @@
 # Harness de desarrollo · hasta PR draft
 
-> **Apagado desde [#133](https://github.com/chichex/omi-code/issues/133).** OMI ya no carga este harness mientras se construye OMI Flow. Este documento describe cómo funcionaba; el código se borra en la Fase 8. Los perfiles de modelos siguen, con sólo la fila del Orquestador.
+> **Apagado desde [#133](https://github.com/chichex/omi-code/issues/133).** OMI ya no carga este harness: lo reemplaza [OMI Flow](../README.md#omi-flow) (`/omi-flow`), que se construye por fases. Este documento describe cómo funcionaba; el código se borra en la Fase 8. Los perfiles de modelos siguen, con las filas del Orquestador y del Implementador.
 
 Primer corte para **repos existentes con issues de GitHub**, sobre sesiones y tools nativas de Pi. Implementa Directa, Diagnóstico y Con spec. Por defecto no pregunta nada: arranca, aprueba su receta, corre los comandos y abre el PR draft solo. [Foundations](#foundations-comandos-y-permisos-por-repo) pone por repo cada uno de esos puntos en `ask`. No incluye la etapa Fundación (completar una base faltante), ni prototipos descartables. Después del PR draft, la persona puede seguir el mismo trabajo por [Review, correcciones, Land y Ship](#review-land-y-ship), con la configuración que guarda [`/omi-foundations`](#configurar-el-proceso-omi-foundations).
 

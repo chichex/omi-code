@@ -10,18 +10,21 @@ import { tempDir } from "./helpers/io.ts";
 import { plainTerminal } from "./helpers/workspace-pty.ts";
 import { ptyReport, runPty } from "./helpers/pty-driver.ts";
 
-// #133 (Fase 0 de OMI Flow): Enter en Issues sólo muestra el detalle. No clasifica, no crea worktree ni arranca nada.
-// Cada paso espera lo que la TUI pintó desde su tecla. Ctrl+2 (\x1b[50;5u) abre Issues; Ctrl+5 (\x1b[53;5u), OMI.
+// #133 (Fase 0 de OMI Flow): el detalle de un issue no clasifica, no crea worktree ni arranca nada; desde la Fase 1 se
+// abre con d, y Enter equivale a /omi-flow #N. Acá el repo no tiene issues habilitados en GitHub: el flujo lo dice y no
+// crea nada. Cada paso espera lo que la TUI pintó desde su tecla. Ctrl+2 (\x1b[50;5u) abre Issues; Ctrl+5 (\x1b[53;5u), OMI.
 const script = String.raw`
 def run():
     wait('chat', lambda: painted('Enter enviar'))
     m = mark(); send(b'\x1b[50;5u')
     wait('issues', lambda: painted('ISSUE_RUNTIME_TRIAGE', m))
-    m = mark(); send(b'\r')
+    m = mark(); send(b'd')
     wait('detalle', lambda: opened('sólo lectura', m))
     if painted('iniciar trabajo', m) or painted('retomar trabajo', m): fail('el detalle ofrece arrancar un trabajo')
     m = mark(); send(b'\r')
     wait('detalle cerrado', lambda: closed(m))
+    m = mark(); send(b'\r')
+    wait('flujo', lambda: painted('no tiene issues habilitados', m))
     # Sin el harness no hay Progreso: Ctrl+6 no abre nada.
     m = mark(); send(b'\x1b[54;5u'); hold(0.5)
     if painted('Recorrido del harness', m) or painted('PROGRESO', m): fail('Ctrl+6 abrió Progreso')
@@ -35,7 +38,7 @@ def run():
     leave('salida')
 `;
 
-test("workspace_fase0 real: Enter en Issues sólo muestra el detalle, Ctrl+6 no abre nada y OMI › p abre Perfiles", { skip: process.platform === "win32", timeout: 180_000 }, async (t) => {
+test("workspace_fase0 real: d en Issues muestra el detalle, Enter corre /omi-flow #N, Ctrl+6 no abre nada y OMI › p abre Perfiles", { skip: process.platform === "win32", timeout: 180_000 }, async (t) => {
 	const home = await tempDir(t); const root = join(home, "repo"); const agent = join(home, ".omi/agent"); const bin = join(home, "bin");
 	for (const path of [root, agent, bin]) await mkdir(path, { recursive: true });
 	const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -43,7 +46,7 @@ test("workspace_fase0 real: Enter en Issues sólo muestra el detalle, Ctrl+6 no 
 	git("remote", "add", "origin", "https://github.com/test/repo.git");
 	await writeFile(join(root, "main.txt"), "MAIN_ONLY\n"); git("add", "."); git("-c", "commit.gpgsign=false", "commit", "-m", "main");
 	const main = git("rev-parse", "main"); await writeFile(join(root, "local.txt"), "LOCAL_UNCOMMITTED\n");
-	await writeFile(join(bin, "gh"), `#!${process.execPath}\nconst args = process.argv.slice(2); console.log(JSON.stringify(args[0] === 'issue' ? args[1] === 'list' ? [{number:42,title:'ISSUE_RUNTIME_TRIAGE',url:'https://github.com/test/repo/issues/42',labels:[{name:'bug'}],author:{login:'ada'}}] : {number:42,title:'ISSUE_RUNTIME_TRIAGE',url:'https://github.com/test/repo/issues/42',labels:[{name:'bug'}],body:'Fix the broken filter'} : args[0] === 'run' ? [] : {currentBranch:null}));\n`, { mode: 0o755 });
+	await writeFile(join(bin, "gh"), `#!${process.execPath}\nconst args = process.argv.slice(2); console.log(JSON.stringify(args[0] === 'issue' ? args[1] === 'list' ? [{number:42,title:'ISSUE_RUNTIME_TRIAGE',url:'https://github.com/test/repo/issues/42',labels:[{name:'bug'}],author:{login:'ada'}}] : {number:42,title:'ISSUE_RUNTIME_TRIAGE',url:'https://github.com/test/repo/issues/42',labels:[{name:'bug'}],body:'Fix the broken filter'} : args[0] === 'run' ? [] : args[0] === 'repo' ? {nameWithOwner:'test/repo',hasIssuesEnabled:false,isFork:false,defaultBranchRef:{name:'main'}} : {currentBranch:null}));\n`, { mode: 0o755 });
 	// Ningún paso de este recorrido le habla al modelo: cualquier pedido es un error.
 	const requests: string[] = [];
 	const server = createServer((request, response) => {

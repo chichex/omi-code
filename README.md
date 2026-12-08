@@ -52,7 +52,8 @@ Una instalación nueva trae estas integraciones **en la distribución de OMI**, 
 | Integración | Qué trae | Autenticación |
 |---|---|---|
 | Subagentes | Tool `subagent` con `scout`, `planner`, `reviewer` y `worker`; background, espera explícita y panel `SUBAGENTES` | El modelo y razonamiento elegidos en la sesión |
-| Perfiles | Tabla de perfiles de modelos en OMI › `p`; el Orquestador del perfil es el modelo del chat. El harness de desarrollo está [apagado](#harness-de-desarrollo-apagado) | Los modelos que ya tengas configurados |
+| Perfiles | Tabla de perfiles de modelos en OMI › `p`: el Orquestador es el modelo del chat y el Implementador, el de [OMI Flow](#omi-flow) | Los modelos que ya tengas configurados |
+| OMI Flow | `/omi-flow #N` o `/omi-flow <pedido>`: worktree del issue, Implementador sin bash y PR draft con los gates en verde. Nada arranca solo | `gh` instalado y autenticado |
 | Preguntas | Tool `omi_ask`: el agente pregunta en tandas de 1 a 4, con una recomendada, alternativas y respuesta libre. Una respuesta no autoriza nada | No requiere |
 | Codemode | Tool `codemode` de Pi activa junto a `read`, `bash`, `edit` y `write`; los subagentes la dejan afuera | No requiere |
 | Claude Bridge | Catálogo `claude-bridge/...` con `pi-claude-bridge@0.13.0` (parcheado) incluido; requiere ejecutable externo | Claude Code con `claude auth login` o `CLAUDE_CODE_OAUTH_TOKEN` |
@@ -155,16 +156,17 @@ Por instalación se admite un intento cada 24 horas, y por categoría uno cada 7
 lateral personalizable con bloques rectangulares sobre negro, toda la sesión agrupada y pie con actividad y una fila propia para el modelo. El fondo por defecto es negro; una selección de tema
 explícita sigue controlando los colores del runtime. La conversación, las tools, sus confirmaciones, el streaming,
 el historial y la edición siguen usando el renderer de Pi; no hay un segundo proceso de chat ni una UI web.
+Como Pi, reporta a la terminal si está trabajando, esperando una decisión o quieto (OSC 7501): en rex y en las terminales que lo soportan se ve cuándo OMI trabaja.
 
 - **1 · Chat:** conversación y editor. Tus mensajes llevan un encabezado **▌ Vos** y, con la paleta por defecto, un fondo verde oscuro y texto claro.
   Las respuestas y herramientas conservan su presentación. La etiqueta es sólo visual: no modifica lo enviado al modelo ni lo guardado en el historial.
 - **2 · Issues:** hasta 100 issues abiertos de todo el repo de GitHub, no sólo de la branch actual.
 - **3 · PRs:** hasta 100 PRs abiertos de todo el repo, incluidos los borradores.
-  Ambas listas requieren `gh` instalado y autenticado; flechas seleccionan, **Enter** carga la descripción del elemento elegido y **r** actualiza.
+  Ambas listas requieren `gh` instalado y autenticado; flechas seleccionan y **r** actualiza. En PRs, **Enter** carga la descripción del elegido.
   Los errores se muestran por separado y conservan la última lista como desactualizada, no como una lista vacía exitosa.
   Las listas no crean issues ni cierran o fusionan PRs. El detalle de PR sigue siendo de sólo lectura.
-  **Enter** abre el detalle de sólo lectura: autor, etiquetas, descripción y, si el harness anterior lo había preparado, su clasificación, rama y worktree como dato.
-  No clasifica, no crea ramas ni worktrees y no cambia de sesión; **Esc** lo cierra. Mientras se construye OMI Flow ([#133](https://github.com/chichex/omi-code/issues/133)), no se empieza ni se retoma un trabajo desde acá.
+  En Issues, **Enter** equivale a `/omi-flow #N`: vuelve al chat y corre [OMI Flow](#omi-flow) sobre ese issue. **d** abre el detalle de sólo lectura:
+  autor, etiquetas, descripción y, si el harness anterior lo había preparado, su clasificación, rama y worktree como dato. El detalle no crea nada; **Esc** lo cierra.
 - **4 · Cambios:** lista de hasta 100 archivos y diffs de working tree / stage, sin drivers de diff ni textconv externos.
   Cada archivo con seguimiento muestra `+líneas` en verde y `−líneas` en rojo, alineadas a la derecha incluso al acortar una ruta larga.
   Es el cambio neto respecto de HEAD (stage + working tree, sin contar dos veces la misma edición); sin commits se compara con el árbol vacío.
@@ -175,7 +177,7 @@ el historial y la edición siguen usando el renderer de Pi; no hay un segundo pr
   Esta vista no edita, agrega al stage, comitea ni cambia de branch.
 - **5 · OMI:** proyecto vinculado, servicios y ambientes con versión y estado informados por OMI.
   Usa el vínculo local y la sesión de `omi login`; **r** actualiza. Sin vínculo se indica `omi init`, sin inventar servicios.
-  **p** abre **Perfiles**: el Orquestador de tu perfil es el modelo del chat. Sin el harness (#133) no muestra Foundations, lifecycle ni lo que falta configurar.
+  **p** abre **Perfiles**: el Orquestador de tu perfil es el modelo del chat y el Implementador, el de OMI Flow. No muestra Foundations, lifecycle ni lo que falta configurar.
   Es el punto de consulta de infraestructura, separado de GitHub. Las operaciones de variables, recursos, registry, visibilidad, jobs, versiones, logs y deploys
   siguen disponibles mediante las herramientas en Chat, con sus confirmaciones habituales; el panel no las ejecuta automáticamente.
 - **Ubicación del repo:** la lateral y `/omi-workspace` muestran branch, cambios locales, divergencia cuando existe upstream, tipo de checkout y ruta activa.
@@ -213,7 +215,8 @@ el historial y la edición siguen usando el renderer de Pi; no hay un segundo pr
 - **Modelo:** fila dedicada en el pie con nombre destacado, proveedor, razonamiento y atajo según el ancho disponible.
   El modelo de la sesión es el **Orquestador** de su perfil de modelos. `/model`, su atajo configurado (por defecto Ctrl L), Ctrl P,
   `/omi-model` o esa fila abren la **tabla de perfiles**: una columna por perfil, con modelo y effort en cada celda.
-  Por ahora muestra una sola fila, el **Orquestador** (#133). Lo elegido antes en las otras filas queda guardado para las etapas de OMI Flow.
+  Muestra las filas de lo que OMI Flow ya corre (#133): el **Orquestador** y el **Implementador**. El Implementador toma lo que tenías en «Implementar»;
+  lo elegido en las otras filas viejas queda guardado para los steps que lleguen después. Una fila vacía usa el modelo del chat.
   Ctrl S guarda y Esc descarta. Ejemplo: Enter sobre la celda de «Rápido», elegir `anthropic/claude-sonnet-5-5`, Ctrl S: el chat pasa a ese modelo (con un turno en curso, al terminarlo).
   **Enter** sobre una celda abre el selector de modelos de OMI para elegirla.
   Abre en el proveedor del modelo de la celda (o en todos si está vacía); **Tab / Shift+Tab** recorren los proveedores configurados y la vista de todos.
@@ -290,17 +293,51 @@ OMI_TUI=classic npm run omi
 RPC, JSON, print y MCP no abren recursos de la UI. El adaptador del layout está verificado con Pi 1.7.0;
 si cambia su contrato, conserva la vista base y avisa. No parchea archivos de `node_modules`.
 
-### Harness de desarrollo: apagado
+### OMI Flow
 
-El harness de desarrollo no se carga mientras se construye OMI Flow ([#133](https://github.com/chichex/omi-code/issues/133)). Hoy:
+El flujo de desarrollo de OMI ([#133](https://github.com/chichex/omi-code/issues/133)). El chat es libre: nada arranca solo y el agente no tiene una tool
+para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual. Se construye por fases; hoy corre del pedido al PR draft.
 
-- El chat es libre: pedir un cambio, por ejemplo «mostrá el total del carrito», no ofrece el harness ni crea issues, ramas o worktrees.
-- Una sesión nueva no abre nada sola y no hay ofertas de configuración.
-- No existen `/omi-work`, `/omi-foundations` ni la pestaña Progreso (Ctrl 6).
-- Los trabajos en curso no se retoman. En el worktree y la rama de un issue que preparó el harness, la lateral sigue mostrando **ISSUE ACTIVO** con su número y tipo: es un dato de ese checkout, no un trabajo que siga.
-- Quedan los perfiles de modelos: la tabla muestra sólo el Orquestador, que es el modelo del chat.
+| Comando | Qué hace |
+|---|---|
+| `/omi-flow #42` | Toma el issue 42. Si ya tiene un flujo, lo retoma. Enter en Issues hace lo mismo |
+| `/omi-flow arreglá el login` | Crea el issue con ese texto y arranca |
+| `/omi-flow` | Retoma el flujo pausado de la sesión |
+| `/omi-flow status` | En qué step está y qué espera |
+| `/omi-flow stop` | Pausa el flujo y vuelve al repo principal. Se retoma con `/omi-flow #N`; no borra nada |
 
-El código del harness sigue en el repo hasta la Fase 8. [Su documentación](docs/development-harness.md) describe cómo funcionaba.
+- **Worktree.** Sale de `origin/main` después de un `fetch`, en `<repo>-worktrees/omi-<N>` con la rama `omi/<N>-<slug>`. Si el repo principal tiene
+  cambios sin commitear, los lleva al worktree y avisa. Mientras dura el flujo, `read`, `edit`, `write`, `grep`, `find`, `ls` y `bash` trabajan ahí y las
+  tools de archivos rechazan rutas de afuera, también las absolutas. Al terminar, la sesión vuelve al repo principal; el worktree queda hasta el merge.
+- **`implementation`.** OMI corre `setup` y los `gates` una vez antes de tocar código. Después trabaja el **Implementador**, con el modelo de su fila en
+  Perfiles: lee y edita el worktree, sin bash. `omi_flow_gates` corre los gates, `omi_flow_git` muestra status, diff y log, y `omi_flow_done` cierra el step.
+  OMI corre los gates: si pasan, commitea con el mensaje del Implementador; si no, gasta un intento. Al agotar `max_attempts`, el flujo se pausa.
+  El commit lleva lo que cambió el Implementador: lo que dejan el setup y los gates (coverage, builds) queda afuera y se avisa.
+  Que no tenga bash quiere decir que no elige comandos: los de `setup` y `gates` salen de `.omi/flow.json`. Pero esos comandos corren el código del
+  worktree, que el Implementador edita, con tus credenciales. **No es un sandbox**: un pedido de un issue ajeno se lee antes de correrlo.
+- **`pr`.** Push del commit y PR draft con `Closes #N`, titulado con el commit. Si la rama ya tiene PR, lo reusa: un corte no abre otro.
+- **Perillas.** Con `"auto": false`, OMI pregunta antes del step: **Seguir**, **Comentar** (una indicación para el step) o **Pausar**. Todo fallo pausa con
+  el motivo; `/omi-flow` reintenta ese step. Mientras corre, lo que escribís le llega al flujo como indicación y va en el cuerpo del PR. Con el flujo
+  pausado el chat es libre, sobre el worktree.
+- **Estado.** Vive en `<git-common-dir>/omi/flow/<N>.json`, con lock. Cerrar OMI no pierde nada: `/omi-flow #N` sigue donde estaba.
+- **`.omi/flow.json`.** Dice qué steps corren y con qué perillas; se lee de `origin/main`, fijado al arrancar. Sin archivo vale el default, que pide
+  confirmación en todo. Los steps que todavía no existen (`triage`, `plan`, `merge`, `ship` y los propios) se saltean con un aviso. El de este repo:
+
+```json
+{
+  "version": 1,
+  "steps": [
+    { "id": "disambiguation" },
+    { "id": "implementation",
+      "settings": { "auto": false, "setup": ["npm ci"], "gates": ["npm run typecheck", "npm test"], "max_attempts": 3 } },
+    { "id": "pr", "settings": { "auto": false } }
+  ]
+}
+```
+
+El harness de desarrollo anterior sigue apagado: no existen `/omi-work`, `/omi-foundations` ni la pestaña Progreso (Ctrl 6), y sus trabajos en curso no se
+retoman. En el worktree de un issue que preparó, la lateral sigue mostrando **ISSUE ACTIVO** como dato de ese checkout. Su código sigue en el repo hasta la
+Fase 8; [su documentación](docs/development-harness.md) describe cómo funcionaba.
 
 ### Herdr
 

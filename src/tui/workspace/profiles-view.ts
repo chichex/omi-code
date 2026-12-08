@@ -61,8 +61,9 @@ export function profilesViewLines(theme: Theme, profile: ProfileSnapshot | undef
 		lines.push(...gridLines(theme, { catalog: shown, rows, session: session.effective, first: 0 }, inner));
 		lines.push(...wrap([theme.fg("dim", gridLegend(rows))], width));
 	}
+	// Con más filas, cada una es un agente de OMI Flow (#133); una vacía usa el modelo del chat, que es el Orquestador.
 	lines.push("", ...wrap([theme.fg("dim", rows.length > 1
-		? "El orquestador es el modelo de la sesión: lo usan las etapas vacías. Un trabajo nuevo fija el perfil de la sesión; los ya iniciados conservan su captura."
+		? "El Orquestador es el modelo del chat de esta sesión. Cada otra fila es un agente de OMI Flow; vacía, usa el del chat."
 		: "El Orquestador es el modelo del chat de esta sesión.")], width));
 	return lines.map(line => surface(theme, line, width));
 }

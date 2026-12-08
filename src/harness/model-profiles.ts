@@ -17,6 +17,21 @@ export const PROFILE_ROWS = Object.keys(PROFILE_ROW_LABELS) as ProfileRow[];
 /** Una fila de la tabla: su clave de texto (`orchestrator`, `implementer`, `pr.security`) y cómo se llama en pantalla. */
 export interface ProfileRowDef { key: string; label: string }
 export const ORCHESTRATOR_ROW: ProfileRowDef = { key: "orchestrator", label: PROFILE_ROW_LABELS.orchestrator };
+/** El agente de `implementation` en OMI Flow (#133, Fase 1). */
+export const IMPLEMENTER_ROW: ProfileRowDef = { key: "implementer", label: "Implementador" };
+/** Cada fila nueva de OMI Flow toma su valor de la vieja equivalente, así no hay que volver a elegir. La vieja se mueve una vez:
+ * si quedara, vaciar la nueva la volvería a copiar. Ej.: `implement` (Implementar) → `implementer` (Implementador). */
+const ROW_ORIGINS: Readonly<Record<string, string>> = { implementer: "implement" };
+function withRowOrigins(profile: ModelProfile): ModelProfile {
+	const models = { ...profile.models };
+	for (const [row, origin] of Object.entries(ROW_ORIGINS)) {
+		const old = models[origin];
+		if (old === undefined) continue;
+		if (models[row] === undefined) models[row] = old;
+		delete models[origin];
+	}
+	return { ...profile, models };
+}
 /** Las filas del harness viejo, atadas a sus fases. Se van con él. */
 export const LEGACY_PROFILE_ROWS: readonly ProfileRowDef[] = PROFILE_ROWS.map((key) => ({ key, label: PROFILE_ROW_LABELS[key] }));
 export const PROFILE_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
@@ -77,7 +92,7 @@ export function parseProfileCatalog(value: unknown): ProfileCatalog {
 	if (names.size !== value.profiles.length || (value.defaultProfile !== null && !names.has(value.defaultProfile))) {
 		throw new Error("Catálogo de perfiles inválido: nombres repetidos o perfil predeterminado inexistente");
 	}
-	return value;
+	return { ...value, profiles: value.profiles.map(withRowOrigins) };
 }
 export function parseProfileSelection(value: unknown): ProfileSelection {
 	if (!Value.Check(SelectionSchema, value) || (value !== null && !validProfileText(value))) {

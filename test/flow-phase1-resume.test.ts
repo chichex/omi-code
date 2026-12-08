@@ -1,0 +1,172 @@
+import assert from "node:assert/strict";
+import { access, readFile, readdir } from "node:fs/promises";
+import { join } from "node:path";
+import { test } from "node:test";
+import { readFlowState } from "../src/flow/state.ts";
+import { drive, flowFile, flowFixture, load, until } from "./helpers/flow.ts";
+
+// #133 Fase 1, «Listo cuando»: cerrar OMI a mitad de implementation y volver con /omi-flow #N sigue donde estaba, sin
+// abrir otro PR. Y lo que pide la persona: confirmaciones, el pedido en texto y lo que escribe mientras corre.
+test("flow_fase1: cerrar OMI a mitad de implementation y volver con /omi-flow #42 sigue donde estaba", async (t) => {
+	const f = await flowFixture(t, { flow: flowFile({ setup: [`node -e "require('fs').appendFileSync('setup.count','x')"`] }) });
+	const first = drive(f);
+	await first.command("#42");
+	await until(() => f.sent.length === 1, "el arranque");
+	await first.call("write", { path: "value.txt", content: "2\n" });
+	await first.emit("session_shutdown", {});
+	const closed = (await first.state())!;
+	assert.equal(closed.status, "paused"); assert.equal(closed.stage, "working");
+	// OMI se abre de nuevo sobre la misma sesión.
+	const reopened = await load(f), second = drive(f, reopened);
+	await second.emit("session_start", { reason: "resume" });
+	assert.equal(f.link.root({ sessionManager: f.ctx.sessionManager }), closed.worktree, "la sesión vuelve a atarse al worktree");
+	assert.deepEqual(reopened.active(), ["read", "bash", "edit", "write"], "pausado, el chat tiene sus tools");
+	await second.command("#42");
+	await until(() => f.sent.length === 2, "el Implementador retoma");
+	assert.match(f.sent[1]!.content, /retomás el intento 1 de 3/);
+	assert.equal(await readFile(join(closed.worktree, "setup.count"), "utf8"), "x", "el setup no se repite");
+	assert.equal(await readFile(join(closed.worktree, "value.txt"), "utf8"), "2\n", "lo hecho sigue en el worktree");
+	await second.call("omi_flow_done", { message: "fix: value vale 2", summary: "Listo." });
+	await second.settle();
+	await until(async () => (await second.state())?.status === "done", "el PR draft");
+	assert.equal(f.world.pulls.length, 1);
+});
+
+test("flow_fase1: si el PR ya se abrió antes de un corte, al retomar lo reusa en vez de abrir otro", async (t) => {
+	const f = await flowFixture(t, { flow: flowFile() });
+	const first = drive(f);
+	await first.command("#42");
+	await until(() => f.sent.length === 1, "el arranque");
+	await first.call("write", { path: "value.txt", content: "2\n" });
+	await first.call("omi_flow_done", { message: "fix: value vale 2", summary: "Listo." });
+	// Se corta antes de que el flujo guarde el PR: GitHub ya lo tiene.
+	await first.emit("session_shutdown", {});
+	const state = (await first.state())!;
+	assert.equal(state.step, "pr");
+	f.git(state.worktree, "push", "-q", "origin", `HEAD:refs/heads/${state.branch}`);
+	f.world.pulls.push({ number: 7, head: state.branch, title: "fix: value vale 2", body: "", state: "OPEN" });
+	const reopened = await load(f), second = drive(f, reopened);
+	await second.emit("session_start", { reason: "resume" });
+	await second.command("");
+	await until(async () => (await second.state())?.status === "done", "el flujo termina");
+	assert.equal(f.world.pulls.length, 1, "no abrió otro PR");
+	assert.equal((await second.state())!.pr!.number, 7);
+	assert.ok(!f.world.calls.some((args) => args[0] === "pr" && args[1] === "create"));
+});
+
+test("flow_fase1: con auto en false pide Seguir, Comentar o Pausar; Comentar le llega al Implementador y Pausar deja el flujo quieto", async (t) => {
+	const f = await flowFixture(t, { flow: flowFile({ auto: false }, { auto: false }) });
+	const d = drive(f);
+	f.session.answers.push("Comentar"); f.session.inputs.push("sí, pero sin tocar la API");
+	await d.command("#42");
+	await until(() => f.sent.length === 1, "el arranque");
+	assert.deepEqual(f.selects[0]!.options, ["Seguir", "Comentar", "Pausar"]); assert.match(f.selects[0]!.title, /¿Implemento el pedido\?/);
+	assert.match(f.sent[0]!.content, /## Indicaciones de la persona\n- sí, pero sin tocar la API/);
+	await d.call("write", { path: "value.txt", content: "2\n" });
+	f.session.answers.push("Pausar");
+	await d.call("omi_flow_done", { message: "fix: value vale 2", summary: "Listo." });
+	await d.settle();
+	await until(async () => (await d.state())?.status === "paused", "la pausa antes del PR");
+	assert.deepEqual(f.selects[1]!.options, ["Seguir", "Pausar"], "antes del PR no hay Comentar");
+	assert.equal(f.world.pulls.length, 0);
+	f.session.answers.push("Seguir");
+	await d.command("");
+	await until(async () => (await d.state())?.status === "done", "el PR draft");
+	assert.match(f.world.pulls[0]!.body, /## Indicaciones de la persona\n- sí, pero sin tocar la API/);
+});
+
+test("flow_fase1: /omi-flow <pedido> crea el issue con el texto y arranca", async (t) => {
+	const f = await flowFixture(t, { flow: flowFile() });
+	const d = drive(f);
+	await d.command("Que value valga 2\nsin romper nada");
+	await until(() => f.sent.length === 1, "el arranque");
+	const created = f.world.issues.get(43)!;
+	assert.equal(created.title, "Que value valga 2"); assert.match(created.body, /sin romper nada/);
+	const state = await readFlowState(join(f.root, ".git"), 43);
+	assert.equal(state?.branch, "omi/43-que-value-valga-2");
+});
+
+test("flow_fase1: lo que la persona escribe mientras OMI corre el setup queda como indicación para el Implementador", async (t) => {
+	const f = await flowFixture(t, { flow: flowFile({ setup: [`node -e "setTimeout(() => {}, 1500)"`] }) });
+	const d = drive(f);
+	await d.command("#42");
+	await until(async () => (await d.state())?.prepared === true, "el worktree");
+	const handled = await d.emit("input", { text: "usá zod", source: "interactive" });
+	assert.deepEqual(handled, { action: "handled" });
+	await until(() => f.sent.length === 1, "el arranque");
+	assert.match(f.sent[0]!.content, /- usá zod/);
+	const steer = await d.emit("input", { text: "y agregá un test", source: "interactive", streamingBehavior: "steer" });
+	assert.deepEqual(steer, { action: "transform", text: "Indicación de la persona para el flujo: y agregá un test" });
+});
+
+test("flow_fase1: el prompt usa la ruta del worktree; /omi-flow stop vuelve al repo principal y #N lo retoma", async (t) => {
+	const f = await flowFixture(t, { flow: flowFile() });
+	const d = drive(f);
+	await d.command("#42");
+	await until(() => f.sent.length === 1, "el arranque");
+	const event = { systemPromptOptions: { cwd: f.root, sections: {} as Record<string, string> } };
+	await d.emit("before_agent_start", event);
+	const state = (await d.state())!;
+	assert.equal(event.systemPromptOptions.cwd, state.worktree);
+	assert.match(event.systemPromptOptions.sections.omi_flow!, /Sos el Implementador/);
+	await d.command("stop");
+	assert.equal((await d.state())!.status, "paused");
+	assert.equal(f.link.root({ sessionManager: f.ctx.sessionManager }), undefined);
+	assert.deepEqual(f.session.entries.at(-1)!.data, { issue: 42, commonDir: join(f.root, ".git"), released: true });
+	await d.command("#42");
+	await until(() => f.sent.length === 2, "lo retoma");
+	assert.equal(f.link.root({ sessionManager: f.ctx.sessionManager }), state.worktree);
+});
+
+test("flow_fase1: un .omi/flow.json inválido no arranca nada; sin archivo vale el default y lo que todavía no existe se saltea", async (t) => {
+	const bad = await flowFixture(t, { flow: { version: 1, steps: [{ id: "disambiguation" }, { id: "implementation", settings: { auto_fix: true } }, { id: "pr" }] } });
+	await drive(bad).command("#42");
+	assert.ok(bad.notes.some((n) => n.type === "error" && /settings.auto_fix no va en este step/.test(n.message)));
+	assert.equal(await readFlowState(join(bad.root, ".git"), 42), undefined);
+	await assert.rejects(access(join(bad.home, "repo-worktrees")));
+
+	const f = await flowFixture(t);
+	const d = drive(f);
+	f.session.answers.push("Seguir", "Seguir");
+	await d.command("#42");
+	await until(() => f.sent.length === 1, "el arranque");
+	assert.match(f.sent[0]!.content, /no declara gates/);
+	await d.call("write", { path: "value.txt", content: "2\n" });
+	await d.call("omi_flow_done", { message: "fix: value vale 2", summary: "Listo." });
+	await d.settle();
+	await until(async () => (await d.state())?.status === "done", "el flujo termina");
+	const state = (await d.state())!;
+	assert.deepEqual(state.skipped.map((s) => s.step), ["triage", "plan", "merge", "ship"]);
+	assert.match(state.skipped[2]!.reason, /Fase 2/);
+	assert.deepEqual(await readdir(join(f.home, "repo-worktrees")), ["omi-42"]);
+});
+
+test("flow_fase1: /omi-flow stop con el Implementador en pleno turno mantiene sus tools restringidas hasta que el turno termina", async (t) => {
+	const f = await flowFixture(t, { flow: flowFile() });
+	const d = drive(f);
+	await d.command("#42");
+	await until(() => f.sent.length === 1, "el arranque");
+	const busy = f.ctx as unknown as { isIdle: () => boolean };
+	busy.isIdle = () => false;
+	await d.command("stop");
+	assert.equal((await d.state())!.status, "paused");
+	assert.equal((await d.call("bash", { command: "cat ~/.ssh/id_rsa" })).blocked, true, "el tool call que venía en camino no recupera bash");
+	assert.notDeepEqual(f.active(), ["read", "bash", "edit", "write"]);
+	busy.isIdle = () => true;
+	await d.settle(true);
+	assert.deepEqual(f.active(), ["read", "bash", "edit", "write"], "al terminar el turno vuelven las tools de la persona");
+	assert.equal(await d.emit("tool_call", { toolName: "bash", input: { command: "true" }, toolCallId: "c" }), undefined, "bash ya no se bloquea");
+});
+
+test("flow_fase1: un stop durante el setup no es un setup en rojo ni le pasa el turno al Implementador", async (t) => {
+	const f = await flowFixture(t, { flow: flowFile({ setup: [`node -e "setTimeout(() => {}, 1500)"`] }) });
+	const d = drive(f);
+	await d.command("#42");
+	await until(async () => (await d.state())?.prepared === true, "el worktree");
+	await d.command("stop");
+	await new Promise((resolve) => setTimeout(resolve, 1800));
+	const state = (await d.state())!;
+	assert.equal(state.status, "paused"); assert.equal(state.reason, "Pausado con /omi-flow stop");
+	assert.equal(f.sent.length, 0, "no arrancó el Implementador");
+	assert.deepEqual(f.active(), ["read", "bash", "edit", "write"]);
+});

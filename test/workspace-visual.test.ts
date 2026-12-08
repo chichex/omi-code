@@ -429,7 +429,7 @@ console.log(JSON.stringify(args[1] === 'view' ? {body: 'DETAIL_' + args[0] + '_'
 	await app.command("omi-actions"); assert.match(app.prompts.at(-1)!, /GitHub Actions/); assert.match(app.prompts.at(-1)!, /actions\/runs\/81/);
 	const cardY = app.frame().lines.map(stripTerminalSequences).findIndex((line) => line.includes("Claude reviews"));
 	app.click(120, cardY); assert.match(app.prompts.at(-1)!, /no significa aprobación/); await Promise.resolve();
-	assert.doesNotMatch(screen(), /PR_OPEN/); app.input("\x1b[B"); app.input("\r");
+	assert.doesNotMatch(screen(), /PR_OPEN/); app.input("\x1b[B"); app.input("d");
 	await waitFor(() => !!app.prompts.at(-1)?.includes("DETAIL_issue_2"));
 	assert.match(app.prompts.at(-1)!, /Issue #2/); assert.match(screen(), /\[2 Issues\]/);
 	await app.command("omi-prs"); await waitFor(() => screen().includes("PR_OPEN"));
@@ -635,7 +635,7 @@ test("workspace_triage muestra issue y categoría debajo de recursos, incluso en
 
 // El panel no prepara ni cambia nada: deja un pedido de un solo uso para el harness, que pide el sí.
 // #133: Enter en Issues sólo abre el detalle. No clasifica, no crea worktree ni pide arrancar un trabajo.
-test("workspace_Enter en un issue abre su detalle de sólo lectura y no despacha nada; el detalle de PR tampoco", { skip: process.platform === "win32" }, async (t) => {
+test("workspace_d en un issue abre su detalle de sólo lectura y no despacha nada; Enter despacha /omi-flow #N; el detalle de PR no despacha", { skip: process.platform === "win32" }, async (t) => {
 	const home = await tempDir(t); const root = join(home, "repo"); const bin = join(home, "bin"); await mkdir(root); await mkdir(bin);
 	execFileSync("git", ["init", "-b", "main"], { cwd: root, stdio: "ignore" });
 	await writeFile(join(bin, "gh"), `#!${process.execPath}\nconst args = process.argv.slice(2); if (args[0] === 'run') { console.log('[]'); } else if (args[1] === 'status') { console.log('{}'); } else { console.log(JSON.stringify(args[1] === 'view' ? {body: 'ISSUE_BODY'} : [{number: 42, title: 'ISSUE_TO_TRIAGE', url: 'https://github.com/test/repo/issues/42', labels: [], author: {login: 'ada'}}])); }\n`, { mode: 0o755 });
@@ -647,13 +647,19 @@ test("workspace_Enter en un issue abre su detalle de sólo lectura y no despacha
 			await ui.command("omi-issues");
 			for (let i = 0; i < 100 && !ui.frame().lines.map(stripTerminalSequences).some((line) => line.includes("ISSUE_TO_TRIAGE")); i++) await setTimeout(20);
 			assert.doesNotMatch(ui.frame().lines.map(stripTerminalSequences).join("\n"), /Sin triage|retomar/, "la fila no tiene estado del harness");
-			ui.input("\r");
+			ui.input("d");
 			for (let i = 0; i < 100 && !ui.prompts.length; i++) await setTimeout(20);
 			for (let i = 0; i < 5; i++) await Promise.resolve();
 			assert.match(ui.prompts.at(-1)!, /Issue #42/); assert.match(ui.prompts.at(-1)!, /sólo lectura/);
 			assert.doesNotMatch(ui.prompts.at(-1)!, /iniciar trabajo|retomar trabajo|harness|confirmación/);
 			assert.deepEqual(ui.dispatched, [], "ni Enter ni Esc piden un trabajo"); assert.deepEqual(ui.switches, []); assert.equal(ui.authChecks(), 0, "no consulta un modelo");
 			assert.match(ui.frame().lines.map(stripTerminalSequences).join("\n"), /\[2 Issues\]/, "sigue en Issues");
+			assert.match(ui.frame().lines.map(stripTerminalSequences).join("\n"), /Enter \/omi-flow · d detalle/);
+			// Enter en Issues equivale a /omi-flow #N (#133, Fase 1): vuelve al chat, donde corre el flujo.
+			ui.input("\r");
+			assert.deepEqual(ui.dispatched, [{ text: "/omi-flow #42", options: { expandPromptTemplates: true } }]);
+			assert.match(ui.frame().lines.map(stripTerminalSequences).join("\n"), /\[1 Chat\]/);
+			ui.dispatched.length = 0;
 			await ui.command("omi-prs"); ui.input("\r");
 			for (let i = 0; i < 100 && !ui.prompts.at(-1)?.includes("PR #42"); i++) await setTimeout(20);
 			assert.match(ui.prompts.at(-1)!, /PR #42/); assert.deepEqual(ui.dispatched, []);
@@ -688,7 +694,7 @@ test("workspace_issue preparado por el harness viejo: la fila no promete retomar
 			for (let i = 0; i < 100 && !ui.frame().lines.map(stripTerminalSequences).join("\n").includes("#42 ISSUE_PREPARED"); i++) await setTimeout(20);
 			const list = ui.frame().lines.map(stripTerminalSequences).join("\n");
 			assert.match(list, /#42 ISSUE_PREPARED/); assert.doesNotMatch(list, /Listo para retomar|Pendiente|Revisar|\[Fix\]|\[issue-42\]|@ada/);
-			ui.input("\r");
+			ui.input("d");
 			for (let i = 0; i < 100 && !ui.prompts.length; i++) await setTimeout(20);
 			for (let i = 0; i < 5; i++) await Promise.resolve();
 			const detail = ui.prompts.at(-1)!;

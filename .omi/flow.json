@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "steps": [
+    { "id": "disambiguation" },
+
+    { "id": "implementation",
+      "settings": { "auto": false, "setup": ["npm ci"], "gates": ["npm run typecheck", "npm test"], "max_attempts": 3 } },
+
+    { "id": "pr",
+      "settings": { "auto": false } }
+  ]
+}

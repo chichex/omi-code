@@ -254,6 +254,14 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 		const githubInspector = new GithubInspector({ state: () => ({ ctx, git, github, view: view === "profiles" ? "omi" : view }), active: () => active,
 			gitIdentity, changed, modalBusy: () => !!finishModal, signal: controller.signal, offline: parsed.offline, info });
 		const showGithubDetail = (kind: GithubView): Promise<void> => githubInspector.show(kind);
+		/** Enter en Issues equivale a /omi-flow #N (#133): el flujo corre en esta sesión, a la vista en el chat. */
+		function startFlow(): void {
+			const item = github.issues.items?.[github.issues.selected];
+			if (!active || blocked || !item) return;
+			if (!ctx.isIdle()) { ctx.ui.notify("Esperá a que termine el turno antes de empezar un flujo.", "warning"); return; }
+			switchView("chat");
+			pi.sendUserMessage(`/omi-flow #${item.number}`, { expandPromptTemplates: true });
+		}
 		function githubPane(kind: GithubView): ReadView {
 			const pane = new ReadView((width) => {
 				const state = github[kind];
@@ -262,7 +270,8 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			}, (data) => {
 				if (matchesKey(data, "escape")) { switchView("chat"); return true; }
 				if (data === "r") { void refreshRemote(); return true; }
-				if (matchesKey(data, "return")) { void showGithubDetail(kind); return true; }
+				if (matchesKey(data, "return")) { if (kind === "issues") startFlow(); else void showGithubDetail(kind); return true; }
+				if (kind === "issues" && data === "d") { void showGithubDetail(kind); return true; }
 				const state = github[kind]; const page = Math.max(1, rows() - 11);
 				const move = matchesKey(data, "up") ? -1 : matchesKey(data, "down") ? 1 : matchesKey(data, "pageUp") ? -page : matchesKey(data, "pageDown") ? page : 0;
 				if (move || matchesKey(data, "home") || matchesKey(data, "end")) {
