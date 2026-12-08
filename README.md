@@ -14,21 +14,13 @@ Códigos de salida: `0` ok, `1` error de ejecución o API, `2` error de uso o gu
 
 ## Instalación
 
-No hace falta Node ni Bun. Tiene que existir una release publicada.
-**Mientras el repo sea privado**, usá `gh` previamente autenticado y con acceso:
-
-```sh
-tmp="$(mktemp -d)"
-gh release download --repo chichex/omi-code --pattern install.sh --dir "$tmp"
-sh "$tmp/install.sh"
-rm -rf "$tmp"
-```
-
-El instalador descarga los assets con `gh` autenticado. Cuando el repo sea público también se podrá usar:
+No hace falta Node ni Bun. Tiene que existir una release publicada. El repo es público:
 
 ```sh
 curl -fsSL https://github.com/chichex/omi-code/releases/latest/download/install.sh | sh
 ```
+
+El instalador baja los assets con `curl`. Si `gh` está instalado y autenticado, usa `gh release download`.
 
 Se instala en `~/.omi`; `OMI_HOME=/ruta/absoluta` permite otra raíz. El binario instalado la infiere de su ubicación.
 
@@ -50,7 +42,6 @@ Con otro shell, o si el archivo no se puede escribir, no toca nada y muestra la 
 Para que no toque ningún archivo del shell, usá `OMI_NO_MODIFY_PATH=1`. Vacío, `0`, `false` o `no` (sin importar mayúsculas) sí lo configuran; cualquier otro valor, no. Va del lado de `sh`, no de `curl`:
 
 ```sh
-OMI_NO_MODIFY_PATH=1 sh "$tmp/install.sh"
 curl -fsSL https://github.com/chichex/omi-code/releases/latest/download/install.sh | OMI_NO_MODIFY_PATH=1 sh
 ```
 
@@ -350,14 +341,8 @@ No se copian las sesiones, los backups, `trust.json` ni las cachés. Los recurso
 
 Para sumar un skill de `~/.agents/skills`, agregá `+~/.agents/skills/foo/SKILL.md` a `skills` en `~/.omi/agent/settings.json`. omi mantiene ahí `!~/.agents/skills/**`.
 
-`omi upgrade` actualiza a la última release y `omi upgrade --check` sólo informa.
-Para releases privadas necesita `GH_TOKEN` o `GITHUB_TOKEN` con acceso. Por ejemplo, desde una terminal del humano:
-
-```sh
-GH_TOKEN="$(gh auth token)" omi upgrade --check
-```
-
-El token sólo se envía a la API de releases de este repo; no se imprime ni se guarda.
+`omi upgrade` actualiza a la última release y `omi upgrade --check` sólo informa. No necesitan token.
+Si existe `GH_TOKEN` o `GITHUB_TOKEN`, lo usan: sólo se envía a la API de releases de este repo y no se imprime ni se guarda.
 `omi login` inicia la sesión de OMI, que es distinta de la autenticación de GitHub. Pide el token de la sesión con el header `X-Omi-Session-Token: body`. Si la API abre la sesión pero no entrega el token, `omi login` falla con `session_token_unavailable` e intenta cerrar esa sesión. Con este `omi` las causas son dos: una `omi-api` anterior a `chichex/omi#140`, que no conoce el header, o un intermediario que lo quita en el camino; se revisa la URL con `--api` u `OMI_API_URL`. Un `omi` anterior, que no manda el header, falla con el mismo código contra una `omi-api` que lo exige, y eso se arregla con `omi upgrade`. Tras varios intentos fallidos la API responde `429` y `omi login` muestra cuánto esperar.
 
 ## Guardrails
