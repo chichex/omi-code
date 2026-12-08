@@ -173,7 +173,7 @@ export class OmiProfilesTable implements Component, Focusable {
 		const lines = [theme.fg("muted", "Celda: ") + `${where} · ${value}`];
 		const model = inherited && this.options.models.find((item) => item.provider === inherited.provider && item.id === inherited.id);
 		if (inherited && !model) lines.push(theme.fg("warning", row === "orchestrator"
-			? "Ese modelo no está disponible en esta máquina: el chat no lo toma y las etapas que lo heredan se frenan."
+			? `Ese modelo no está disponible en esta máquina: el chat no lo toma${this.options.profileRows.length > 1 ? " y las etapas que lo heredan se frenan" : ""}.`
 			: "Ese modelo no está disponible en esta máquina: el trabajo se frena al llegar a esta etapa."));
 		else if (row === "reviewLocal" && model) {
 			const blocked = localReviewModelBlock({ provider: model.provider, id: model.id, contextWindow: model.contextWindow });

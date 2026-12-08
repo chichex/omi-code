@@ -103,7 +103,7 @@ export default function(pi) { pi.on('session_start', async (_event, ctx) => { aw
 	const tools = toolNames(requests[0]!);
 	for (const name of ["read", "bash", "write", "edit"]) assert.ok(tools.includes(name), name);
 	for (const name of ["omi_work_begin", "omi_workflow", "omi_workflow_check"]) assert.ok(!tools.includes(name), `${name} no se ofrece`);
-	assert.doesNotMatch(requests[0]!, /omi_work_begin|harness de desarrollo|\/omi-work/, "el prompt no propone el harness");
+	assert.doesNotMatch(requests[0]!, /omi_work_begin|omi_workflow|harness de desarrollo|\/omi-work/, "el prompt no propone el harness");
 	assert.match(plain, /CHAT_OK/);
 	for (const gone of [/Crear issue y empezar el trabajo/, /Ir al harness/, /PROGRESO/, /Foundations/, /Configurar lo que falta/, /Extension error|TypeError|Stale extension/]) assert.doesNotMatch(plain, gone);
 	// Nada se creó: ni issue, ni worktree, ni otra sesión.

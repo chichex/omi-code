@@ -164,6 +164,9 @@ test("tabla de perfiles: un orquestador que no está en la máquina avisa qué p
 	assert.match(screen().replace(/\s+/g, " "), /no está disponible en esta máquina: el chat no lo toma y las etapas que lo heredan se frenan/);
 	press(KEY.down);
 	assert.match(screen().replace(/\s+/g, " "), /no está disponible en esta máquina: el trabajo se frena al llegar a esta etapa/);
+	// #133: con sólo el Orquestador no hay etapas que se frenen.
+	const alone = table(gone, null, undefined, undefined, undefined, [ORCHESTRATOR_ROW]).screen().replace(/\s+/g, " ");
+	assert.match(alone, /no está disponible en esta máquina: el chat no lo toma\./); assert.doesNotMatch(alone, /etapa/);
 });
 
 test("tabla de perfiles: con muchos perfiles se desplaza de costado y siempre entra en el modal", () => {

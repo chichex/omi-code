@@ -14,8 +14,10 @@ export function profileNameProblem(catalog: ProfileCatalog, text: string, except
 const update = (catalog: ProfileCatalog, name: string, change: (profile: ModelProfile) => ModelProfile): ProfileCatalog =>
 	({ ...catalog, profiles: catalog.profiles.map((profile) => profile.name === name ? change(profile) : profile) });
 
-/** Asigna una celda o, con `undefined`, la vacía: esa etapa vuelve a heredar del orquestador. */
-/** `row`: `orchestrator` o la clave de texto de la fila, como `implementer`. */
+/**
+ * Asigna una celda o, con `undefined`, la vacía: esa etapa vuelve a heredar del orquestador.
+ * `row`: `orchestrator` o la clave de texto de la fila, como `implementer`.
+ */
 export function setCell(catalog: ProfileCatalog, name: string, row: string, cell: ProfileCell | undefined): ProfileCatalog {
 	return update(catalog, name, (profile) => {
 		if (row === "orchestrator") {
