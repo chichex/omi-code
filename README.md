@@ -156,6 +156,7 @@ Por instalación se admite un intento cada 24 horas, y por categoría uno cada 7
 lateral personalizable con bloques rectangulares sobre negro, toda la sesión agrupada y pie con actividad y una fila propia para el modelo. El fondo por defecto es negro; una selección de tema
 explícita sigue controlando los colores del runtime. La conversación, las tools, sus confirmaciones, el streaming,
 el historial y la edición siguen usando el renderer de Pi; no hay un segundo proceso de chat ni una UI web.
+Como Pi, reporta a la terminal si está trabajando, esperando una decisión o quieto (OSC 7501): en rex y en las terminales que lo soportan se ve cuándo OMI trabaja.
 
 - **1 · Chat:** conversación y editor. Tus mensajes llevan un encabezado **▌ Vos** y, con la paleta por defecto, un fondo verde oscuro y texto claro.
   Las respuestas y herramientas conservan su presentación. La etiqueta es sólo visual: no modifica lo enviado al modelo ni lo guardado en el historial.
@@ -311,11 +312,13 @@ para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual
 - **`implementation`.** OMI corre `setup` y los `gates` una vez antes de tocar código. Después trabaja el **Implementador**, con el modelo de su fila en
   Perfiles: lee y edita el worktree, sin bash. `omi_flow_gates` corre los gates, `omi_flow_git` muestra status, diff y log, y `omi_flow_done` cierra el step.
   OMI corre los gates: si pasan, commitea con el mensaje del Implementador; si no, gasta un intento. Al agotar `max_attempts`, el flujo se pausa.
+  El commit lleva lo que cambió el Implementador: lo que dejan el setup y los gates (coverage, builds) queda afuera y se avisa.
   Que no tenga bash quiere decir que no elige comandos: los de `setup` y `gates` salen de `.omi/flow.json`. Pero esos comandos corren el código del
   worktree, que el Implementador edita, con tus credenciales. **No es un sandbox**: un pedido de un issue ajeno se lee antes de correrlo.
 - **`pr`.** Push del commit y PR draft con `Closes #N`, titulado con el commit. Si la rama ya tiene PR, lo reusa: un corte no abre otro.
 - **Perillas.** Con `"auto": false`, OMI pregunta antes del step: **Seguir**, **Comentar** (una indicación para el step) o **Pausar**. Todo fallo pausa con
-  el motivo; `/omi-flow` reintenta ese step. Mientras corre, lo que escribís le llega al flujo como indicación. Con el flujo pausado el chat es libre, sobre el worktree.
+  el motivo; `/omi-flow` reintenta ese step. Mientras corre, lo que escribís le llega al flujo como indicación y va en el cuerpo del PR. Con el flujo
+  pausado el chat es libre, sobre el worktree.
 - **Estado.** Vive en `<git-common-dir>/omi/flow/<N>.json`, con lock. Cerrar OMI no pierde nada: `/omi-flow #N` sigue donde estaba.
 - **`.omi/flow.json`.** Dice qué steps corren y con qué perillas; se lee de `origin/main`, fijado al arrancar. Sin archivo vale el default, que pide
   confirmación en todo. Los steps que todavía no existen (`triage`, `plan`, `merge`, `ship` y los propios) se saltean con un aviso. El de este repo:

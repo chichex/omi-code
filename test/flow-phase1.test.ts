@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { IMPLEMENTER_TOOLS } from "../src/tui/flow/prompts.ts";
-import { drive, flowFile, flowFixture, until } from "./helpers/flow.ts";
+import { GATE, drive, flowFile, flowFixture, until } from "./helpers/flow.ts";
 
 // #133 Fase 1: `/omi-flow #N` abre un PR draft con los gates en verde. Git real, `gh` y Pi falsos.
 test("flow_fase1: /omi-flow #42 prepara el worktree, el Implementador cambia el código y OMI abre el PR draft", async (t) => {
@@ -82,4 +82,47 @@ test("flow_fase1: el Implementador que corta sin cerrar recibe un empujón; la s
 	assert.equal(await d.settle(), "settled");
 	const state = (await d.state())!;
 	assert.equal(state.status, "paused"); assert.match(state.reason!, /sin cerrar el step/);
+});
+
+test("flow_fase1: lo que dejan el setup y los gates no entra en el commit; el Implementador sabe qué quedó afuera", async (t) => {
+	const leaves = (file: string) => `node -e "require('fs').writeFileSync('${file}','x')"`;
+	// late.out aparece recién cuando el cambio está: lo deja la corrida de omi_flow_done, no la de antes de tocar código.
+	const late = `node -e "if (require('fs').readFileSync('value.txt','utf8').trim()==='2') require('fs').writeFileSync('late.out','x')"`;
+	const f = await flowFixture(t, { flow: flowFile({ setup: [leaves("setup.out")], gates: [`${leaves("cov.out")} && ${GATE}`, late] }) });
+	const d = drive(f);
+	await d.command("#42");
+	await until(() => f.sent.length === 1, "el arranque");
+	assert.deepEqual((await d.state())!.artifacts!.sort(), ["cov.out", "setup.out"]);
+	await d.call("write", { path: "value.txt", content: "2\n" });
+	await d.call("write", { path: "nuevo.txt", content: "N\n" });
+	const done = await d.call("omi_flow_done", { message: "fix: value vale 2", summary: "Listo." });
+	const state = (await d.state())!;
+	assert.deepEqual(f.git(state.worktree, "show", "--name-only", "--format=", "HEAD").split("\n").sort(), ["nuevo.txt", "value.txt"]);
+	assert.match(done.text, /No entraron en el commit un archivo que dejaron los gates: late\.out\./);
+	assert.doesNotMatch(done.text, /cov\.out|setup\.out/, "lo que ya estaba antes de tocar código no se vuelve a avisar");
+	await d.settle();
+	await until(async () => (await d.state())?.status === "done", "el PR draft");
+	assert.equal(f.world.pulls.length, 1, "los archivos sueltos no frenan el PR: se publica el commit con los gates en verde");
+});
+
+test("flow_fase1: /omi-flow #42 con el flujo terminado muestra su estado aunque el issue ya esté cerrado", async (t) => {
+	const f = await flowFixture(t, { flow: flowFile() });
+	const d = drive(f);
+	await d.command("#42");
+	await until(() => f.sent.length === 1, "el arranque");
+	await d.call("write", { path: "value.txt", content: "2\n" });
+	await d.call("omi_flow_done", { message: "fix: value vale 2", summary: "Listo." });
+	await d.settle();
+	await until(async () => (await d.state())?.status === "done", "el flujo termina");
+	f.world.issues.delete(42);
+	await d.command("#42");
+	assert.ok(!f.notes.some((n) => n.type === "error"), f.notes.map((n) => n.message).join("\n"));
+	assert.match(f.notes.at(-1)!.message, /Flujo #42 · terminado/);
+});
+
+test("flow_fase1: un pedido en texto con un .omi/flow.json inválido no crea el issue", async (t) => {
+	const f = await flowFixture(t, { flow: { version: 1, steps: [{ id: "disambiguation" }, { id: "pr" }] } });
+	await drive(f).command("Que value valga 2");
+	assert.ok(f.notes.some((n) => n.type === "error" && /falta el step implementation/.test(n.message)));
+	assert.deepEqual([...f.world.issues.keys()], [42], "no quedó un issue huérfano");
 });

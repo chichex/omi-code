@@ -2,6 +2,7 @@
 // Lo que vuelve de GitHub es dato: se valida antes de usarlo y nunca se ejecuta.
 import type { Runner } from "../core/exec.ts";
 import { shorten } from "../harness/words.ts";
+import { terminalSafe } from "./terminal.ts";
 
 export interface GitHub { runner: Runner; signal?: AbortSignal }
 export interface Issue { number: number; title: string; body: string; url: string }
@@ -41,7 +42,7 @@ function issueOf(value: unknown, repo: string, number?: number): Issue & { state
 	const n = data.number, url = data.url;
 	if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1 || (number !== undefined && n !== number)) throw new Error("GitHub devolvió otro issue");
 	if (typeof data.title !== "string" || !data.title.trim() || typeof data.body !== "string" || typeof url !== "string" || url.toLowerCase() !== `https://github.com/${repo}/issues/${n}`.toLowerCase()) throw new Error("Issue inválido");
-	return { number: n, title: data.title.slice(0, 2000), body: data.body.slice(0, 200000), url, state: String(data.state) };
+	return { number: n, title: terminalSafe(data.title).slice(0, 2000), body: terminalSafe(data.body).slice(0, 200000), url, state: String(data.state) };
 }
 
 export async function readIssue(g: GitHub, root: string, repo: string, number: number): Promise<Issue> {
@@ -66,19 +67,21 @@ export async function createIssue(g: GitHub, root: string, repo: string, text: s
 	return readIssue(g, root, repo, number);
 }
 
-function pullOf(value: unknown, repo: string): PullRequest {
+/** Un PR de esta rama del repo; undefined si es de un fork que usa el mismo nombre de rama, que no es nuestro. */
+function pullOf(value: unknown, repo: string, branch: string): PullRequest | undefined {
 	const data = object(value);
+	if (data.isCrossRepository !== false || data.headRefName !== branch) return undefined;
 	const number = data.number, state = data.state;
 	if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1 || data.url !== `https://github.com/${repo}/pull/${number}`) throw new Error("PR inválido");
 	if (state !== "OPEN" && state !== "CLOSED" && state !== "MERGED") throw new Error("Estado de PR inválido");
-	if (typeof data.headRefName !== "string" || typeof data.headRefOid !== "string" || data.isCrossRepository !== false) throw new Error("PR de otra rama o de otro repo");
-	return { number, url: data.url, state, isDraft: data.isDraft === true, head: data.headRefName, headSha: data.headRefOid };
+	if (typeof data.headRefOid !== "string") throw new Error("PR sin HEAD");
+	return { number, url: data.url, state, isDraft: data.isDraft === true, head: branch, headSha: data.headRefOid };
 }
-/** El PR abierto de la rama, si hay uno: así un corte no abre un segundo PR. */
+/** El PR abierto de la rama, si hay uno: así un corte no abre un segundo PR. Los de forks con la misma rama no cuentan. */
 export async function findPullRequest(g: GitHub, root: string, repo: string, branch: string): Promise<PullRequest | undefined> {
-	const raw = json(await gh(g, root, ["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "20", "--json", "number,url,state,isDraft,headRefName,headRefOid,isCrossRepository"]));
+	const raw = json(await gh(g, root, ["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "100", "--json", "number,url,state,isDraft,headRefName,headRefOid,isCrossRepository"]));
 	if (!Array.isArray(raw)) throw new Error("Lista de PRs inválida");
-	const pulls = raw.map((value) => pullOf(value, repo)).filter((pr) => pr.head === branch);
+	const pulls = raw.flatMap((value) => pullOf(value, repo, branch) ?? []);
 	return pulls.find((pr) => pr.state === "OPEN") ?? pulls.find((pr) => pr.state === "MERGED");
 }
 export async function createDraftPullRequest(g: GitHub, root: string, repo: string, pr: { branch: string; title: string; body: string }): Promise<PullRequest> {

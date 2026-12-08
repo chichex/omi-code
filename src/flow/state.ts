@@ -36,6 +36,8 @@ const StateSchema = Type.Object({
 	attempts: Type.Integer({ minimum: 0 }),
 	/** Los gates antes de tocar código y la última corrida al cerrar. */
 	baseline: Type.Array(GateRunSchema, { maxItems: 20 }), gates: Type.Array(GateRunSchema, { maxItems: 20 }),
+	/** Lo que dejaron el setup y los gates de antes de tocar código: no es del Implementador y no entra en el commit. */
+	artifacts: Type.Optional(Type.Array(Text(4096), { maxItems: 2000 })),
 	commit: Type.Optional(Type.Object({ sha: Type.String({ pattern: "^[a-f0-9]{40}([a-f0-9]{24})?$" }), message: Text(300), summary: Text(8000) }, { additionalProperties: false })),
 	pr: Type.Optional(Type.Object({ number: Type.Integer({ minimum: 1 }), url: Text(2048) }, { additionalProperties: false })),
 	/** Lo que la persona escribió para el flujo (Comentar, o mientras corría) y el step que lo recibe. */
@@ -87,7 +89,9 @@ async function takeLock(path: string): Promise<FileHandle> {
 	for (let attempt = 0; attempt < 2; attempt++) {
 		try {
 			const lock = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-			await lock.writeFile(JSON.stringify({ pid: process.pid, hostname: hostname() }));
+			// Un lock vacío que nadie retira bloquearía el flujo: si no se puede escribir el dueño, se saca.
+			try { await lock.writeFile(JSON.stringify({ pid: process.pid, hostname: hostname() })); }
+			catch (error) { await lock.close().catch(() => {}); await unlink(path).catch(() => {}); throw error; }
 			return lock;
 		} catch (error) {
 			if (!codeIs(error, "EEXIST") || attempt > 0) throw error instanceof Error && codeIs(error, "EEXIST") ? new FlowStateConflictError(`El flujo está bloqueado por otro proceso. Si no hay otro OMI activo, revisá ${path} y retiralo a mano.`) : error;

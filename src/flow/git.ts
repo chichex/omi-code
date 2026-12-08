@@ -78,16 +78,31 @@ export async function ensureWorktree(git: Git, mainRoot: string, plan: { path: s
 	return realpath(plan.path);
 }
 
-export const changedFiles = async (git: Git, root: string): Promise<string[]> =>
-	(await gitOk(git, root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], "No se pudo leer git status")).split("\0").filter((record) => record.length > 3).map((record) => record.slice(3));
+/** Los archivos con cambios sin commitear, también los nuevos. Con -z, un rename o una copia trae la ruta original en el
+ * registro siguiente, sin status: se saltea. */
+export async function changedFiles(git: Git, root: string): Promise<string[]> {
+	const records = (await gitOk(git, root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], "No se pudo leer git status")).split("\0");
+	const files: string[] = [];
+	for (let i = 0; i < records.length; i++) {
+		const record = records[i]!;
+		if (record.length < 4) continue;
+		files.push(record.slice(3));
+		if (/[RC]/.test(record.slice(0, 2))) i++;
+	}
+	return files;
+}
 
 /** Lleva los cambios sin commitear (también los archivos nuevos) del repo principal al worktree. Si no aplican sobre la base,
  * los deja donde estaban y falla. Devuelve los archivos que llevó. */
 export async function carryChanges(git: Git, from: string, to: string, label: string): Promise<string[]> {
 	const files = await changedFiles(git, from);
 	if (!files.length) return [];
+	const stashTip = async () => (await gitRun(git, from, ["rev-parse", "--verify", "--quiet", "refs/stash"])).stdout.trim();
+	const before = await stashTip();
 	await gitOk(git, from, ["stash", "push", "--include-untracked", "--quiet", "-m", label], "No se pudieron guardar los cambios sin commitear");
-	const stash = (await gitOk(git, from, ["rev-parse", "--verify", "refs/stash"], "No se encontró el stash")).trim();
+	// Un push que no guardó nada (por ejemplo, sólo un submódulo sucio) deja refs/stash en un stash viejo de la persona: ése no se lleva.
+	const stash = await stashTip();
+	if (!stash || stash === before) return [];
 	const applied = await gitRun(git, to, ["stash", "apply", "--quiet", stash]);
 	if (applied.code !== 0) {
 		// El worktree es nuevo: limpiarlo no pierde nada. El repo principal vuelve a tener sus cambios.
@@ -119,10 +134,12 @@ export async function readLog(git: Git, root: string, base: string): Promise<str
 	return gitOk(git, root, ["log", "--no-notes", "--format=%h %s", `${base}..HEAD`], "No se pudo leer git log");
 }
 
-/** OMI commitea todo lo del worktree con el mensaje del Implementador. undefined: no había nada que commitear. */
-export async function commitAll(git: Git, root: string, branch: string, message: string): Promise<string | undefined> {
+/** OMI commitea esos archivos del worktree (los que cambió el Implementador) con su mensaje. undefined: no había nada que commitear. */
+export async function commitPaths(git: Git, root: string, branch: string, message: string, paths: readonly string[]): Promise<string | undefined> {
 	await assertBranch(git, root, branch);
-	await gitOk(git, root, ["add", "--all"], "No se pudo agregar el cambio");
+	if (!paths.length) return undefined;
+	// Rutas literales: un nombre con * o :(top) no amplía lo que se agrega.
+	await gitOk(git, root, ["--literal-pathspecs", "add", "--all", "--", ...paths], "No se pudo agregar el cambio");
 	const staged = await gitRun(git, root, ["diff", "--cached", "--quiet"]);
 	if (staged.code === 0) return undefined;
 	if (staged.code !== 1) throw new Error("No se pudo comparar el cambio");

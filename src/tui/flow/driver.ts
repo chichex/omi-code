@@ -11,6 +11,7 @@ import { createDraftPullRequest, createIssue, findPullRequest, readIssue, repoOf
 import { pullRequestBody } from "../../flow/pr-body.ts";
 import { readFlowState, updateFlowState, type FlowState } from "../../flow/state.ts";
 import { moveOn, stepOf, stepRun } from "../../flow/steps.ts";
+import { terminalSafe } from "../../flow/terminal.ts";
 import { readGit } from "../workspace/data.ts";
 import { FLOW_MESSAGE, implementationKickoff, statusText } from "./prompts.ts";
 import type { FlowSession } from "./session.ts";
@@ -41,20 +42,19 @@ export async function begin(session: FlowSession, ctx: ExtensionContext, request
 	const snapshot = await readGit(ctx.cwd, signal);
 	if (!snapshot) throw new Error("OMI Flow trabaja sobre un repo Git: abrí OMI dentro de uno.");
 	const commonDir = await realpath(snapshot.commonDir), root = snapshot.root;
-	const repo = await repoOf(gh, root);
-	const issue = "issue" in request ? await readIssue(gh, root, repo, request.issue) : await createIssue(gh, root, repo, request.text);
-	const existing = await readFlowState(commonDir, issue.number);
-	if (existing) { await resume(session, ctx, existing); return; }
-	ctx.ui.notify(`Flujo #${issue.number} · ${issue.title}\nTrayendo origin/main…`, "info");
-	let base: string, configFile: unknown, config: ReturnType<typeof defaultFlowConfig>;
-	try {
-		base = await fetchBase(git, root);
-		configFile = await readFlowFile(git, root, base);
-		config = configFile === null ? defaultFlowConfig() : parseFlowConfig(configFile);
-	} catch (error) {
-		// El issue ya existe: se dice cuál, así reintentar no crea otro.
-		throw "text" in request ? new Error(`${message(error)}\nEl issue #${issue.number} ya se creó: reintentá con /omi-flow #${issue.number}.`, { cause: error }) : error;
+	// Un flujo que ya existe se retoma (o muestra su estado) sin pedir el issue: uno terminado tiene el issue cerrado.
+	if ("issue" in request) {
+		const existing = await readFlowState(commonDir, request.issue);
+		if (existing) { await resume(session, ctx, existing); return; }
 	}
+	const repo = await repoOf(gh, root);
+	// La base y el flow.json se validan antes de crear un issue: si fallan, no queda un issue huérfano.
+	ctx.ui.notify("Trayendo origin/main…", "info");
+	const base = await fetchBase(git, root);
+	const configFile = await readFlowFile(git, root, base);
+	const config = configFile === null ? defaultFlowConfig() : parseFlowConfig(configFile);
+	const issue = "issue" in request ? await readIssue(gh, root, repo, request.issue) : await createIssue(gh, root, repo, request.text);
+	ctx.ui.notify(`Flujo #${issue.number} · ${issue.title}`, "info");
 	const now = session.now();
 	const state = await updateFlowState(commonDir, issue.number, undefined, () => ({
 		version: 1, id: randomUUID(), revision: 0, repo, issue, base: { commit: base }, configFile, mainRoot: snapshot.mainRoot, commonDir,
@@ -92,7 +92,7 @@ async function prepare(session: FlowSession, ctx: ExtensionContext, carryFrom: s
 	const carried = carryFrom ? await carryChanges(git, carryFrom, worktree, `omi-flow #${state.issue.number}`) : [];
 	await session.save((s) => { s.prepared = true; s.worktree = worktree; });
 	ctx.ui.notify([`Flujo #${state.issue.number} · worktree ${worktree} · rama ${state.branch}`,
-		carried.length ? `Llevé ${carried.length} ${carried.length === 1 ? "archivo sin commitear" : "archivos sin commitear"} del repo principal al worktree: ${carried.slice(0, 10).join(", ")}${carried.length > 10 ? "…" : ""}. En el repo principal ya no están; si quedan en el worktree, entran en el commit y el PR del flujo.` : ""].filter(Boolean).join("\n"), carried.length ? "warning" : "info");
+		carried.length ? `Llevé ${carried.length} ${carried.length === 1 ? "archivo sin commitear" : "archivos sin commitear"} del repo principal al worktree: ${terminalSafe(carried.slice(0, 10).join(", "))}${carried.length > 10 ? "…" : ""}. En el repo principal ya no están; si quedan en el worktree, entran en el commit y el PR del flujo.` : ""].filter(Boolean).join("\n"), carried.length ? "warning" : "info");
 }
 
 async function advance(session: FlowSession, ctx: ExtensionContext, signal: AbortSignal): Promise<void> {
@@ -126,7 +126,7 @@ async function confirm(session: FlowSession, ctx: ExtensionContext, step: string
 		signal.throwIfAborted();
 		if (choice === "Seguir") return true;
 		if (choice === "Comentar") {
-			const text = (await ctx.ui.input("Tu indicación para el step", "Ej.: sí, pero sin tocar la API", { signal }))?.trim();
+			const text = (await ctx.ui.input("Tu indicación para el step (también va en el cuerpo del PR)", "Ej.: sí, pero sin tocar la API", { signal }))?.trim();
 			signal.throwIfAborted();
 			if (!text) continue;
 			await session.save((s) => { s.indications.push({ at: session.now(), step, text: text.slice(0, 8000), delivered: false }); });
@@ -145,13 +145,15 @@ async function implementation(session: FlowSession, ctx: ExtensionContext, step:
 		if (!step.settings.auto && !await confirm(session, ctx, "implementation", `Implementación · issue #${state.issue.number}\n${state.issue.title}\n¿Implemento el pedido?`, ["Seguir", "Comentar", "Pausar"], signal)) return;
 		session.hostBusy = true;
 		const checkout = { root: state.worktree, commonDir: state.commonDir }, deps = { ...session.gates, now: session.now, onCommand: (command: string, owner?: string) => ctx.ui.setStatus("omi-flow", `Flow #${state.issue.number} · ${owner ? `esperando turno de checks (${owner})` : command}`) };
+		const git = { runner: session.runner, signal }, before = await changedFiles(git, state.worktree);
 		// Un comando cortado devuelve su corrida en vez de fallar: un stop no es un setup en rojo.
 		const setup = await runCommands(checkout, step.settings.setup ?? [], "setup", signal, deps);
 		signal.throwIfAborted();
 		if (!green(setup)) { await session.pause(ctx, `El setup falló:\n${runLines(setup).join("\n")}\n${setup.at(-1)?.output.slice(-1500) ?? ""}`); return; }
 		const baseline = await runCommands(checkout, step.settings.gates ?? [], "gate", signal, deps);
 		signal.throwIfAborted();
-		state = await session.save((s) => { s.stage = "working"; s.attempts = 0; s.baseline = baseline; });
+		const artifacts = (await changedFiles(git, state.worktree)).filter((file) => !before.includes(file)).slice(0, 2000);
+		state = await session.save((s) => { s.stage = "working"; s.attempts = 0; s.baseline = baseline; s.artifacts = artifacts; });
 		session.hostBusy = false;
 	}
 	const model = await session.enterImplementer(ctx);
@@ -168,11 +170,12 @@ async function openPullRequest(session: FlowSession, ctx: ExtensionContext, step
 	let state = session.current();
 	const commit = state.commit;
 	if (!commit) { await session.pause(ctx, "No hay un commit de implementation para publicar"); return false; }
-	if (!step.settings.auto && !await confirm(session, ctx, "pr", `PR draft · issue #${state.issue.number}\nGates en verde · ${commit.sha.slice(0, 7)} ${commit.message}\n¿Abro el PR draft?`, ["Seguir", "Pausar"], signal)) return false;
+	const told = state.indications.filter((i) => i.step === "implementation").length;
+	const mentions = told ? `\nEl cuerpo incluye ${told === 1 ? "tu indicación" : `tus ${told} indicaciones`}.` : "";
+	if (!step.settings.auto && !await confirm(session, ctx, "pr", `PR draft · issue #${state.issue.number}\nGates en verde · ${commit.sha.slice(0, 7)} ${terminalSafe(commit.message)}${mentions}\n¿Abro el PR draft?`, ["Seguir", "Pausar"], signal)) return false;
 	session.hostBusy = true;
 	const git = { runner: session.runner, signal };
 	await assertBranch(git, state.worktree, state.branch);
-	if ((await changedFiles(git, state.worktree)).length) { await session.pause(ctx, "El worktree tiene cambios sin commitear: commitealos o descartalos y seguí con /omi-flow"); return false; }
 	const head = await headOf(git, state.worktree);
 	if (head !== commit.sha) { await session.pause(ctx, `El worktree avanzó a ${head.slice(0, 12)} después de que pasaron los gates sobre ${commit.sha.slice(0, 12)}. Volvé a ese commit y seguí con /omi-flow.`); return false; }
 	ctx.ui.setStatus("omi-flow", `Flow #${state.issue.number} · pr · publicando`);

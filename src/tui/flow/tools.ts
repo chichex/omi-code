@@ -3,7 +3,7 @@
 import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { failureOutput, green, runCommands, runLines } from "../../flow/gates.ts";
-import { commitAll, headOf, readDiff, readLog, readStatus } from "../../flow/git.ts";
+import { changedFiles, commitPaths, headOf, readDiff, readLog, readStatus } from "../../flow/git.ts";
 import { moveOn, stepOf } from "../../flow/steps.ts";
 import type { FlowSession } from "./session.ts";
 
@@ -51,13 +51,17 @@ export function registerFlowTools(pi: ExtensionAPI, session: FlowSession): void 
 	});
 	pi.registerTool({
 		name: "omi_flow_done", label: "Flow: cerrar el step", defaultActive: false, executionMode: "sequential",
-		description: "Cierra implementation. OMI corre los gates: si pasan, commitea todo el worktree con tu mensaje y el flujo sigue al PR; si no, gasta un intento y te devuelve la salida. message: commit convencional de una línea (feat: …, fix: …), que también titula el PR. summary: qué cambia y por qué, para el cuerpo del PR.",
+		description: "Cierra implementation. OMI corre los gates: si pasan, commitea lo que cambiaste (no lo que dejen los gates) con tu mensaje y el flujo sigue al PR; si no, gasta un intento y te devuelve la salida. message: commit convencional de una línea (feat: …, fix: …), que también titula el PR. summary: qué cambia y por qué, para el cuerpo del PR.",
 		promptSnippet: "Cerrar implementation: OMI corre los gates, commitea y sigue",
 		parameters: Type.Object({ message: Type.String({ maxLength: 200 }), summary: Type.String({ maxLength: 8000 }) }, { additionalProperties: false }),
 		async execute(_id, input, signal, _update, ctx) {
 			const { state, settings, checkout, git } = implementing(session);
 			const message = input.message.trim(), max = settings.max_attempts ?? 3;
 			if (!CONVENTIONAL.test(message) || message.includes("\n")) throw new Error("message tiene que ser un commit convencional de una línea: tipo(scope)?: resumen, con tipo feat, fix, refactor, test, docs, style, chore, ci, build, perf o revert.");
+			const g = { ...git, ...(signal ? { signal } : {}) };
+			// Lo que cambió el Implementador, antes de que los gates dejen artefactos (coverage, builds) que nadie revisó.
+			const artifacts = new Set(state.artifacts ?? []);
+			const changed = (await changedFiles(g, state.worktree)).filter((file) => !artifacts.has(file));
 			const runs = await runCommands(checkout, settings.gates ?? [], "gate", signal ?? new AbortController().signal, { ...session.gates, now: session.now });
 			// Cortar los gates no es un cierre en rojo: no gasta un intento.
 			if (signal?.aborted) throw new Error("Se cortaron los gates: no cuenta como intento.");
@@ -70,10 +74,10 @@ export function registerFlowTools(pi: ExtensionAPI, session: FlowSession): void 
 				await session.pause(ctx, `Los gates siguen en rojo después de ${max} intentos:\n${runLines(runs, state.baseline).join("\n")}`);
 				return { content: [{ type: "text", text: `${report}\n\nSe agotaron los intentos: el flujo quedó pausado para la persona.` }], details: undefined, isError: true, terminate: true };
 			}
-			const g = { ...git, ...(signal ? { signal } : {}) };
+			const leftovers = (await changedFiles(g, state.worktree)).filter((file) => !changed.includes(file) && !artifacts.has(file));
 			let sha: string;
 			// Un commit que no sale es un problema de Git o del worktree, no del cambio: el flujo se pausa con el motivo.
-			try { sha = await commitAll(g, state.worktree, state.branch, message) ?? await headOf(g, state.worktree); }
+			try { sha = await commitPaths(g, state.worktree, state.branch, message, changed) ?? await headOf(g, state.worktree); }
 			catch (error) {
 				session.yielded = true;
 				await session.pause(ctx, `Los gates pasan pero OMI no pudo commitear: ${error instanceof Error ? error.message : String(error)}`);
@@ -83,7 +87,8 @@ export function registerFlowTools(pi: ExtensionAPI, session: FlowSession): void 
 			const config = session.config(state);
 			await session.save((s) => { s.gates = runs; s.commit = { sha, message, summary: input.summary.trim().slice(0, 8000) }; moveOn(s, config); });
 			session.yielded = true;
-			return { content: [{ type: "text", text: `Gates en verde${runs.length ? ` (${runs.length})` : ""}. OMI commiteó ${sha.slice(0, 7)} · ${message}. El flujo sigue sin vos: terminá el turno.` }], details: undefined, terminate: true };
+			const left = leftovers.length ? ` No entraron en el commit ${leftovers.length === 1 ? "un archivo que dejaron" : `${leftovers.length} archivos que dejaron`} los gates: ${leftovers.slice(0, 10).join(", ")}${leftovers.length > 10 ? "…" : ""}.` : "";
+			return { content: [{ type: "text", text: `Gates en verde${runs.length ? ` (${runs.length})` : ""}. OMI commiteó ${sha.slice(0, 7)} · ${message}.${left} El flujo sigue sin vos: terminá el turno.` }], details: undefined, terminate: true };
 		},
 	});
 }

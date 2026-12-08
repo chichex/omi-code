@@ -10,6 +10,7 @@ import { processRunner, type Runner } from "../../core/exec.ts";
 import { defaultFlowConfig, parseFlowConfig, type FlowConfig } from "../../flow/config.ts";
 import type { GateDeps } from "../../flow/gates.ts";
 import { processAlive, readFlowState, updateFlowState, type FlowState } from "../../flow/state.ts";
+import { terminalSafe } from "../../flow/terminal.ts";
 import type { DevelopmentProfiles } from "../development-profile-selection.ts";
 import { HeldLoadout } from "./loadout.ts";
 import { ImplementerModel } from "./model.ts";
@@ -132,7 +133,7 @@ export class FlowSession {
 		await this.leaveImplementer(ctx);
 		if (!this.state) return;
 		await this.save((s) => { if (s.status !== "done") { s.status = "paused"; s.reason = reason.slice(0, 4000); delete s.owner; } });
-		if (this.alive) ctx.ui.notify(`Flujo #${this.current().issue.number} pausado: ${reason}\nSeguí con /omi-flow · /omi-flow stop vuelve al repo principal.`, "warning");
+		if (this.alive) ctx.ui.notify(`Flujo #${this.current().issue.number} pausado: ${terminalSafe(reason)}\nSeguí con /omi-flow · /omi-flow stop vuelve al repo principal.`, "warning");
 	}
 
 	/** El turno pasa al Implementador: sus tools, su modelo y nada más. */
