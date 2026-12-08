@@ -1,5 +1,5 @@
-// `omi init`: vincula el repo. Flags en la CLI, preguntas sólo si hay un humano. El proceso de desarrollo
-// (Review, Land, Ship y el resto) se configura en la TUI con /omi-foundations: la CLI no importa Pi, la TUI ni la KB.
+// `omi init`: vincula el repo. Flags en la CLI, preguntas sólo si hay un humano. No configura el proceso de
+// desarrollo: la CLI no importa Pi, la TUI ni la KB.
 
 import { basename } from "node:path";
 import { EXIT_OK, UsageError } from "../../core/errors.ts";
@@ -35,7 +35,7 @@ async function orAsk(value: string | undefined, question: string, fallback: stri
 }
 
 export async function initCommand(args: string[], io: Io): Promise<number> {
-	if (args.includes("--development")) throw new UsageError("`omi init --development` ya no existe", "configurá el proceso de desarrollo en la TUI con /omi-foundations");
+	if (args.includes("--development")) throw new UsageError("`omi init --development` ya no existe", "omi init sólo vincula el proyecto y sus services");
 	const { values } = parseFlags(args, {
 		org: { type: "string" },
 		project: { type: "string" },

@@ -14,6 +14,11 @@ export const PROFILE_ROW_LABELS: Record<ProfileRow, string> = {
 	orchestrator: "Orquestador", classify: "Clasificar", explore: "Explorar", plan: "Planificar", implement: "Implementar", verify: "Verificar", reviewLocal: "Review local",
 };
 export const PROFILE_ROWS = Object.keys(PROFILE_ROW_LABELS) as ProfileRow[];
+/** Una fila de la tabla: su clave de texto (`orchestrator`, `implementer`, `pr.security`) y cómo se llama en pantalla. */
+export interface ProfileRowDef { key: string; label: string }
+export const ORCHESTRATOR_ROW: ProfileRowDef = { key: "orchestrator", label: PROFILE_ROW_LABELS.orchestrator };
+/** Las filas del harness viejo, atadas a sus fases. Se van con él. */
+export const LEGACY_PROFILE_ROWS: readonly ProfileRowDef[] = PROFILE_ROWS.map((key) => ({ key, label: PROFILE_ROW_LABELS[key] }));
 export const PROFILE_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ProfileThinking = typeof PROFILE_THINKING_LEVELS[number];
 const PHASE_STAGES: Record<Phase, ProfileStage | undefined> = {
@@ -39,10 +44,12 @@ const Cell = Type.Object({ ...ModelId.properties, thinking: Type.Optional(Thinki
 export type ProfileCell = Static<typeof Cell>;
 // Si los niveles y el esquema se separan, esto deja de compilar.
 PROFILE_THINKING_LEVELS satisfies readonly Static<typeof Thinking>[];
-const Models = Type.Object({
-	classify: Type.Optional(Cell), explore: Type.Optional(Cell), plan: Type.Optional(Cell),
-	implement: Type.Optional(Cell), verify: Type.Optional(Cell), reviewLocal: Type.Optional(Cell),
-}, { additionalProperties: false });
+/** La clave de una fila, en texto: un rol (`implementer`), un step (`smoke`) o un lente de un step (`pr.security`).
+ * Van en lower_snake_case; `reviewLocal` es la única del formato anterior que no lo cumple. `orchestrator` no va acá:
+ * es el modelo del chat y tiene su propio campo. */
+export const PROFILE_ROW_KEY = "^(?!orchestrator$)(?:reviewLocal|[a-z][a-z0-9_]{0,63}(?:\\.[a-z][a-z0-9_]{0,63})?)$";
+// Lo elegido en una fila que hoy no se muestra queda guardado: la tabla y los pasos que la usen la vuelven a leer.
+const Models = Type.Record(Type.String({ pattern: PROFILE_ROW_KEY }), Cell, { additionalProperties: false, maxProperties: 64 });
 // `orchestrator` es opcional y `version` sigue en 1: las selecciones fijadas no tienen versión y se leen igual que antes.
 const Profile = Type.Object({ name: Name, orchestrator: Type.Optional(Cell), models: Models }, { additionalProperties: false });
 export type ModelProfile = Static<typeof Profile>;
@@ -60,7 +67,7 @@ const validProfileText = ({ name, orchestrator, models }: ModelProfile): boolean
 	isProfileName(name) && [orchestrator, ...Object.values(models)].every(m => !m || visible(m.id));
 /** Un identificador de catálogo que el formato local de perfiles admite. */
 export const isProfileModelId = (provider: string, id: string): boolean => Value.Check(ModelId, { provider, id }) && visible(id);
-export const profileCell = (profile: ModelProfile, row: ProfileRow): ProfileCell | undefined => row === "orchestrator" ? profile.orchestrator : profile.models[row];
+export const profileCell = (profile: ModelProfile, row: string): ProfileCell | undefined => row === "orchestrator" ? profile.orchestrator : profile.models[row];
 
 export function parseProfileCatalog(value: unknown): ProfileCatalog {
 	if (!Value.Check(Catalog, value) || !value.profiles.every(validProfileText)) {

@@ -1,7 +1,7 @@
-// Contrato entre el harness (que lee y escribe los perfiles locales) y la pestaña OMI. No hace I/O ni importa Pi:
-// la vista sólo consume el último snapshot publicado para su sessionFile y pide abrir el editor por el bus.
+// Contrato entre la extensión de perfiles (que lee y escribe los perfiles locales) y la pestaña OMI. No hace I/O ni
+// importa Pi: la vista sólo consume el último snapshot publicado para su sessionFile y pide abrir el editor por el bus.
 import { resolve } from "node:path";
-import type { ProfileCatalog, ProfileSelection } from "../harness/model-profiles.ts";
+import type { ProfileCatalog, ProfileRowDef, ProfileSelection } from "../harness/model-profiles.ts";
 
 /** El harness publicó un snapshot nuevo para `{ sessionFile }`; la vista debe volver a renderizar. */
 export const PROFILE_EVENT = "omi:profiles";
@@ -34,7 +34,10 @@ export interface ProfileSessionSnapshot { explicit: string | undefined; effectiv
 /** Snapshot puro por sesión. */
 export interface ProfileSnapshot {
 	catalog: ProfileCatalog;
+	/** Las filas que muestran la subvista y la tabla, en orden. */
+	rows: readonly ProfileRowDef[];
 	session: ProfileSessionSnapshot;
+	/** undefined: no hay un trabajo con perfil fijado, y la subvista no lo nombra. */
 	work: ProfileWorkSnapshot | undefined;
 }
 

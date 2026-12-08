@@ -5,7 +5,7 @@ import type { CustomEditor, KeybindingsManager, Theme } from "@earendil-works/pi
 import { HStack, ScrollView, VStack, wrapTextWithAnsi, type Component, type Container, type TUI } from "@earendil-works/pi-tui";
 import { Lines, PaintedDocument } from "./components.ts";
 import { workspaceName, type GitSnapshot } from "./data.ts";
-import { workspaceTabs, type WorkspaceView } from "./navigation.ts";
+import { WORKSPACE_VIEWS, workspaceTabs, type WorkspaceView } from "./navigation.ts";
 import { align, fit, surface, text } from "./presentation.ts";
 import { footerStatus, type BranchPullRequest, type FooterStatus } from "./pull-request.ts";
 import { reasoningDots } from "./indicators.ts";
@@ -56,7 +56,7 @@ interface FooterActions { openPr: (pr: BranchPullRequest) => Promise<void>; open
 function statusAt(snapshot: FooterSnapshot, width: number): FooterStatus {
 	const { theme: t, state, blocked, git, context, sidebar, extra, pr, prStale } = snapshot;
 	const left = ` ${t.fg(blocked ? "warning" : "success", "●")} ${text(state)} · ${text(workspaceName(git))}${git ? ` · ${text(git.branch)}` : ""}`;
-	const hint = sidebar ? extra || "Ctrl 1–6 vistas · /omi" : `Contexto ${context.label}${context.percent === undefined ? "" : ` · ${context.percent.toFixed(0)}%`}`;
+	const hint = sidebar ? extra || `Ctrl 1–${WORKSPACE_VIEWS.length} vistas · /omi` : `Contexto ${context.label}${context.percent === undefined ? "" : ` · ${context.percent.toFixed(0)}%`}`;
 	return footerStatus(t, left, hint, width, pr, prStale);
 }
 export function workspaceFooter(snapshot: (width: number) => FooterSnapshot, actions: FooterActions): Component {

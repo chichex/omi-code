@@ -18,16 +18,12 @@ import { profilesFocus, profilesViewLines } from "./profiles-view.ts";
 import { WORKSPACE_VIEWS, type WorkspaceView } from "./navigation.ts";
 import { ACTION_GROUPS, readActionRuns, type ActionGroup, type ActionState } from "./github-actions.ts";
 import { workspaceSidebar } from "./sidebar.ts";
-import { WorkflowProgressMonitor, workflowProgressDetail, workflowProgressView } from "./workflow-progress.ts";
 import { GithubInspector } from "./github-inspector.ts";
 import { consumeSubagentEvent, SubagentMonitor } from "./subagents.ts";
 import { SubagentIndicator } from "./subagent-indicator.ts";
 import { readBranchPullRequest, type BranchPullRequest } from "./pull-request.ts";
 import { restoreIssueTriage, type IssueTriageState } from "./issue-triage.ts";
-import { discoverLegacyPreparations, loadIssuePreparations, rememberIssueSession, type IssuePreparationEntry } from "./issue-registry.ts";
-import { developmentOffline, holdSessionSwitch, requestDevelopmentBegin, sessionSwitchOwner } from "../development-tickets.ts";
-import { sessionFoundationsPin } from "../development-foundations.ts";
-import { CONFIG_EVENT, CONFIG_REFRESH_EVENT, sessionConfigView } from "../development-config-view.ts";
+import { holdSessionSwitch, sessionSwitchOwner } from "../development-tickets.ts";
 import { PROFILE_EDIT_EVENT, PROFILE_EVENT, PROFILE_FAVORITES_EVENT, PROFILE_REFRESH_EVENT, profileFavorites, profileViewError, sessionProfileView } from "../development-profile-view.ts";
 import { preparePrincipalSession, PrincipalSessionBusyError } from "./main-workspace.ts";
 
@@ -45,7 +41,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 		let view: View = "chat"; let working = false; let blocked = false; let activity = "Listo";
 		const runningTools = new Map<string, string>();
 		const subagents = new SubagentMonitor(); let unsubscribeSubagents: (() => void) | undefined;
-		const workflow = new WorkflowProgressMonitor(); let unsubscribeWorkflow: (() => void) | undefined; let unsubscribeConfig: (() => void) | undefined; let unsubscribeProfiles: (() => void) | undefined; let unsubscribeFavorites: (() => void) | undefined;
+		let unsubscribeProfiles: (() => void) | undefined; let unsubscribeFavorites: (() => void) | undefined;
 		let git: GitSnapshot | undefined; let gitError = false; let resources: Resources | undefined;
 		const github: Record<GithubView, GithubList> = { issues: emptyGithubList(), prs: emptyGithubList() };
 		let actions: Record<ActionGroup, ActionState> = { reviews: {}, releases: {} };
@@ -53,10 +49,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 		let openingBranchPr = false;
 		let infoPrompt = false; let mainBusy = false;
 		let issueTriage: IssueTriageState | undefined;
-		let preparations = new Map<number, IssuePreparationEntry>(); let preparationsError: string | undefined;
-		let preparationsRepo: string | undefined; let legacyScanned = false; let sessionRemembered = false;
-		let legacyPreparations = new Map<number, IssuePreparationEntry>();
-		let issueSessionTask: Promise<void> | undefined; let mainSessionTask: Promise<unknown> | undefined;
+		let mainSessionTask: Promise<unknown> | undefined;
 		let environments: EnvironmentStatus[] = []; let services: string[] = []; let project: string | undefined; let envError: string | undefined; let envAt: number | undefined;
 		let localBusy = false; let remoteBusy = false; let timer: ReturnType<typeof setInterval> | undefined;
 		let lastRemote = 0; let selectedFile = 0; let diff: string | undefined; let diffLoading = false; let diffRequest = 0; let openedFile: ChangedFile | undefined;
@@ -128,26 +121,6 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 				(async () => { try { const value = await readGit(ctx.cwd, controller.signal); if (active) { const before = gitIdentity(); git = value; gitError = false; /* La selección y el diff se reinician junto con la lista nueva, no cuando termina el resto de la lectura. */ if (before !== gitIdentity()) { diffRequest++; diffLoading = false; diff = undefined; openedFile = undefined; selectedFile = 0; } } } catch { if (active) gitError = true; } })(),
 				(async () => { try { const value = await sampleResources(ctx.cwd, controller.signal); if (active) resources = value; } catch { /* conservar última muestra, nunca inventar ceros */ } })(),
 			]);
-			if (active) {
-				const snapshot = git;
-				if (preparationsRepo !== snapshot?.commonDir) { preparations = new Map(); preparationsError = undefined; preparationsRepo = snapshot?.commonDir; legacyScanned = false; legacyPreparations = new Map(); }
-				if (snapshot) {
-					try {
-						const sessionFile = ctx.sessionManager.getSessionFile?.();
-						if (!sessionRemembered && issueTriage && sessionFile && ctx.isProjectTrusted()) {
-							try { issueSessionTask = rememberIssueSession(snapshot, issueTriage, sessionFile, controller.signal); await issueSessionTask; }
-							catch (error) { if (active) ctx.ui.notify(text(error instanceof Error ? error.message : "No se pudo vincular la sesión del issue activo"), "warning"); }
-							finally { issueSessionTask = undefined; sessionRemembered = true; }
-						}
-						const saved = await loadIssuePreparations(snapshot);
-						if (!legacyScanned && ctx.isProjectTrusted()) {
-							legacyPreparations = await discoverLegacyPreparations(snapshot, saved, parsed.sessionDir, controller.signal); legacyScanned = true;
-						}
-						for (const [number, entry] of legacyPreparations) if (!saved.has(number)) saved.set(number, entry);
-						if (active) { preparations = saved; preparationsError = undefined; }
-					} catch { if (active) preparationsError = "Registro local no disponible; no se inicia otro trabajo hasta poder leerlo."; }
-				}
-			}
 			localBusy = false;
 			if (active && previousIdentity !== gitIdentity()) { github.issues = emptyGithubList(); github.prs = emptyGithubList(); actions = { reviews: {}, releases: {} }; branchPr = undefined; branchPrError = undefined; environments = []; services = []; envAt = undefined; envError = undefined; project = undefined; issuesPane.offset = 0; prsPane.offset = 0; }
 			changed();
@@ -179,7 +152,6 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			} finally { openingBranchPr = false; }
 		}
 		async function showActions(): Promise<void> { await info(actionsDetail(actions)); }
-		async function showProgress(): Promise<void> { await info({ title: "Progreso de desarrollo", content: workflowProgressDetail(gitError ? undefined : workflow.current(ctx.cwd, git)), options: { color: "accent", subtitle: "Desarrollo · estado observado hasta PR draft" } }); }
 		async function showResources(): Promise<void> { await info(resourcesDetail(resources)); }
 		async function showSubagents(args = ""): Promise<void> {
 			if (!active) return;
@@ -219,23 +191,10 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 				if (active && hidden) { prefs.hiddenSections = hidden; changed(); await save(); }
 			} finally { finishModal = undefined; infoPrompt = false; }
 		}
-		// El mismo pedido que Enter en Issues: el harness pide el sí, prepara y cambia de sesión.
-		function workOnSelectedIssue(): void {
-			const number = github.issues.items?.[github.issues.selected]?.number; const sessionFile = ctx.sessionManager.getSessionFile();
-			if (number === undefined) { ctx.ui.notify("Abrí Issues y seleccioná un issue cargado.", "warning"); return; }
-			if (!sessionFile) { ctx.ui.notify("El trabajo requiere una sesión persistente. Volvé a abrir OMI sin --no-session.", "warning"); return; }
-			switchView("chat"); requestDevelopmentBegin(pi, sessionFile, { issue: number });
-		}
-		// La configuración es del harness, que tiene el pin, la KB y la sesión: se le despacha /omi-foundations.
-		function editFoundations(): void {
-			if (!ctx.isIdle() || ctx.hasPendingMessages()) { ctx.ui.notify("Esperá a que termine el turno antes de configurar.", "warning"); return; }
-			pi.sendUserMessage("/omi-foundations", { expandPromptTemplates: true });
-		}
 		async function palette(): Promise<void> {
 			if (!active || finishModal) return;
 			const actions: [string, () => void | Promise<void>][] = [...WORKSPACE_VIEWS.map((item): [string, () => void] => [item.label, () => switchView(item.id)]),
-				["Progreso de desarrollo", showProgress], ["Foundations", editFoundations], ["PR de la rama actual", showBranchPr], ["GitHub Actions", showActions], ["Subagentes", showSubagents], ["Perfiles de modelos", openProfiles], ["Ventana de contexto", showContext], ["Ubicación / worktree", showWorkspace], ["Recursos del equipo", showResources], ["Mostrar / ocultar lateral", toggleSidebar], ["Personalizar lateral", customizeSidebar], ["Alternar detalle de herramientas", () => { ctx.ui.setToolsExpanded(!ctx.ui.getToolsExpanded()); }], ["Actualizar datos", () => { void refreshLocal(); void refreshRemote(); }],
-				["Trabajar en el issue seleccionado", workOnSelectedIssue]];
+				["PR de la rama actual", showBranchPr], ["GitHub Actions", showActions], ["Subagentes", showSubagents], ["Perfiles de modelos", openProfiles], ["Ventana de contexto", showContext], ["Ubicación / worktree", showWorkspace], ["Recursos del equipo", showResources], ["Mostrar / ocultar lateral", toggleSidebar], ["Personalizar lateral", customizeSidebar], ["Alternar detalle de herramientas", () => { ctx.ui.setToolsExpanded(!ctx.ui.getToolsExpanded()); }], ["Actualizar datos", () => { void refreshLocal(); void refreshRemote(); }]];
 			if (git?.linked) actions.splice(WORKSPACE_VIEWS.length, 0, ["Volver al repo principal", () => pi.sendUserMessage("/omi-main", { expandPromptTemplates: true })]);
 			let selected: string | undefined;
 			try {
@@ -247,14 +206,15 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			if (active) await actions.find(([label]) => label === selected)?.[1]();
 		}
 		const header = workspaceHeader(() => ({ theme: theme(), cwd: ctx.cwd, git, view: view === "profiles" ? "omi" : view }), { palette, switchView });
-		const sidebarFrame = (width: number) => workspaceSidebar({ theme: theme(), cwd: ctx.cwd, height: Math.max(1, rows() - 6), git, gitError, resources, actions, project, envAt, envError, context: contextState(), issueTriage, subagents, workflowProgress: gitError ? undefined : workflow.current(ctx.cwd, git), hiddenSections: prefs.hiddenSections, model: ctx.model, thinking: ctx.thinkingLevel ?? "off", session }, width);
+		const sidebarFrame = (width: number) => workspaceSidebar({ theme: theme(), cwd: ctx.cwd, height: Math.max(1, rows() - 6), git, gitError, resources, actions, project, envAt, envError, context: contextState(), issueTriage, subagents, hiddenSections: prefs.hiddenSections, model: ctx.model, thinking: ctx.thinkingLevel ?? "off", session }, width);
 		const sidebar = new Lines((width) => sidebarFrame(width).lines, (event) => {
 			if (event.type !== "click") return;
 			const target = sidebarFrame(event.width).targets.get(event.y);
 			if (target === "resources") void showResources(); else if (target === "context") void showContext();
 			else if (target === "workspace") void showWorkspace(); else if (target === "actions") void showActions();
-			else if (target === "subagents") void showSubagents(); else if (target === "progress") void showProgress(); else if (target === "model") void openProfiles();
-			else if (target === "sidebar-settings") void customizeSidebar(); else if (target) switchView(target);
+			else if (target === "subagents") void showSubagents(); else if (target === "model") void openProfiles();
+			// «progress» sólo lo dibujaba el progreso del harness, que ya no se carga.
+			else if (target === "sidebar-settings") void customizeSidebar(); else if (target && target !== "progress") switchView(target);
 			return { handled: true };
 		});
 		async function openChange(): Promise<void> {
@@ -291,17 +251,17 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			}
 			return false;
 		}, changed, changesRows, () => changesPinnedRows(changesSnapshot()));
-		const githubInspector = new GithubInspector({ state: () => ({ ctx, git, github, view: view === "profiles" ? "omi" : view, preparations, preparationsError }), active: () => active,
-			gitIdentity, changed, modalBusy: () => !!finishModal, signal: controller.signal, offline: parsed.offline, pi, info, onBegin: () => switchView("chat"), canBegin: !developmentOffline(args, io.env) });
+		const githubInspector = new GithubInspector({ state: () => ({ ctx, git, github, view: view === "profiles" ? "omi" : view }), active: () => active,
+			gitIdentity, changed, modalBusy: () => !!finishModal, signal: controller.signal, offline: parsed.offline, info });
 		const showGithubDetail = (kind: GithubView): Promise<void> => githubInspector.show(kind);
 		function githubPane(kind: GithubView): ReadView {
 			const pane = new ReadView((width) => {
 				const state = github[kind];
 				state.selected = Math.max(0, Math.min(state.selected, (state.items?.length ?? 1) - 1));
-				return githubViewLines(theme(), { kind, state, hasGit: !!git, remoteBusy, preparations, preparationsError, detailBusy: githubInspector.busy, now: Date.now() }, width);
+				return githubViewLines(theme(), { kind, state, hasGit: !!git, remoteBusy, detailBusy: githubInspector.busy, now: Date.now() }, width);
 			}, (data) => {
 				if (matchesKey(data, "escape")) { switchView("chat"); return true; }
-				if (data === "r") { if (kind === "issues") { legacyScanned = false; void refreshLocal(); } void refreshRemote(); return true; }
+				if (data === "r") { void refreshRemote(); return true; }
 				if (matchesKey(data, "return")) { void showGithubDetail(kind); return true; }
 				const state = github[kind]; const page = Math.max(1, rows() - 11);
 				const move = matchesKey(data, "up") ? -1 : matchesKey(data, "down") ? 1 : matchesKey(data, "pageUp") ? -page : matchesKey(data, "pageDown") ? page : 0;
@@ -342,12 +302,10 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			} finally { mainSessionTask = undefined; mainBusy = false; release(); changed(); }
 		}
 		pi.registerCommand("omi-main", { description: "Volver del worktree al repo principal y retomar su sesión, sin cambiar ramas", handler: returnToPrincipal });
-		// Foundations, lifecycle y lo que falta los publica el harness (otra extensión): la vista sólo los lee.
-		const omiSnapshot = () => { const file = ctx.sessionManager.getSessionFile(); return { project, services, environments, error: envError, at: envAt, now: Date.now(), session: !!file, pin: file ? sessionFoundationsPin(file) : undefined, config: file ? sessionConfigView(file) : undefined }; };
+		const omiSnapshot = () => ({ project, services, environments, error: envError, at: envAt, now: Date.now() });
 		const omiPane = new ReadView((width) => omiViewLines(theme(), omiSnapshot(), width), (data) => {
 			if (matchesKey(data, "escape")) { switchView("chat"); return true; }
-			if (data === "r") { void refreshRemote(); const file = ctx.sessionManager.getSessionFile(); if (file) { pi.events.emit(CONFIG_REFRESH_EVENT, { sessionFile: file }); pi.events.emit(PROFILE_REFRESH_EVENT, { sessionFile: file }); } return true; }
-			if (data === "f") { editFoundations(); return true; }
+			if (data === "r") { void refreshRemote(); const file = ctx.sessionManager.getSessionFile(); if (file) pi.events.emit(PROFILE_REFRESH_EVENT, { sessionFile: file }); return true; }
 			return false;
 		}, changed, () => rows() - 6);
 		// Cuál perfil se ve cuando no entran todos; undefined: el de la sesión. Sólo cambia lo que se muestra, nunca una selección.
@@ -363,12 +321,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			if (matchesKey(data, "return")) { void openProfiles(); return true; }
 			return false;
 		}, changed, () => rows() - 6);
-		const progressPane = new ReadView(width => workflowProgressView(theme(), gitError ? undefined : workflow.current(ctx.cwd, git), width), data => {
-			if (matchesKey(data, "escape")) { switchView("chat"); return true; }
-			if (matchesKey(data, "end")) { progressPane.offset = Number.MAX_SAFE_INTEGER; changed(); return true; }
-			return false;
-		}, changed, () => rows() - 6);
-		const readPanes: Record<Exclude<View, "chat">, ReadView> = { issues: issuesPane, prs: prsPane, changes: changesPane, omi: omiPane, profiles: profilesPane, workflow: progressPane };
+		const readPanes: Record<Exclude<View, "chat">, ReadView> = { issues: issuesPane, prs: prsPane, changes: changesPane, omi: omiPane, profiles: profilesPane };
 
 		const welcome = workspaceWelcome(() => ({ theme: theme(), cwd: ctx.cwd, git, modelShortcut, visible: !working && !ctx.sessionManager.getBranch().some((entry) => entry.type === "message") }), { palette, openProfiles, switchView });
 		function buildRoot(): void {
@@ -383,7 +336,6 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			["omi", "Paleta de comandos de OMI", palette], ["omi-model", "Perfiles de modelos: el modelo de la sesión es el orquestador de su perfil", openProfiles],
 			["omi-workspace", "Ubicación y worktree", showWorkspace], ["omi-resources", "CPU, RAM y disco del host", showResources],
 			["omi-actions", "Claude reviews y releases de GitHub Actions", showActions],
-			["omi-progress", "Progreso del desarrollo hasta PR draft", showProgress],
 			["omi-pr", "Enlace al PR de la rama actual", showBranchPr],
 			["omi-context", "Ventana de contexto", showContext], ["omi-sidebar", "Mostrar / ocultar lateral", toggleSidebar], ["omi-output", "Alternar detalle de herramientas", () => { ctx.ui.setToolsExpanded(!ctx.ui.getToolsExpanded()); }],
 			["omi-sidebar-settings", "Elegir los bloques visibles de la lateral", customizeSidebar],
@@ -397,10 +349,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			ctx = context; prefs = await loadWorkspacePreferences(io.homeDir); session = sessionStats(ctx.sessionManager.getBranch()); active = true;
 			unsubscribeSubagents?.(); subagents.clear(); subagentIndicator.dispose();
 			ctx.ui.setWidget("omi-subagents-activity", () => subagentIndicator);
-			unsubscribeWorkflow?.(); workflow.clear();
-			unsubscribeWorkflow = pi.events.on("omi:workflow", (event) => { if (active && workflow.consume(event)) { if (!workflow.current(ctx.cwd, git)) progressPane.offset = 0; changed(); } });
 			unsubscribeSubagents = pi.events.on("omi:subagents", (event) => { if (active && consumeSubagentEvent(subagents, event)) { subagentIndicator.sync(); changed(); } });
-			unsubscribeConfig?.(); unsubscribeConfig = pi.events.on(CONFIG_EVENT, () => { if (active) changed(); });
 			unsubscribeProfiles?.(); unsubscribeProfiles = pi.events.on(PROFILE_EVENT, () => { if (active) changed(); });
 			// La tabla de perfiles (del harness) devuelve los favoritos del selector: los guarda quien es dueño de las preferencias.
 			unsubscribeFavorites?.(); unsubscribeFavorites = pi.events.on(PROFILE_FAVORITES_EVENT, (event) => { const favorites = profileFavorites(event, ctx.sessionManager.getSessionFile()); if (active && favorites) { prefs.favorites = favorites; void save(); } });
@@ -447,7 +396,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			working = !ctx.isIdle();
 			timer = setInterval(() => { void refreshLocal(); }, 3000); timer.unref(); if (parsed.offline || !ctx.isProjectTrusted()) void refreshRemote(); void refreshLocal(); changed();
 		});
-		pi.on("session_shutdown", async () => { active = false; unsubscribeWorkflow?.(); unsubscribeWorkflow = undefined; workflow.clear(); unsubscribeSubagents?.(); unsubscribeSubagents = undefined; unsubscribeConfig?.(); unsubscribeConfig = undefined; unsubscribeProfiles?.(); unsubscribeProfiles = undefined; unsubscribeFavorites?.(); unsubscribeFavorites = undefined; subagents.clear(); subagentIndicator.dispose(); if (ctx?.mode === "tui") ctx.ui.setWidget("omi-subagents-activity", undefined); controller.abort(); if (timer) clearInterval(timer); unsubscribeInput?.(); finishModal?.(); finishModal = undefined; if (tui && baseRoot && isViewportTUI(tui)) tui.setLayoutRoot(baseRoot); await Promise.all([saveQueue, issueSessionTask?.catch(() => {}), mainSessionTask?.catch(() => {})]); });
+		pi.on("session_shutdown", async () => { active = false; unsubscribeSubagents?.(); unsubscribeSubagents = undefined; unsubscribeProfiles?.(); unsubscribeProfiles = undefined; unsubscribeFavorites?.(); unsubscribeFavorites = undefined; subagents.clear(); subagentIndicator.dispose(); if (ctx?.mode === "tui") ctx.ui.setWidget("omi-subagents-activity", undefined); controller.abort(); if (timer) clearInterval(timer); unsubscribeInput?.(); finishModal?.(); finishModal = undefined; if (tui && baseRoot && isViewportTUI(tui)) tui.setLayoutRoot(baseRoot); await Promise.all([saveQueue, mainSessionTask?.catch(() => {})]); });
 		pi.on("before_agent_start", (_event, context) => { ctx = context; working = true; activity = "Preparando turno"; changed(); });
 		pi.on("agent_start", (_event, context) => { ctx = context; working = true; activity = "Trabajando"; changed(); });
 		pi.on("agent_settled", (_event, context) => { ctx = context; working = false; runningTools.clear(); activity = "Listo"; void refreshLocal(); changed(); });
@@ -458,6 +407,6 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 		const update = (_event: unknown, context: ExtensionContext): void => { ctx = context; session = sessionStats(ctx.sessionManager.getBranch()); changed(); };
 		pi.on("message_end", update); pi.on("session_compact", update); pi.on("session_compact_failed", update);
 		pi.on("model_select", update); pi.on("thinking_level_select", update);
-		pi.on("session_tree", (_event, context) => { workflow.clear(); progressPane.offset = 0; subagents.clear(); subagentIndicator.dispose(); issueTriage = restoreIssueTriage(context.sessionManager.getBranch(), context.cwd); update(_event, context); });
+		pi.on("session_tree", (_event, context) => { subagents.clear(); subagentIndicator.dispose(); issueTriage = restoreIssueTriage(context.sessionManager.getBranch(), context.cwd); update(_event, context); });
 	} };
 }

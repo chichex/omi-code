@@ -1,4 +1,4 @@
-// La tabla de perfiles de modelos: una columna por perfil y una fila por etapa, editable sobre un borrador.
+// La tabla de perfiles de modelos: una columna por perfil y una fila por cada clave que se muestra, editable sobre un borrador.
 // Nada se escribe hasta Ctrl+S; Esc descarta. El modelo y el effort de cada celda se eligen con el selector de
 // modelos, que la tabla muestra como un modo propio en vez de apilar otro overlay.
 import type { Api, Model } from "@earendil-works/pi-ai";
@@ -6,9 +6,9 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import { Input, matchesKey, wrapTextWithAnsi, type Component, type Focusable, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { localReviewModelBlock } from "../../harness/lifecycle-local-review.ts";
 import { MAX_PROFILES, addProfile, profileNameProblem, removeProfile, renameProfile, setCell, setDefaultProfile } from "../../harness/model-profile-draft.ts";
-import { PROFILE_ROWS, PROFILE_ROW_LABELS, parseProfileCatalog, profileCell, type ModelProfile, type ProfileCatalog, type ProfileCell } from "../../harness/model-profiles.ts";
+import { parseProfileCatalog, profileCell, type ModelProfile, type ProfileCatalog, type ProfileCell, type ProfileRowDef } from "../../harness/model-profiles.ts";
 import { OmiModelPicker } from "./model-picker.ts";
-import { DEFAULT_MARK, EMPTY_CELL, SESSION_MARK, cellIdentity, gridFirst, gridLayout, gridLines } from "./profiles-grid.ts";
+import { cellIdentity, gridFirst, gridLayout, gridLegend, gridLines } from "./profiles-grid.ts";
 import { MODAL_CHROME_ROWS, modalBodyRows, modalHeight, modalHint, modalLines, text } from "./presentation.ts";
 
 export interface ProfilesTableResult {
@@ -24,6 +24,8 @@ export interface ProfilesTableResult {
 }
 export interface ProfilesTableOptions {
 	catalog: ProfileCatalog;
+	/** Las filas editables, en orden. Las claves que no están se guardan como estaban. */
+	profileRows: readonly ProfileRowDef[];
 	session: string | null;
 	/** Modelos físicos que un perfil puede nombrar: con ellos se avisa si una celda ya no está disponible. */
 	models: Model<Api>[];
@@ -81,21 +83,22 @@ export class OmiProfilesTable implements Component, Focusable {
 		catch (error) { this.say(error instanceof Error ? error.message : "El catálogo no es válido", "error"); return; }
 		this.finish("saved", true);
 	}
+	private get current(): ProfileRowDef { return this.options.profileRows[this.row]!; }
 	private openPicker(): void {
-		const profile = this.profile, row = PROFILE_ROWS[this.row]!;
+		const profile = this.profile, row = this.current;
 		if (!profile) { this.say("Creá un perfil con n antes de asignar modelos."); return; }
 		const choices = this.options.choices ?? this.options.models;
 		if (!choices.length) { this.say(this.options.choices && this.options.models.length ? "Ninguno de los modelos habilitados en esta sesión (--models) está disponible. Relanzá OMI sin esa restricción o usá /login." : "No hay modelos disponibles en esta máquina. Usá /login."); return; }
-		const cell = profileCell(profile, row);
+		const cell = profileCell(profile, row.key);
 		this.picker = new OmiModelPicker({
 			models: choices, current: cell && this.options.models.find((model) => model.provider === cell.provider && model.id === cell.id),
 			// Una celda nueva arranca con el effort del orquestador: es el que heredaba.
 			thinking: cell?.thinking ?? profile.orchestrator?.thinking ?? "medium", favorites: this.favorites, contextTokens: null,
 			theme: this.options.theme, maxRows: this.options.rows, render: this.options.redraw,
-			labels: { title: `${PROFILE_ROW_LABELS[row]} · ${profile.name}`, reviewTitle: `${PROFILE_ROW_LABELS[row]} · ${profile.name}`, reviewNote: "Queda en la celda. Ctrl+S en la tabla guarda el perfil.", apply: "usar en la celda" },
+			labels: { title: `${row.label} · ${profile.name}`, reviewTitle: `${row.label} · ${profile.name}`, reviewNote: "Queda en la celda. Ctrl+S en la tabla guarda el perfil.", apply: "usar en la celda" },
 			done: (result) => {
 				this.favorites = result.favorites;
-				if (result.choice) this.draft = setCell(this.draft, profile.name, row, { provider: result.choice.model.provider, id: result.choice.model.id, thinking: result.choice.thinking });
+				if (result.choice) this.draft = setCell(this.draft, profile.name, row.key, { provider: result.choice.model.provider, id: result.choice.model.id, thinking: result.choice.thinking });
 				this.picker = undefined; this.mode = "grid"; this.options.redraw();
 			},
 		});
@@ -119,7 +122,7 @@ export class OmiProfilesTable implements Component, Focusable {
 		this.mode = "grid"; this.message = undefined;
 	}
 	private gridInput(data: string): void {
-		const armed = this.armed, profile = this.profile, row = PROFILE_ROWS[this.row]!;
+		const armed = this.armed, profile = this.profile, row = this.current.key;
 		this.armed = undefined; this.message = undefined;
 		if (matchesKey(data, "ctrl+s")) { this.save(); return; }
 		if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
@@ -130,7 +133,7 @@ export class OmiProfilesTable implements Component, Focusable {
 		}
 		const last = Math.max(0, this.draft.profiles.length - 1);
 		if (matchesKey(data, "up")) this.row = Math.max(0, this.row - 1);
-		else if (matchesKey(data, "down")) this.row = Math.min(PROFILE_ROWS.length - 1, this.row + 1);
+		else if (matchesKey(data, "down")) this.row = Math.min(this.options.profileRows.length - 1, this.row + 1);
 		else if (matchesKey(data, "left")) this.col = Math.max(0, this.col - 1);
 		else if (matchesKey(data, "right")) this.col = Math.min(last, this.col + 1);
 		else if (matchesKey(data, "home")) this.col = 0;
@@ -162,10 +165,10 @@ export class OmiProfilesTable implements Component, Focusable {
 	}
 	/** Qué vale en la celda del cursor: lo asignado, lo que hereda o un aviso de que no sirve para esa etapa. */
 	private detail(theme: Theme): string[] {
-		const profile = this.profile, row = PROFILE_ROWS[this.row]!;
+		const profile = this.profile, { key: row, label } = this.current;
 		if (!profile) return [theme.fg("muted", "n crea el primer perfil. Después, Enter sobre una celda elige su modelo y su effort.")];
 		const cell = profileCell(profile, row), inherited: ProfileCell | undefined = cell ?? profile.orchestrator;
-		const where = `${text(profile.name)} › ${PROFILE_ROW_LABELS[row]}`;
+		const where = `${text(profile.name)} › ${label}`;
 		const value = cell ? cellIdentity(cell) : row === "orchestrator" ? "vacío: usa el modelo del chat" : profile.orchestrator ? `hereda del orquestador (${cellIdentity(profile.orchestrator)})` : "vacío: usa el modelo del chat";
 		const lines = [theme.fg("muted", "Celda: ") + `${where} · ${value}`];
 		const model = inherited && this.options.models.find((item) => item.provider === inherited.provider && item.id === inherited.id);
@@ -197,13 +200,13 @@ export class OmiProfilesTable implements Component, Focusable {
 		const theme = this.options.theme(), inner = Math.max(0, width - 4), footer = this.footer(theme, width);
 		const count = this.draft.profiles.length;
 		this.col = Math.max(0, Math.min(this.col, count - 1));
-		const { visible } = gridLayout(this.draft, inner);
+		const { visible } = gridLayout(this.draft, inner, this.options.profileRows);
 		this.first = gridFirst(this.first, this.col, visible, count);
-		const grid = gridLines(theme, { catalog: this.draft, session: this.session ?? this.draft.defaultProfile, cursor: this.mode === "grid" ? { row: this.row, col: this.col } : undefined, first: this.first }, inner);
+		const grid = gridLines(theme, { catalog: this.draft, rows: this.options.profileRows, session: this.session ?? this.draft.defaultProfile, cursor: this.mode === "grid" ? { row: this.row, col: this.col } : undefined, first: this.first }, inner);
 		this.input.focused = this.focused && this.mode === "name";
 		const below = this.mode === "name"
 			? [theme.fg("muted", this.renaming === undefined ? "Nombre del perfil nuevo:" : `Nuevo nombre de «${text(this.renaming)}»:`), this.input.render(Math.max(1, inner))[0] ?? ""]
-			: [...this.detail(theme), theme.fg("dim", `${EMPTY_CELL} hereda del orquestador   ${DEFAULT_MARK} predeterminado   ${SESSION_MARK} esta sesión`)];
+			: [...this.detail(theme), theme.fg("dim", gridLegend(this.options.profileRows))];
 		const note = this.message ? [theme.fg(this.message.tone, text(this.message.text))] : [];
 		const content = [...grid, "", ...below, ...note].flatMap((line, index) => index < grid.length ? [line] : wrapTextWithAnsi(line, Math.max(1, inner)));
 		// Con poco alto se conserva la fila del cursor: la grilla empieza en el encabezado y el separador.

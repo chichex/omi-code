@@ -1,5 +1,5 @@
-// #115: el proceso de desarrollo se configura sólo con /omi-foundations en la TUI. `omi init --development` y la
-// elección de módulo de `omi init` se borraron: init vuelve a ser sólo el vínculo con OMI, sin Pi, la TUI ni la KB.
+// #115: `omi init --development` y la elección de módulo de `omi init` se borraron: init vuelve a ser sólo el vínculo
+// con OMI, sin Pi, la TUI ni la KB. #133: tampoco manda a /omi-foundations, que ya no se carga.
 import assert from "node:assert/strict";
 import { readFile, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -24,13 +24,13 @@ async function staticGraph(entry: string): Promise<string[]> {
 	return [...seen];
 }
 
-test("init: --development ya no existe y dice dónde se configura; los módulos del host de desarrollo se borraron", async (t) => {
+test("init: --development ya no existe y dice qué hace init; los módulos del host de desarrollo se borraron", async (t) => {
 	const io = testIo({ homeDir: await tempDir(t), cwd: await tempDir(t), interactive: true, answers: ["2"] });
 	await assert.rejects(initCommand(["--development"], io), /omi init --development` ya no existe/);
-	await assert.rejects(initCommand(["--development", "--check", "--json"], io), (error: unknown) => error instanceof Error && "hint" in error && /\/omi-foundations/.test(String(error.hint)));
+	await assert.rejects(initCommand(["--development", "--check", "--json"], io), (error: unknown) => error instanceof Error && "hint" in error && /sólo vincula el proyecto/.test(String(error.hint)) && !/omi-foundations/.test(String(error.hint)));
 	assert.deepEqual(io.prompts, [], "no pregunta nada");
 	for (const gone of ["src/cli/init-development.ts", "src/cli/development-host.ts", "src/cli/question-prompt.ts"]) await assert.rejects(stat(join(root, gone)), { code: "ENOENT" }, gone);
-	assert.doesNotMatch(USAGE.init!, /--development|elige el módulo/); assert.match(USAGE.init!, /\/omi-foundations/);
+	assert.doesNotMatch(USAGE.init!, /--development|elige el módulo|omi-foundations/);
 	const graph = await staticGraph(join(root, "src/cli/commands/init.ts"));
 	assert.deepEqual(graph.filter((m) => /@earendil-works|\/src\/tui\/|lifecycle-|kb-client/.test(m)), [], "init no importa Pi, la TUI ni la KB");
 });

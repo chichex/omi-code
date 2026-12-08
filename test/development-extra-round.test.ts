@@ -57,9 +57,11 @@ test("development_extra_round sin TUI interactiva, con No o sin motivo no se sum
 
 // Review del incidente (2026-11-26, rules-readme-human-exits): el README listaba los controles de /omi-work sin las dos
 // salidas humanas que destraban un trabajo frenado.
-test("development_extra_round el README nombra las dos salidas humanas de /omi-work y que sólo las usa una persona en la TUI", async () => {
-	const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
-	const controls = readme.split("\n").find((line) => line.includes("permiten controlarlo")) ?? "";
-	for (const command of ["accept-risk", "extra-round"]) assert.ok(controls.includes(`\`/omi-work ${command}\``), `${command} en los controles`);
-	assert.match(controls, /sólo una persona en la TUI/);
+// #133: el README ya no describe /omi-work (el harness está apagado); su documento sí, hasta la Fase 8.
+test("development_extra_round la documentación del harness nombra las dos salidas humanas de /omi-work y que sólo las usa una persona en la TUI", async () => {
+	const doc = await readFile(new URL("../docs/development-harness.md", import.meta.url), "utf8");
+	for (const command of ["accept-risk", "extra-round"]) {
+		const row = doc.split("\n").find((line) => line.startsWith(`| \`/omi-work ${command}\``)) ?? "";
+		assert.match(row, /Sólo una persona, en la TUI/, `${command} en los controles`);
+	}
 });

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { getThemeByName } from "../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js";
-import type { ProfileCatalog } from "../src/harness/model-profiles.ts";
+import { LEGACY_PROFILE_ROWS, ORCHESTRATOR_ROW, type ProfileCatalog, type ProfileRowDef } from "../src/harness/model-profiles.ts";
 import { modalHeight } from "../src/tui/workspace/presentation.ts";
 import { cellLabel, gridFirst, gridLayout } from "../src/tui/workspace/profiles-grid.ts";
 import { OmiProfilesTable, type ProfilesTableResult } from "../src/tui/workspace/profiles-table.ts";
@@ -17,10 +17,11 @@ const catalog: ProfileCatalog = { version: 1, defaultProfile: "Rápido", profile
 ] };
 const empty: ProfileCatalog = { version: 1, defaultProfile: null, profiles: [] };
 
-function table(initial: ProfileCatalog = catalog, session: string | null = null, models: Model<Api>[] = [sonnet, haiku, bridge], size = { rows: 40 }, choices?: Model<Api>[]) {
+/** Por defecto, las filas del harness viejo: la mayoría de estas pruebas recorren sus etapas. */
+function table(initial: ProfileCatalog = catalog, session: string | null = null, models: Model<Api>[] = [sonnet, haiku, bridge], size = { rows: 40 }, choices?: Model<Api>[], profileRows: readonly ProfileRowDef[] = LEGACY_PROFILE_ROWS) {
 	const results: ProfilesTableResult[] = []; let redraws = 0;
 	const theme = getThemeByName("dark")!;
-	const modal = new OmiProfilesTable({ catalog: initial, session, models, ...(choices ? { choices } : {}), favorites: ["anthropic/claude-haiku-5-5"], theme: () => theme, rows: () => size.rows, redraw: () => { redraws++; }, done: (result) => { results.push(result); } });
+	const modal = new OmiProfilesTable({ catalog: initial, profileRows, session, models, ...(choices ? { choices } : {}), favorites: ["anthropic/claude-haiku-5-5"], theme: () => theme, rows: () => size.rows, redraw: () => { redraws++; }, done: (result) => { results.push(result); } });
 	const screen = (width = 110) => modal.render(width).map(stripTerminalSequences).join("\n");
 	const press = (...keys: string[]) => { for (const key of keys) for (const part of key.length > 1 && !key.startsWith("\x1b") ? [...key] : [key]) modal.handleInput(part); };
 	return { modal, results, screen, press, size, redraws: () => redraws };
@@ -186,7 +187,20 @@ test("grilla de perfiles: etiqueta corta de una celda, ancho de columna y ventan
 	assert.equal(cellLabel({ provider: "anthropic", id: "claude-sonnet-5-5", thinking: "high" }), "sonnet-5-5 · high");
 	assert.equal(cellLabel({ provider: "openrouter", id: "anthropic/claude-opus-5-5" }), "opus-5-5", "sólo el último segmento, sin el prefijo de la familia");
 	assert.equal(cellLabel({ provider: "openai", id: "gpt-6.1-sol" }), "gpt-6.1-sol");
-	assert.deepEqual(gridLayout(catalog, 106), { column: 19, visible: 2 }, "la columna se ajusta a la celda más ancha y no muestra más perfiles de los que hay");
-	assert.equal(gridLayout(catalog, 30).visible, 1, "angosto: siempre se ve al menos un perfil");
+	assert.deepEqual(gridLayout(catalog, 106, LEGACY_PROFILE_ROWS), { column: 19, visible: 2 }, "la columna se ajusta a la celda más ancha y no muestra más perfiles de los que hay");
+	assert.equal(gridLayout(catalog, 30, LEGACY_PROFILE_ROWS).visible, 1, "angosto: siempre se ve al menos un perfil");
 	assert.equal(gridFirst(0, 5, 3, 7), 3); assert.equal(gridFirst(3, 1, 3, 7), 1); assert.equal(gridFirst(4, 4, 3, 5), 2, "no deja columnas vacías al final");
+});
+
+// #133: sin el harness la tabla muestra sólo el Orquestador. Lo elegido en las otras filas sigue en el catálogo al guardar.
+test("tabla de perfiles con sólo el Orquestador: una fila, y guardar conserva las demás claves", () => {
+	const { screen, press, results } = table(catalog, null, [sonnet, haiku, bridge], { rows: 40 }, undefined, [ORCHESTRATOR_ROW]);
+	const view = screen();
+	assert.match(view, /Orquestador\s+│\[sonnet-5-5 · medium\s*\]│ ·/);
+	for (const label of ["Clasificar", "Explorar", "Implementar", "Review local", "hereda del orquestador"]) assert.doesNotMatch(view, new RegExp(label), label);
+	assert.match(view, /★ predeterminado\s+▸ esta sesión/);
+	// ↓ no sale de la única fila: Supr vacía el Orquestador de Rápido, no otra celda.
+	press(KEY.down, KEY.del, KEY.save);
+	assert.equal(results.length, 1);
+	assert.deepEqual(results[0]!.catalog.profiles[0], { name: "Rápido", models: { classify: { provider: "anthropic", id: "claude-haiku-5-5", thinking: "low" } } }, "la fila oculta queda como estaba");
 });

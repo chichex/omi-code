@@ -23,6 +23,7 @@ import { questionsExtension } from "./questions/tool.ts";
 import { prMergeExtension } from "./pr-merge.ts";
 import { developmentOffline } from "./development-tickets.ts";
 import { feedbackExtension } from "./feedback.ts";
+import { profilesExtension } from "./profiles.ts";
 
 export type PiMain = (args: string[], options: { extensionFactories?: InlineExtension[] }) => Promise<void>;
 
@@ -57,13 +58,12 @@ export async function launchTui(args: string[], io: Io, deps: LaunchDeps = {}): 
 	const piMain = deps.piMain ?? (await import("@earendil-works/pi-coding-agent")).main;
 
 	const isolation = await isolatePi(args, dir, io);
-	const { developmentHarnessExtension } = await import("./development.ts");
 	// El workspace usa fullscreen; --tui-mode explícito gana y OMI_TUI=classic conserva el arranque anterior.
 	const workspace = io.env.OMI_TUI !== "classic";
 	const kb = harnessKb(args, io.env, dir);
 	const presentation = workspace ? ["--tui-mode", "fullscreen"] : [];
-	// codemode va antes del harness: el harness toma ese loadout y lo restringe.
-	const extensions = [omiToolsExtension(io), questionsExtension(), prMergeExtension(), await runtimeShellExtension(io), herdrExtension(io, args), workspaceExtension(io, args), await codemodeDefaultExtension(args), developmentHarnessExtension(io, args, { kb }), feedbackExtension(dir, developmentOffline(args, io.env)), ...isolation.extensions, ...await defaultExtensions(args, io.env, kb)];
+	// El harness de desarrollo no se carga (#133): el chat es libre y nada arranca solo. Quedan los perfiles de modelos.
+	const extensions = [omiToolsExtension(io), questionsExtension(), prMergeExtension(), await runtimeShellExtension(io), herdrExtension(io, args), workspaceExtension(io, args), await codemodeDefaultExtension(args), profilesExtension(io, args), feedbackExtension(dir, developmentOffline(args, io.env)), ...isolation.extensions, ...await defaultExtensions(args, io.env, kb)];
 	// Son componentes del producto, no extensiones que el usuario deba administrar.
 	if (workspace) for (const extension of extensions) if (typeof extension !== "function") extension.hidden = true;
 	// Pi viene fijado dentro de OMI: actualizarlo por separado rompe el contrato del layout.

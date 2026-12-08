@@ -1,14 +1,14 @@
 // Publica perfiles locales para la pestaña OMI y atiende su pedido de edición. La vista recibe snapshots ya leídos:
-// nunca toca el disco ni abre un diálogo desde el render.
+// nunca toca el disco ni abre un diálogo desde el render. No conoce al harness: quien la arma dice qué trabajo hay
+// (si hay uno) y qué filas se muestran.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { TUI } from "@earendil-works/pi-tui";
-import { isProfileModelId } from "../harness/model-profiles.ts";
+import { isProfileModelId, type ProfileRowDef } from "../harness/model-profiles.ts";
 import { editLocalProfiles } from "./development-profile-editor.ts";
 import { profileSelectionWasPinned } from "./development-profile-routing.ts";
 import { profileWork, type DevelopmentProfiles } from "./development-profile-selection.ts";
 import { SESSION_PROFILE_ENTRY, resolveSessionProfile, sessionProfileName } from "./development-profile-session.ts";
-import type { DevelopmentSession } from "./development-session.ts";
 import { PROFILE_EDIT_EVENT, PROFILE_EVENT, PROFILE_FAVORITES_EVENT, PROFILE_REFRESH_EVENT, clearProfileView, profileEventMatches, profileFavorites, storeProfileView } from "./development-profile-view.ts";
 import { canAsk } from "./questions/ask.ts";
 import { OmiProfilesTable, type ProfilesTableResult } from "./workspace/profiles-table.ts";
@@ -24,6 +24,17 @@ export function catalogModels(ctx: Pick<ExtensionContext, "modelRegistry">): Mod
 	return [...models.values()];
 }
 
+/** Un trabajo con perfil fijado: su identidad y dónde se guardó la captura. */
+export interface ProfileWork { id: string; checkout: { commonDir: string }; source: { number: number; url: string } }
+export interface ProfileStateOptions {
+	/** El trabajo vigente de la sesión; undefined: no hay ninguno. */
+	work: () => ProfileWork | undefined;
+	/** Las filas que muestran la subvista y la tabla, en orden. */
+	rows: readonly ProfileRowDef[];
+	/** El aviso al guardar. Por defecto «Perfiles guardados.»; el harness agrega qué pasa con los trabajos ya iniciados. */
+	savedNotice?: string;
+}
+
 export class DevelopmentProfileState {
 	private generation = 0;
 	private context: ExtensionContext | undefined;
@@ -32,13 +43,13 @@ export class DevelopmentProfileState {
 	/** Cierra la tabla abierta sin guardar: al apagar la sesión no puede quedar un overlay huérfano. */
 	private closeEditor: (() => void) | undefined;
 	private readonly pi: ExtensionAPI;
-	private readonly session: DevelopmentSession;
+	private readonly options: ProfileStateOptions;
 	private readonly profiles: DevelopmentProfiles;
 	private readonly background: (work: Promise<void>) => void;
 	/** La tabla se cerró con Ctrl+S, con o sin cambios: quien aplica el perfil de la sesión al chat se cuelga de acá. */
 	onSaved: ((ctx: ExtensionContext) => void | Promise<void>) | undefined;
-	constructor(pi: ExtensionAPI, session: DevelopmentSession, profiles: DevelopmentProfiles, background: (work: Promise<void>) => void) {
-		this.pi = pi; this.session = session; this.profiles = profiles; this.background = background;
+	constructor(pi: ExtensionAPI, options: ProfileStateOptions, profiles: DevelopmentProfiles, background: (work: Promise<void>) => void) {
+		this.pi = pi; this.options = options; this.profiles = profiles; this.background = background;
 	}
 	/** Registra el pedido del editor una vez por runtime y publica el snapshot de la sesión actual. */
 	observe(ctx: ExtensionContext): void {
@@ -72,8 +83,9 @@ export class DevelopmentProfileState {
 	private async publish(ctx: ExtensionContext): Promise<void> {
 		const file = ctx.sessionManager.getSessionFile();
 		if (!file) return;
-		const generation = ++this.generation, state = this.session.state;
-		const current = () => generation === this.generation && !this.session.lifecycle.signal.aborted && ctx.sessionManager.getSessionFile() === file && this.session.state?.id === state?.id;
+		// El apagado sube la generación: una lectura que termina después ya no publica.
+		const generation = ++this.generation, state = this.options.work();
+		const current = () => generation === this.generation && ctx.sessionManager.getSessionFile() === file && this.options.work()?.id === state?.id;
 		try {
 			const catalog = await this.profiles.readCatalog();
 			const selection = state ? await this.profiles.readSelection(await profileWork(state.checkout.commonDir, state.source)) : undefined;
@@ -81,7 +93,7 @@ export class DevelopmentProfileState {
 			const work = state ? { selection } : undefined;
 			if (!current()) return;
 			const explicit = sessionProfileName(ctx), { profile, missing } = resolveSessionProfile(catalog, explicit);
-			storeProfileView(file, { catalog, session: { explicit, effective: profile?.name ?? null, ...(missing === undefined ? {} : { missing }) }, work });
+			storeProfileView(file, { catalog, rows: this.options.rows, session: { explicit, effective: profile?.name ?? null, ...(missing === undefined ? {} : { missing }) }, work });
 			void Promise.resolve(this.pi.events.emit(PROFILE_EVENT, { sessionFile: file })).catch(() => {});
 		} catch (error) {
 			if (current()) {
@@ -106,7 +118,7 @@ export class DevelopmentProfileState {
 		const choices = ctx.scopedModels.length ? models.filter((model) => ctx.scopedModels.some((entry) => entry.model.provider === model.provider && entry.model.id === model.id)) : undefined;
 		return ctx.ui.custom<ProfilesTableResult | undefined>((ui, theme, _keys, done) => {
 			tui = ui; this.closeEditor = () => done(undefined);
-			return new OmiProfilesTable({ ...draft, models, choices, favorites, theme: () => ctx.ui.theme ?? theme, rows: () => ui.terminal.rows, redraw: () => ui.requestRender(), done });
+			return new OmiProfilesTable({ ...draft, profileRows: this.options.rows, models, choices, favorites, theme: () => ctx.ui.theme ?? theme, rows: () => ui.terminal.rows, redraw: () => ui.requestRender(), done });
 		}, { overlay: true, overlayOptions: () => ({ width: Math.max(1, Math.min(124, Math.floor((tui?.terminal.columns ?? 80) * .94))), maxHeight: "90%", anchor: "center" }) })
 			.finally(() => { this.closeEditor = undefined; });
 	}
@@ -122,7 +134,7 @@ export class DevelopmentProfileState {
 			if (!live()) return;
 			// Los favoritos son del workspace: se le devuelven aunque la tabla se haya descartado.
 			if (result.favorites) void Promise.resolve(this.pi.events.emit(PROFILE_FAVORITES_EVENT, { sessionFile: file ?? null, favorites: result.favorites })).catch(() => {});
-			if (result.status === "saved") { this.update(ctx); ctx.ui.notify("Perfiles guardados. Los trabajos ya iniciados conservan su perfil fijado.", "info"); }
+			if (result.status === "saved") { this.update(ctx); ctx.ui.notify(this.options.savedNotice ?? "Perfiles guardados.", "info"); }
 			else if (result.status === "cancelled") ctx.ui.notify("Perfiles: se descartaron los cambios, no se guardó nada.", "info");
 			// Ctrl+S también sin cambios: es pedir que el chat use lo que muestra la tabla, por ejemplo tras un --model.
 			if (result.confirmed) await this.onSaved?.(ctx);
