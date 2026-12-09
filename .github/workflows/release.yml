@@ -74,16 +74,43 @@ jobs:
       - run: npm version "$VERSION" --no-git-tag-version --allow-same-version
       - run: npm run test:packaging
 
+  # Corre a la par de macos: el release espera a los dos.
   build:
-    needs: [plan, macos]
+    needs: plan
     if: needs.plan.outputs.version != ''
     runs-on: ubuntu-latest
-    # Lo normal son ~7 min. Si GitHub se cuelga, las descargas de fd y rg se rinden antes (test en bundled-tools).
+    # Sin tests es ~1 min; con tests, ~10. Si GitHub se cuelga, las descargas de fd y rg se rinden antes (test en bundled-tools).
     timeout-minutes: 40
+    # checks y pull-requests: sólo para leer si este árbol ya pasó el CI.
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
     env:
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+      # Repetir npm test acá llevaba ~7 min por release. No se repite si el PR que trajo este commit pasó «cierre» (tests,
+      # typecheck y packaging) sobre exactamente este árbol. Si main avanzó antes del merge, el árbol es otro y corren.
+      # Un dispatch no viene de un PR: corre todo. Una lectura de GitHub que falla tampoco corta el release: corren los tests.
+      - id: ci
+        name: ¿Este árbol ya pasó el CI?
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          tested=false
+          if [ "$EVENT" = push ]; then
+            tree=$(git rev-parse "$GITHUB_SHA^{tree}")
+            heads=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[] | select(.merged_at != null and .base.ref == "main") | .head.sha') || heads=""
+            for head in $heads; do
+              [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$head" --jq .commit.tree.sha || true)" = "$tree" ] || continue
+              passed=$(gh api "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?check_name=cierre" --jq '[.check_runs[] | select(.app.slug == "github-actions" and .conclusion == "success")] | length') || passed=0
+              if [ "${passed:-0}" -gt 0 ]; then tested=true; echo "El árbol $tree pasó «cierre» en $head: no se repiten los tests."; break; fi
+            done
+          fi
+          [ "$tested" = true ] || echo "Este árbol no pasó «cierre» en un PR: corren typecheck, npm test y packaging."
+          echo "tested=$tested" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
@@ -93,11 +120,15 @@ jobs:
           bun-version: 1.3.13
       - run: npm ci
       - run: npm version "$VERSION" --no-git-tag-version --allow-same-version
-      - run: npm run typecheck
+      - if: steps.ci.outputs.tested != 'true'
+        run: npm run typecheck
       # Pi baja fd y rg de github.com si no están en el PATH; npm test no sale a la red.
-      - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends ripgrep fd-find
-      - run: npm test
-      - run: npm run test:packaging
+      - if: steps.ci.outputs.tested != 'true'
+        run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends ripgrep fd-find
+      - if: steps.ci.outputs.tested != 'true'
+        run: npm test
+      - if: steps.ci.outputs.tested != 'true'
+        run: npm run test:packaging
       - run: node scripts/build-release.ts --out dist/release
       - uses: actions/upload-artifact@v4
         with:
@@ -145,7 +176,7 @@ jobs:
           grep '^{' "$RUNNER_TEMP/rpc.out" | jq -se 'map(select(.id == "1" and .success == true)) | length == 1 and (.[0].data.commands | all(.source != "skill"))'
 
   release:
-    needs: [plan, boot]
+    needs: [plan, macos, boot]
     if: needs.plan.outputs.version != ''
     runs-on: ubuntu-latest
     permissions:
