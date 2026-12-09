@@ -29,6 +29,10 @@ jobs:
         with:
           node-version: 22.19.0
           cache: npm
+      # packaging.test.ts arma el bundle con bun.
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.13
       - run: npm ci
       # Pi baja fd y rg de github.com si no están en el PATH; npm test no sale a la red.
       # zsh y fish: los shells nuevos que abren los tests de install.sh.

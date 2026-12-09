@@ -85,6 +85,25 @@ test("ci.yml_instala zsh y fish y exige que los tests del instalador abran sus s
 	assert.doesNotMatch(await read(".github/workflows/release.yml"), /OMI_REQUIRE_SHELLS/);
 });
 
+// Un solo runner de 4 vCPU tardaba ~10 min en npm test: se reparte en shards y «cierre» los junta.
+test("ci.yml_los shards corren los mismos tests que npm test y «cierre» sólo es verde si todo pasó", async () => {
+	const workflow = await read(".github/workflows/ci.yml");
+	const npmTest = (JSON.parse(await read("package.json")) as { scripts: Record<string, string> }).scripts.test!;
+	const shards = /shard: \[([\d, ]+)\]/.exec(workflow)?.[1]?.split(", ").map(Number) ?? [];
+	assert.deepEqual(shards, Array.from({ length: shards.length }, (_, i) => i + 1));
+	assert.ok(shards.length > 1);
+	const command = new RegExp(`run: node --test --test-shard=\\$\\{\\{ matrix\\.shard \\}\\}/${shards.length} (.+)`).exec(workflow)?.[1];
+	assert.equal(`node --test ${command}`, npmTest, "mismos flags y patrón que npm test");
+	const tests = workflow.slice(workflow.indexOf("\n  tests:"), workflow.indexOf("\n  packaging:"));
+	assert.match(tests, /setup-bun/, "packaging.test.ts arma el bundle con bun");
+	const packaging = workflow.slice(workflow.indexOf("\n  packaging:"), workflow.indexOf("\n  cierre:"));
+	for (const step of ["run: npm run typecheck", "run: npm run test:packaging", "setup-bun"]) assert.ok(packaging.includes(step), step);
+	const cierre = workflow.slice(workflow.indexOf("\n  cierre:"));
+	assert.match(cierre, /needs: \[tests, packaging\]/);
+	assert.match(cierre, /if: always\(\)/);
+	assert.match(cierre, /\[ "\$TESTS" = success \] && \[ "\$PACKAGING" = success \]/);
+});
+
 test("bump-pi.yml_es programado y sólo abre el PR después de los tests", async () => {
 	const workflow = await read(".github/workflows/bump-pi.yml");
 	assert.match(workflow, /schedule:/);
@@ -144,7 +163,7 @@ test("release.yml_arranca en cada plataforma lo mismo que publica", async () => 
 	assert.deepEqual(runners.sort(), ["macos-15-intel", "macos-latest", "ubuntu-24.04-arm", "ubuntu-latest"]);
 	assert.match(workflow, /fail-fast: false/);
 	assert.match(workflow, /needs: \[plan, build\]/);
-	assert.match(workflow, /needs: \[plan, boot\]/);
+	assert.match(workflow, /needs: \[plan, macos, boot\]/);
 
 	const boot = workflow.slice(workflow.indexOf("\n  boot:"), workflow.indexOf("\n  release:"));
 	assert.match(boot, /download-artifact/);
@@ -163,10 +182,32 @@ test("release.yml_arranca en cada plataforma lo mismo que publica", async () => 
 	assert.ok(release.indexOf("sha256sum -c checksums.txt") < release.indexOf("gh release create"));
 });
 
-test("release.yml_prueba macOS antes de publicar", async () => {
+test("release.yml_prueba macOS antes de publicar, a la par del build", async () => {
 	const workflow = await read(".github/workflows/release.yml");
 	assert.match(workflow, /runs-on: macos-latest/);
-	assert.match(workflow, /needs: \[plan, macos\]/);
+	assert.match(workflow, /\n {2}release:\n {4}needs: \[plan, macos, boot\]\n/);
+	assert.match(workflow, /\n {2}build:\n {4}needs: plan\n/, "build no espera a macos");
+});
+
+// Repetir npm test en el release llevaba ~7 min por versión sobre un árbol que el PR ya había probado.
+test("release.yml_no repite los tests de un árbol que ya pasó «cierre» en su PR; si no, corren", async () => {
+	const workflow = await read(".github/workflows/release.yml");
+	const build = workflow.slice(workflow.indexOf("\n  build:"), workflow.indexOf("\n  boot:"));
+	const check = build.slice(build.indexOf("id: ci"), build.indexOf("uses: actions/setup-node"));
+	assert.ok(check.length > 0, "falta el paso que mira el CI");
+	assert.match(check, /"\$EVENT" = push/, "un dispatch corre todo");
+	assert.match(check, /\$GITHUB_SHA\^\{tree\}/);
+	assert.match(check, /commits\/\$GITHUB_SHA\/pulls/);
+	assert.match(check, /\.commit\.tree\.sha\)" = "\$tree"/, "el mismo árbol, no sólo el mismo PR");
+	assert.match(check, /check_name=cierre/);
+	assert.match(check, /\.app\.slug == "github-actions" and \.conclusion == "success"/);
+	assert.match(build, /checks: read/); assert.doesNotMatch(build, /: write/);
+	for (const step of ["run: npm run typecheck", "run: npm test", "run: npm run test:packaging"]) {
+		const at = build.indexOf(step);
+		assert.ok(at > 0, step);
+		assert.match(build.slice(build.lastIndexOf("\n      - ", at), at), /if: steps\.ci\.outputs\.tested != 'true'/, step);
+	}
+	assert.doesNotMatch(build.slice(build.lastIndexOf("\n      - ", build.indexOf("scripts/build-release.ts")), build.indexOf("scripts/build-release.ts")), /if:/, "el build siempre corre");
 });
 
 test("release.yml_no empuja a main, fija el commit y no cancela una publicación", async () => {
