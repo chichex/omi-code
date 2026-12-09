@@ -4,12 +4,40 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Un push nuevo al mismo PR cancela la corrida vieja: nadie mira su resultado.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  cierre:
+  # npm test en un solo runner tardaba ~10 min: el runner tiene 4 vCPU y corre ~2,5 archivos a la vez. Repartido en
+  # shards de Node (cada archivo cae en uno solo), cada uno tarda una fracción. Los shards cubren los mismos tests que
+  # npm test: el patrón y los flags son los de package.json.
+  tests:
+    strategy:
+      fail-fast: true
+      matrix:
+        shard: [1, 2, 3, 4]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       # Los tests de install.sh abren zsh, bash y fish nuevos: acá, que falte uno es un fallo.
       OMI_REQUIRE_SHELLS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: npm
+      - run: npm ci
+      # Pi baja fd y rg de github.com si no están en el PATH; npm test no sale a la red.
+      # zsh y fish: los shells nuevos que abren los tests de install.sh.
+      - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends ripgrep fd-find zsh fish
+      - run: node --test --test-shard=${{ matrix.shard }}/4 --import ./test/helpers/no-network.ts --test-reporter=spec "test/**/*.test.ts"
+
+  packaging:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -21,8 +49,19 @@ jobs:
           bun-version: 1.3.13
       - run: npm ci
       - run: npm run typecheck
-      # Pi baja fd y rg de github.com si no están en el PATH; npm test no sale a la red.
-      # zsh y fish: los shells nuevos que abren los tests de install.sh.
-      - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends ripgrep fd-find zsh fish
-      - run: npm test
       - run: npm run test:packaging
+
+  # El check que exige la protección de main. Junta los anteriores: verde sólo si todos pasaron. El release lo busca
+  # para no repetir los tests sobre un árbol que ya los pasó.
+  cierre:
+    needs: [tests, packaging]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Tests y packaging en verde
+        env:
+          TESTS: ${{ needs.tests.result }}
+          PACKAGING: ${{ needs.packaging.result }}
+        run: |
+          echo "tests: $TESTS · packaging: $PACKAGING"
+          [ "$TESTS" = success ] && [ "$PACKAGING" = success ]
