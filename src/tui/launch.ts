@@ -11,7 +11,7 @@ import { resolveRuntime } from "../core/runtime.ts";
 import { AGENT_SESSION_ENV } from "../guardrails/surfaces.ts";
 import { runPiImportOnboarding } from "../onboarding/pi-import.ts";
 import { CATALOG } from "../tools/catalog.ts";
-import { codemodeDefaultExtension, defaultExtensions, harnessKb } from "./defaults.ts";
+import { codemodeDefaultExtension, defaultExtensions } from "./defaults.ts";
 import { herdrExtension } from "./herdr.ts";
 import { isolatePi } from "./isolation.ts";
 import { linkBundledTools } from "./managed-tools.ts";
@@ -21,10 +21,10 @@ import { runtimeShellExtension } from "./runtime-shell.ts";
 import { workspaceExtension } from "./workspace/index.ts";
 import { questionsExtension } from "./questions/tool.ts";
 import { prMergeExtension } from "./pr-merge.ts";
-import { developmentOffline } from "./development-tickets.ts";
+import { offlineMode } from "./offline.ts";
 import { feedbackExtension } from "./feedback.ts";
-import { profilesExtension } from "./profiles.ts";
-import { developmentProfiles } from "./development-profile-selection.ts";
+import { profilesExtension } from "./profiles/extension.ts";
+import { localProfiles } from "../profiles/store.ts";
 import { flowExtension } from "./flow/extension.ts";
 import { FlowWorkspaceLink } from "./flow/workspace.ts";
 
@@ -63,13 +63,12 @@ export async function launchTui(args: string[], io: Io, deps: LaunchDeps = {}): 
 	const isolation = await isolatePi(args, dir, io);
 	// El workspace usa fullscreen; --tui-mode explícito gana y OMI_TUI=classic conserva el arranque anterior.
 	const workspace = io.env.OMI_TUI !== "classic";
-	const kb = harnessKb(args, io.env, dir);
 	const presentation = workspace ? ["--tui-mode", "fullscreen"] : [];
-	// El harness de desarrollo no se carga (#133): el chat es libre y nada arranca solo; OMI Flow corre sólo con /omi-flow.
+	// El chat es libre y nada arranca solo (#133): OMI Flow corre sólo con /omi-flow.
 	// El vínculo le dice a bash, a las tools de archivos y a los perfiles qué worktree y qué modelo tiene un flujo.
-	const link = new FlowWorkspaceLink(), offline = developmentOffline(args, io.env), profiles = developmentProfiles(io.homeDir);
-	const flowWork = { get state() { return link.modelHeld ? "implementer" : undefined; }, lockedReason: undefined, savedNotice: "El Implementador de OMI Flow está trabajando con su modelo: el chat toma el orquestador del perfil cuando cierre o se pause el step." };
-	const extensions = [omiToolsExtension(io), questionsExtension(), prMergeExtension(), await runtimeShellExtension(io, link), herdrExtension(io, args), workspaceExtension(io, args), await codemodeDefaultExtension(args), profilesExtension(io, args, { profiles, work: flowWork }), flowExtension(io, args, { link, offline, profiles }), feedbackExtension(dir, offline), ...isolation.extensions, ...await defaultExtensions(args, io.env, kb)];
+	const link = new FlowWorkspaceLink(), offline = offlineMode(args, io.env), profiles = localProfiles(io.homeDir);
+	const holder = { get held() { return link.modelHeld; }, savedNotice: "El Implementador de OMI Flow está trabajando con su modelo: el chat toma el orquestador del perfil cuando cierre o se pause el step." };
+	const extensions = [omiToolsExtension(io), questionsExtension(), prMergeExtension(), await runtimeShellExtension(io, link), herdrExtension(io, args), workspaceExtension(io, args), await codemodeDefaultExtension(args), profilesExtension(io, args, { profiles, holder }), flowExtension(io, args, { link, offline, profiles }), feedbackExtension(dir, offline), ...isolation.extensions, ...await defaultExtensions(args, io.env)];
 	// Son componentes del producto, no extensiones que el usuario deba administrar.
 	if (workspace) for (const extension of extensions) if (typeof extension !== "function") extension.hidden = true;
 	// Pi viene fijado dentro de OMI: actualizarlo por separado rompe el contrato del layout.

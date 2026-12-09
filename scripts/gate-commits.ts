@@ -1,5 +1,5 @@
 // Gate de commits convencionales (AGENTS.md): cada commit sin merges entre BASE y HEAD.
-// Es un comando simple a propósito: con Foundations, una línea con `;`, `|` o `$( )` pide sí.
+// Es un comando simple a propósito, sin `;`, `|` ni `$( )`.
 // Uso: node scripts/gate-commits.ts <base>. Sale 0 con CONVENTIONAL_COMMITS=PASS; 1 si falla; 2 sin base.
 import { gitBase, git } from "./gate-git.ts";
 

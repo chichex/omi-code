@@ -2,18 +2,18 @@
 // Implementador del perfil de la sesión; al cerrar o pausar el step vuelve al modelo que tenía. Sin celda, sigue el del chat.
 import { clampThinkingLevel } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { IMPLEMENTER_ROW, profileModelKey } from "../../harness/model-profiles.ts";
-import type { DevelopmentProfiles } from "../development-profile-selection.ts";
-import { resolveSessionProfile, sessionProfileName } from "../development-profile-session.ts";
+import { IMPLEMENTER_ROW, profileModelKey } from "../../profiles/catalog.ts";
+import { resolveSessionProfile, sessionProfileName } from "../../profiles/session.ts";
+import type { LocalProfiles } from "../../profiles/store.ts";
 import type { FlowWorkspaceLink } from "./workspace.ts";
 
 type Thinking = NonNullable<ExtensionContext["thinkingLevel"]>;
 export class ImplementerModel {
 	private base: { provider: string; id: string; thinking: Thinking } | undefined;
 	private readonly pi: ExtensionAPI;
-	private readonly profiles: Pick<DevelopmentProfiles, "readCatalog">;
+	private readonly profiles: Pick<LocalProfiles, "readCatalog">;
 	private readonly link: FlowWorkspaceLink;
-	constructor(pi: ExtensionAPI, profiles: Pick<DevelopmentProfiles, "readCatalog">, link: FlowWorkspaceLink) { this.pi = pi; this.profiles = profiles; this.link = link; }
+	constructor(pi: ExtensionAPI, profiles: Pick<LocalProfiles, "readCatalog">, link: FlowWorkspaceLink) { this.pi = pi; this.profiles = profiles; this.link = link; }
 
 	/** Pone el modelo del Implementador. Devuelve cuál quedó, para el aviso. Un modelo que no está o no entra frena el step. */
 	async enter(ctx: ExtensionContext): Promise<string> {

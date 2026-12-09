@@ -2,7 +2,7 @@
 // editable (con cursor) y la subvista Perfiles (sólo lectura). No lee disco ni conoce el borrador.
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { profileCell, profileModelKey, type ProfileCatalog, type ProfileCell, type ProfileRowDef } from "../../harness/model-profiles.ts";
+import { profileCell, profileModelKey, type ProfileCatalog, type ProfileCell, type ProfileRowDef } from "../../profiles/catalog.ts";
 import { text } from "./presentation.ts";
 
 /** Ancho de la columna de etiquetas, con su margen. */

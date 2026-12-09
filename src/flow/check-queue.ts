@@ -2,7 +2,7 @@
 // integridad. El lock del estado (store.ts) jamás se roba por su edad ni por un PID; este turno sí se retira si su
 // proceso ya no existe o si lleva el tope sin liberarse, porque equivocarse al juzgar un dueño muerto sólo hace correr
 // dos checks a la vez. Falla abierta: con un enlace, un error de disco o la espera agotada, el check corre sin turno y
-// lo avisa. Quien espera nunca crea archivos. La usan OMI Flow y, hasta la Fase 8 de #133, el harness viejo.
+// lo avisa. Quien espera nunca crea archivos. La usa OMI Flow.
 import { constants, type Stats } from "node:fs";
 import { lstat, open, unlink, type FileHandle } from "node:fs/promises";
 import { hostname } from "node:os";

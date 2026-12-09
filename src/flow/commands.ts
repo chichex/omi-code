@@ -1,5 +1,5 @@
 // Corre un comando del proyecto (setup, gates) en un checkout con la cancelación de árbol de procesos de Pi; nunca muestra
-// el entorno ni errores del backend. La usan OMI Flow y, hasta la Fase 8 de #133, el harness viejo.
+// el entorno ni errores del backend. La usa OMI Flow.
 import { StringDecoder } from "node:string_decoder";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import { childEnvironment } from "../core/process-environment.ts";

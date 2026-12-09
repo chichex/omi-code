@@ -1,0 +1,85 @@
+// El Orquestador del perfil de la sesión es el modelo del chat. Mientras el Implementador de OMI Flow tiene puesto su
+// modelo, no lo pisa. Nunca cambia de modelo en medio de un turno ni hacia uno que no entra el contexto actual: lo deja
+// pendiente y reintenta cuando se puede.
+import { clampThinkingLevel } from "@earendil-works/pi-ai";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { profileModelKey } from "../../profiles/catalog.ts";
+import { resolveSessionProfile, sessionProfileName } from "../../profiles/session.ts";
+import type { LocalProfiles } from "../../profiles/store.ts";
+import { plain } from "../confirmation-text.ts";
+import { canAsk } from "../questions/ask.ts";
+
+/** Por qué se revisa. `saved`: la persona cerró la tabla con Ctrl+S (con o sin cambios), el único pedido explícito de cambiar el chat.
+ * `session`: se abrió otra sesión dentro del mismo proceso (/new, /resume, fork). */
+export type ChatReason = "start" | "session" | "tree" | "saved" | "settled" | "compact";
+export interface SessionChat { apply(ctx: ExtensionContext, reason: ChatReason): Promise<void> }
+/** Quién más tiene puesto el modelo del chat: mientras `held`, el Orquestador no lo pisa. Hoy, el Implementador de OMI Flow. */
+export interface ChatHolder {
+	readonly held: boolean;
+	/** Qué decir si la persona guarda la tabla mientras otro tiene el modelo. */
+	readonly savedNotice: string;
+}
+/** Nadie más pone el modelo: el chat siempre sigue al Orquestador. */
+export const NO_HOLDER: ChatHolder = { held: false, savedNotice: "" };
+
+export interface ChatDeps {
+	/** El `--model` con que se lanzó OMI, si lo hubo. */
+	launchModel?: string | undefined;
+}
+export function sessionChat(pi: ExtensionAPI, holder: ChatHolder, profiles: Pick<LocalProfiles, "readCatalog">, deps: ChatDeps = {}): SessionChat {
+	// El flag gana en la sesión con que arrancó el proceso. Lo dejan de lado guardar la tabla, que es pedir el cambio,
+	// y abrir otra sesión, que ya no es ese arranque.
+	let launch = deps.launchModel;
+	let pending: "settled" | "compact" | undefined;
+	// Cada problema se avisa una vez: revisar el chat en cada cambio de árbol no puede llenar la pantalla.
+	const told = new Set<string>();
+	const once = (ctx: ExtensionContext, key: string, message: string, tone: "info" | "warning") => { if (!told.has(key)) { told.add(key); ctx.ui.notify(message, tone); } };
+	const change = async (ctx: ExtensionContext, reason: ChatReason): Promise<void> => {
+		pending = undefined;
+		// Sin TUI (print, json, rpc) manda lo que pidió quien lanzó el proceso.
+		if (!canAsk(ctx)) return;
+		if (reason === "saved" || reason === "session") launch = undefined;
+		if (reason === "saved") told.clear();
+		// Quien guarda la tabla mientras otro tiene el modelo tiene que saber cuándo le llega al chat.
+		if (holder.held) { if (reason === "saved") ctx.ui.notify(holder.savedNotice, "info"); return; }
+		const catalog = await profiles.readCatalog();
+		// Otro pudo tomar el modelo mientras se leía el catálogo.
+		if (holder.held) return;
+		const { profile, missing } = resolveSessionProfile(catalog, sessionProfileName(ctx));
+		// El nombre elegido viene de la rama de la sesión, que no pasa por la validación del catálogo.
+		if (missing !== undefined) once(ctx, `missing:${missing}`, `El perfil elegido para esta sesión («${plain(missing)}») ya no existe: el chat sigue al predeterminado. Elegí otro en Perfiles (OMI › p).`, "warning");
+		const cell = profile?.orchestrator;
+		// Sin perfil o sin orquestador, el chat usa el modelo de Pi.
+		if (!profile || !cell) return;
+		const key = profileModelKey(cell), where = `El orquestador del perfil «${profile.name}» (${key})`;
+		const found = ctx.modelRegistry.find(cell.provider, cell.id), model = found && found.api !== "pi-virtual" ? found : undefined;
+		const level = model && cell.thinking !== undefined ? clampThinkingLevel(model, cell.thinking) : undefined;
+		const same = !!model && ctx.model?.provider === model.provider && ctx.model.id === model.id;
+		// Ya es lo vigente: no hay nada que cambiar ni que avisar, tampoco si el proceso se lanzó con ese mismo --model.
+		if (same && (level === undefined || level === ctx.thinkingLevel)) return;
+		if (launch !== undefined) { once(ctx, "launch", `El chat de este arranque usa --model ${plain(launch)}. ${where} se aplica al chat con Ctrl+S en Perfiles (OMI › p).`, "info"); return; }
+		if (!model) { once(ctx, `gone:${key}`, `${where} no está disponible en esta máquina: el chat no cambia. Elegí otro en Perfiles (OMI › p).`, "warning"); return; }
+		if (!ctx.modelRegistry.hasConfiguredAuth(model)) { once(ctx, `auth:${key}`, `${where} no tiene autenticación: el chat no cambia. Usá /login.`, "warning"); return; }
+		if (!ctx.isIdle() || ctx.hasPendingMessages()) { pending = "settled"; return; }
+		if (!same) {
+			const tokens = ctx.getContextUsage()?.tokens;
+			if (tokens != null && tokens > model.contextWindow) {
+				pending = "compact";
+				once(ctx, `window:${key}`, `El contexto de esta sesión supera el límite de ${key}: el chat cambia al orquestador después de /compact.`, "warning");
+				return;
+			}
+			if (!await pi.setModel(model)) { once(ctx, `auth:${key}`, `${where} no tiene autenticación: el chat no cambia. Usá /login.`, "warning"); return; }
+		}
+		if (level !== undefined) pi.setThinkingLevel(level);
+		if (!same) ctx.ui.notify(`Perfil ${profile.name}: el chat usa ${key}${level === undefined ? "" : ` · ${level}`}.`, "info");
+	};
+	/** Un problema al leer el catálogo no interrumpe el arranque ni el cambio de árbol: la subvista Perfiles ya lo muestra. */
+	const apply = async (ctx: ExtensionContext, reason: ChatReason): Promise<void> => {
+		try { await change(ctx, reason); }
+		catch (error) { once(ctx, "error", `No se pudo aplicar el orquestador del perfil al chat: ${error instanceof Error ? error.message : "error desconocido"}.`, "warning"); }
+	};
+	pi.on("agent_settled", async (_event, ctx) => { if (pending === "settled") await apply(ctx, "settled"); });
+	pi.on("session_compact", async (_event, ctx) => { if (pending === "compact") await apply(ctx, "compact"); });
+	pi.on("session_shutdown", () => { pending = undefined; });
+	return { apply };
+}

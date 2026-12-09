@@ -4,9 +4,8 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { Input, matchesKey, wrapTextWithAnsi, type Component, type Focusable, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
-import { localReviewModelBlock } from "../../harness/lifecycle-local-review.ts";
-import { MAX_PROFILES, addProfile, profileNameProblem, removeProfile, renameProfile, setCell, setDefaultProfile } from "../../harness/model-profile-draft.ts";
-import { parseProfileCatalog, profileCell, type ModelProfile, type ProfileCatalog, type ProfileCell, type ProfileRowDef } from "../../harness/model-profiles.ts";
+import { parseProfileCatalog, profileCell, type ModelProfile, type ProfileCatalog, type ProfileCell, type ProfileRowDef } from "../../profiles/catalog.ts";
+import { MAX_PROFILES, addProfile, profileNameProblem, removeProfile, renameProfile, setCell, setDefaultProfile } from "../../profiles/draft.ts";
 import { OmiModelPicker } from "./model-picker.ts";
 import { cellIdentity, gridFirst, gridLayout, gridLegend, gridLines } from "./profiles-grid.ts";
 import { MODAL_CHROME_ROWS, modalBodyRows, modalHeight, modalHint, modalLines, text } from "./presentation.ts";
@@ -173,12 +172,8 @@ export class OmiProfilesTable implements Component, Focusable {
 		const lines = [theme.fg("muted", "Celda: ") + `${where} · ${value}`];
 		const model = inherited && this.options.models.find((item) => item.provider === inherited.provider && item.id === inherited.id);
 		if (inherited && !model) lines.push(theme.fg("warning", row === "orchestrator"
-			? `Ese modelo no está disponible en esta máquina: el chat no lo toma${this.options.profileRows.length > 1 ? " y las etapas que lo heredan se frenan" : ""}.`
-			: "Ese modelo no está disponible en esta máquina: el trabajo se frena al llegar a esta etapa."));
-		else if (row === "reviewLocal" && model) {
-			const blocked = localReviewModelBlock({ provider: model.provider, id: model.id, contextWindow: model.contextWindow });
-			if (blocked) lines.push(theme.fg("warning", `Review local no puede usar ${text(model.provider)}: elegí otro modelo en esta celda.`));
-		}
+			? `Ese modelo no está disponible en esta máquina: el chat no lo toma${this.options.profileRows.length > 1 ? " y las filas que lo heredan se frenan" : ""}.`
+			: "Ese modelo no está disponible en esta máquina: el flujo se frena al llegar a este agente."));
 		return lines;
 	}
 	private footer(theme: Theme, width: number): string[] {

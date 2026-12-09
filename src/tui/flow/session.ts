@@ -11,7 +11,7 @@ import { defaultFlowConfig, parseFlowConfig, type FlowConfig } from "../../flow/
 import type { GateDeps } from "../../flow/gates.ts";
 import { processAlive, readFlowState, updateFlowState, type FlowState } from "../../flow/state.ts";
 import { terminalSafe } from "../../flow/terminal.ts";
-import type { DevelopmentProfiles } from "../development-profile-selection.ts";
+import type { LocalProfiles } from "../../profiles/store.ts";
 import { HeldLoadout } from "./loadout.ts";
 import { ImplementerModel } from "./model.ts";
 import { FLOW_EVENT, type FlowEvent } from "./event.ts";
@@ -23,7 +23,7 @@ export const FLOW_LOADOUT = "omi-flow-loadout";
 const AnchorSchema = Type.Object({ issue: Type.Integer({ minimum: 1 }), commonDir: Type.String(), released: Type.Optional(Type.Literal(true)) });
 
 /** runner, now y gates: puertos que sólo los tests reemplazan. */
-export interface FlowDeps { runner?: Runner; now?: () => string; gates?: Pick<GateDeps, "run" | "turn">; profiles: Pick<DevelopmentProfiles, "readCatalog"> }
+export interface FlowDeps { runner?: Runner; now?: () => string; gates?: Pick<GateDeps, "run" | "turn">; profiles: Pick<LocalProfiles, "readCatalog"> }
 
 export class FlowSession {
 	state: FlowState | undefined;

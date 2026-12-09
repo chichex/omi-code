@@ -5,26 +5,22 @@ import type { GitSnapshot, Resources } from "./data.ts";
 import { workspaceName } from "./data.ts";
 import { actionsPanel, type ActionGroup, type ActionState } from "./github-actions.ts";
 import { dots, reasoningDots, sidebarBox, sidebarSurface } from "./indicators.ts";
-import type { IssueTriageState } from "./issue-triage.ts";
-import { ISSUE_TYPES } from "./issue-worktree.ts";
 import type { WorkspaceView } from "./navigation.ts";
 import type { SidebarSectionId } from "./preferences.ts";
 import { fit, gitSyncSummary, percentage, text, tokens } from "./presentation.ts";
 import { SEMANTICS } from "./semantics.ts";
 import type { SessionStats } from "./session-stats.ts";
 import { subagentsPanel, type SubagentMonitor } from "./subagents.ts";
-import { matchingWorkflow, workflowProgressPanel, type WorkflowProgress } from "./workflow-progress.ts";
 import type { FlowView } from "../flow/event.ts";
 
-export type SidebarTarget = WorkspaceView | "workspace" | "actions" | "subagents" | "context" | "resources" | "model" | "sidebar-settings" | "progress";
+export type SidebarTarget = WorkspaceView | "workspace" | "actions" | "subagents" | "context" | "resources" | "model" | "sidebar-settings";
 export interface SidebarState {
 	theme: Theme; cwd: string; height: number; git?: GitSnapshot | undefined; gitError: boolean; resources?: Resources | undefined;
 	actions: Record<ActionGroup, ActionState>; project?: string | undefined; envAt?: number | undefined; envError?: string | undefined;
 	context: { label: string; percent: number | undefined; limit: number | undefined };
-	issueTriage?: IssueTriageState | undefined; subagents: SubagentMonitor;
+	subagents: SubagentMonitor;
 	hiddenSections?: readonly SidebarSectionId[] | undefined; model?: { name: string; provider: string } | undefined;
 	thinking?: string | undefined; session?: SessionStats | undefined;
-	workflowProgress?: WorkflowProgress | undefined;
 	/** El flujo de OMI Flow atado a la sesión: trabaja en su worktree, no en este checkout. */
 	flow?: FlowView | undefined;
 }
@@ -97,17 +93,8 @@ function resourcesPanel(state: SidebarState): Panel {
 	] };
 }
 
-function progressPanel(state: SidebarState, progress: WorkflowProgress, width: number, compact: boolean): Panel {
-	const blocked = !!progress.blockedReason;
-	const rows = workflowProgressPanel(state.theme, progress, width, Number.MAX_SAFE_INTEGER).slice(1).map(line => row(line));
-	return { id: "issue", title: `PROGRESO · #${progress.issueNumber}${compact ? ` · ${text(progress.phaseLabel)}` : ""}`,
-		color: blocked || progress.status === "waiting" || progress.status === "paused" ? "warning" : "accent", target: "progress",
-		rows: compact ? rows.slice(blocked ? 4 : 2, blocked ? 5 : 3) : rows };
-}
-
 function panels(state: SidebarState, width: number, compact: boolean): Panel[] {
-	const { theme: t, git, issueTriage: triage } = state;
-	const issue = triage && (!git || git.root === triage.worktree && git.branch === triage.branch) ? triage : undefined;
+	const { theme: t } = state;
 	const tasks = state.subagents.tasks;
 	const failures = tasks.filter((task) => task.status === "error").length;
 	const running = tasks.filter((task) => task.status === "running").length;
@@ -119,10 +106,6 @@ function panels(state: SidebarState, width: number, compact: boolean): Panel[] {
 		{ id: "subagents", title: `SUBAGENTES${tasks.length ? ` · ${counts}` : ""}`, color: failures ? "error" : "syntaxVariable", target: "subagents",
 			rows: subagentsPanel(t, state.subagents, width, 2).slice(1).map((line) => row(line)) },
 		resourcesPanel(state)];
-	const progress = matchingWorkflow(state.workflowProgress, state.cwd, git);
-	if (progress) result.push(progressPanel(state, progress, width, compact));
-	else if (issue) result.push({ id: "issue", title: compact ? `ISSUE ACTIVO · #${issue.issue.number} · ${ISSUE_TYPES[issue.triage.type].label}` : "ISSUE ACTIVO", color: "accent",
-		rows: [...(compact ? [] : [row(t.fg("accent", `#${issue.issue.number} · ${ISSUE_TYPES[issue.triage.type].label}`))]), row(t.fg("muted", text(issue.issue.title)))] });
 	return result.filter((panel) => !state.hiddenSections?.includes(panel.id));
 }
 
@@ -138,26 +121,7 @@ function expandPanels(state: SidebarState, current: Panel[], normal: Panel[], wi
 		if (extra < 0 || extra > spare) return;
 		panel.rows = rows; if (title) panel.title = title; spare -= extra;
 	};
-	// The compact progress row reserves blockers (or activity). Spend spare rows on
-	// observed steps/checks first, without taking space from any other visible panel.
-	// The journey is all or nothing: a prefix of stages could hide the current one.
-	const progress = matchingWorkflow(state.workflowProgress, state.cwd, state.git);
-	const fullProgress = normal.find((panel) => panel.id === "issue" && panel.target === "progress");
-	if (joined && progress && fullProgress) {
-		// Filas del panel: estado, ruta, actividad, contadores, bloqueo y avisos de lentes si hay, etapas y pie.
-		const warnings = progress.warnings?.length ? progress.blockedReason ? 5 : 4 : undefined;
-		const first = 4 + (progress.blockedReason ? 1 : 0) + (warnings === undefined ? 0 : 1); const stages = progress.stages?.length ?? 0;
-		const selected = new Set([progress.blockedReason ? 4 : 2]);
-		const groups = [[3], [0], [1], [2], ...(progress.blockedReason ? [[4]] : []), ...(warnings === undefined ? [] : [[warnings]]), Array.from({ length: stages }, (_, i) => first + i), [first + stages]];
-		for (const group of groups) {
-			const added = group.filter((index) => index < fullProgress.rows.length && !selected.has(index));
-			if (!added.length) continue;
-			for (const index of added) selected.add(index);
-			const rows = fullProgress.rows.filter((_, offset) => selected.has(offset));
-			replace("issue", rows, selected.has(0) ? fullProgress.title : undefined);
-		}
-	}
-	if (joined) for (const id of ["session", "workspace", "omi", "issue"] as const) {
+	if (joined) for (const id of ["session", "workspace", "omi"] as const) {
 		const panel = normal.find((item) => item.id === id); if (panel) replace(id, panel.rows, panel.title);
 	}
 	replace("subagents", subagentsPanel(state.theme, state.subagents, width, Math.min(9, spare + 2)).slice(1).map((line) => row(line)));

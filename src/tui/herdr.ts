@@ -3,7 +3,6 @@
 
 import { createConnection } from "node:net";
 import type { Args, ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
-import { sessionBaseModel } from "./development-profile-routing.ts";
 import type { Io } from "../cli/io.ts";
 
 type State = "idle" | "working" | "blocked";
@@ -65,8 +64,7 @@ function resumeCommand(ctx: ExtensionContext, options: string[]): string[] | und
 	const file = ctx.sessionManager.getSessionFile();
 	if (!file) return undefined; // --no-session: no prometer una restauración imposible.
 	const args = ["omi", ...options, "--session", file];
-	const base = sessionBaseModel(ctx);
-	if (base) args.push("--model", `${base.provider}/${base.id}`);
+	if (ctx.model) args.push("--model", `${ctx.model.provider}/${ctx.model.id}`);
 	if (ctx.thinkingLevel !== undefined) args.push("--thinking", ctx.thinkingLevel);
 	// Herdr rechaza el reporte entero si resume_argv no cumple estos límites.
 	if (args.length > 64 || args.some((arg) => /['\p{Cc}]/u.test(arg)) ||

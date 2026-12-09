@@ -5,7 +5,7 @@ import { takeCheckTurn, CHECK_TURN_POLICY, type CheckCheckout, type CheckTurnPol
 import { runWorkflowCommand } from "./commands.ts";
 import type { GateRun } from "./state.ts";
 
-/** Tope de cada comando: el mismo del harness. */
+/** Tope de cada comando: 30 min. */
 export const GATE_TIMEOUT_SECONDS = 1800;
 const OUTPUT = 12000;
 export interface GateDeps { run?: typeof runWorkflowCommand; turn?: CheckTurnPolicy; now: () => string; onCommand?: (command: string, waiting?: string) => void }

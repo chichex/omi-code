@@ -1,7 +1,7 @@
 // GitHub de OMI Flow, por `gh`: el repo del flujo, el issue (leerlo o crearlo con el pedido) y el PR draft de la rama.
 // Lo que vuelve de GitHub es dato: se valida antes de usarlo y nunca se ejecuta.
 import type { Runner } from "../core/exec.ts";
-import { shorten } from "../harness/words.ts";
+import { shorten } from "./words.ts";
 import { terminalSafe } from "./terminal.ts";
 
 export interface GitHub { runner: Runner; signal?: AbortSignal }

@@ -22,9 +22,8 @@ import { GithubInspector } from "./github-inspector.ts";
 import { consumeSubagentEvent, SubagentMonitor } from "./subagents.ts";
 import { SubagentIndicator } from "./subagent-indicator.ts";
 import { readBranchPullRequest, type BranchPullRequest } from "./pull-request.ts";
-import { restoreIssueTriage, type IssueTriageState } from "./issue-triage.ts";
-import { holdSessionSwitch, sessionSwitchOwner } from "../development-tickets.ts";
-import { PROFILE_EDIT_EVENT, PROFILE_EVENT, PROFILE_FAVORITES_EVENT, PROFILE_REFRESH_EVENT, profileFavorites, profileViewError, sessionProfileView } from "../development-profile-view.ts";
+import { holdSessionSwitch, sessionSwitchOwner } from "../session-switch.ts";
+import { PROFILE_EDIT_EVENT, PROFILE_EVENT, PROFILE_FAVORITES_EVENT, PROFILE_REFRESH_EVENT, profileFavorites, profileViewError, sessionProfileView } from "../profiles/view.ts";
 import { preparePrincipalSession, PrincipalSessionBusyError } from "./main-workspace.ts";
 import { FLOW_EVENT, flowView, type FlowView } from "../flow/event.ts";
 
@@ -51,7 +50,6 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 		let branchPr: BranchPullRequest | undefined; let branchPrError: string | undefined;
 		let openingBranchPr = false;
 		let infoPrompt = false; let mainBusy = false;
-		let issueTriage: IssueTriageState | undefined;
 		let mainSessionTask: Promise<unknown> | undefined;
 		let environments: EnvironmentStatus[] = []; let services: string[] = []; let project: string | undefined; let envError: string | undefined; let envAt: number | undefined;
 		let localBusy = false; let remoteBusy = false; let timer: ReturnType<typeof setInterval> | undefined;
@@ -209,15 +207,14 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			if (active) await actions.find(([label]) => label === selected)?.[1]();
 		}
 		const header = workspaceHeader(() => ({ theme: theme(), cwd: ctx.cwd, git, view: view === "profiles" ? "omi" : view }), { palette, switchView });
-		const sidebarFrame = (width: number) => workspaceSidebar({ theme: theme(), cwd: ctx.cwd, height: Math.max(1, rows() - 6), git, gitError, resources, actions, project, envAt, envError, context: contextState(), issueTriage, subagents, hiddenSections: prefs.hiddenSections, model: ctx.model, thinking: ctx.thinkingLevel ?? "off", session, flow }, width);
+		const sidebarFrame = (width: number) => workspaceSidebar({ theme: theme(), cwd: ctx.cwd, height: Math.max(1, rows() - 6), git, gitError, resources, actions, project, envAt, envError, context: contextState(), subagents, hiddenSections: prefs.hiddenSections, model: ctx.model, thinking: ctx.thinkingLevel ?? "off", session, flow }, width);
 		const sidebar = new Lines((width) => sidebarFrame(width).lines, (event) => {
 			if (event.type !== "click") return;
 			const target = sidebarFrame(event.width).targets.get(event.y);
 			if (target === "resources") void showResources(); else if (target === "context") void showContext();
 			else if (target === "workspace") void showWorkspace(); else if (target === "actions") void showActions();
 			else if (target === "subagents") void showSubagents(); else if (target === "model") void openProfiles();
-			// «progress» sólo lo dibujaba el progreso del harness, que ya no se carga.
-			else if (target === "sidebar-settings") void customizeSidebar(); else if (target && target !== "progress") switchView(target);
+			else if (target === "sidebar-settings") void customizeSidebar(); else if (target) switchView(target);
 			return { handled: true };
 		});
 		async function openChange(): Promise<void> {
@@ -364,9 +361,8 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			unsubscribeSubagents = pi.events.on("omi:subagents", (event) => { if (active && consumeSubagentEvent(subagents, event)) { subagentIndicator.sync(); changed(); } });
 			unsubscribeProfiles?.(); unsubscribeProfiles = pi.events.on(PROFILE_EVENT, () => { if (active) changed(); });
 			flow = undefined; unsubscribeFlow?.(); unsubscribeFlow = pi.events.on(FLOW_EVENT, (event) => { flow = flowView(event); if (active) changed(); });
-			// La tabla de perfiles (del harness) devuelve los favoritos del selector: los guarda quien es dueño de las preferencias.
+			// La tabla de perfiles (de la extensión de perfiles) devuelve los favoritos del selector: los guarda quien es dueño de las preferencias.
 			unsubscribeFavorites?.(); unsubscribeFavorites = pi.events.on(PROFILE_FAVORITES_EVENT, (event) => { const favorites = profileFavorites(event, ctx.sessionManager.getSessionFile()); if (active && favorites) { prefs.favorites = favorites; void save(); } });
-			issueTriage = restoreIssueTriage(ctx.sessionManager.getBranch(), ctx.cwd);
 			if (!parsed.useTheme && !pi.getSettings().theme) {
 				const base = ctx.ui.getTheme("dark");
 				if (base) { const colors = Object.fromEntries(Object.entries(base.colors).map(([key, value]) => [key, colorToHex(value)])) as Record<keyof typeof base.colors, string>;
@@ -420,6 +416,6 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 		const update = (_event: unknown, context: ExtensionContext): void => { ctx = context; session = sessionStats(ctx.sessionManager.getBranch()); changed(); };
 		pi.on("message_end", update); pi.on("session_compact", update); pi.on("session_compact_failed", update);
 		pi.on("model_select", update); pi.on("thinking_level_select", update);
-		pi.on("session_tree", (_event, context) => { subagents.clear(); subagentIndicator.dispose(); issueTriage = restoreIssueTriage(context.sessionManager.getBranch(), context.cwd); update(_event, context); });
+		pi.on("session_tree", (_event, context) => { subagents.clear(); subagentIndicator.dispose(); update(_event, context); });
 	} };
 }

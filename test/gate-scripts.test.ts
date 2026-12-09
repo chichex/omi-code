@@ -4,10 +4,9 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { isSimpleCommand } from "../src/harness/authorization.ts";
 import { tempDir } from "./helpers/io.ts";
 
-// Los gates de AGENTS.md como scripts: comandos simples que Foundations no frena por sintaxis.
+// Los gates de AGENTS.md como scripts: comandos simples, sin `;`, `|` ni `$( )`.
 const script = (name: string) => fileURLToPath(new URL(`../scripts/${name}`, import.meta.url));
 async function repo(t: TestContext) {
 	const root = await tempDir(t);
@@ -69,7 +68,4 @@ test("gate_scripts: una base inválida o ausente falla sin decir PASS", async (t
 		const missing = r.run(name);
 		assert.equal(missing.code, 2, missing.out); assert.match(missing.out, /Uso: node scripts\//); assert.doesNotMatch(`${invalid.out}${missing.out}`, /PASS/);
 	}
-});
-test("gate_scripts: invocados con una base son comandos simples para Foundations", () => {
-	for (const command of ["node scripts/gate-commits.ts origin/main", "node scripts/gate-max-lines.ts 9aa9da8a81b59109101988ecf099ccd032ec1038"]) assert.equal(isSimpleCommand(command), true, command);
 });

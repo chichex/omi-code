@@ -3,12 +3,11 @@ import { mkdir, open, realpath, rm } from "node:fs/promises";
 import { hostname } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { sessionBaseModel } from "../development-profile-routing.ts";
-import { copySessionProfile } from "../development-profile-session.ts";
+import { copySessionProfile } from "../../profiles/session.ts";
 import { isInside } from "../../core/files.ts";
 import { readGit, safeText, type GitSnapshot } from "./data.ts";
 import { publishSessionSnapshot, readSessionSnapshot } from "./session-files.ts";
-import { registeredIssueWorktrees } from "./issue-worktree.ts";
+import { registeredWorktrees } from "./worktrees.ts";
 
 export interface PrincipalSession { sessionFile: string; cwd: string; created: boolean; branch: string; detached: boolean }
 export interface PrincipalSessionOptions { sessionDir?: string; signal: AbortSignal; isCurrent: () => boolean }
@@ -21,7 +20,7 @@ export async function preparePrincipalSession(git: GitSnapshot, ctx: ExtensionCo
 	if (!main || main.linked || await realpath(main.root) !== await realpath(git.mainRoot) || await realpath(main.commonDir) !== await realpath(git.commonDir)) {
 		throw new Error(`No se pudo verificar el repo principal en ${git.mainRoot}. Recuperá su ubicación antes de volver; no se creó ni modificó ningún checkout.`);
 	}
-	if (!(await registeredIssueWorktrees(main, options.signal)).some((tree) => resolve(tree.worktree) === resolve(git.root))) throw new Error("El worktree actual ya no pertenece al repo principal. Revisá git worktree list; no se cambió nada.");
+	if (!(await registeredWorktrees(main, options.signal)).some((tree) => resolve(tree.worktree) === resolve(git.root))) throw new Error("El worktree actual ya no pertenece al repo principal. Revisá git worktree list; no se cambió nada.");
 	const root = await realpath(main.root); current();
 	const lock = join(git.commonDir, "omi", "main-session.lock");
 	await mkdir(join(git.commonDir, "omi"), { recursive: true, mode: 0o700 });
@@ -67,8 +66,7 @@ export async function preparePrincipalSession(git: GitSnapshot, ctx: ExtensionCo
 		current();
 		const parentSession = ctx.sessionManager.getSessionFile();
 		const session = SessionManager.inMemory(main.root, parentSession ? { parentSession } : {});
-		const base = sessionBaseModel(ctx);
-		if (base) session.appendModelChange(base.provider, base.id);
+		if (ctx.model) session.appendModelChange(ctx.model.provider, ctx.model.id);
 		if (ctx.thinkingLevel) session.appendThinkingLevelChange(ctx.thinkingLevel);
 		copySessionProfile(ctx, session);
 		session.appendSessionInfo(`Repo principal · ${safeText(basename(main.root))}`);

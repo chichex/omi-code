@@ -6,13 +6,12 @@ import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
-import { ReviewMetadataSchema, buildReviewArtifact, parseReviewDispatchInputs, type GhaReviewArtifact } from "../src/harness/gha-review-contract.ts";
-import { GitHubReadClient } from "../src/harness/lifecycle-github-read.ts";
-import { PullSchema, githubChecked } from "../src/harness/lifecycle-github-schema.ts";
-import { lifecycleRef } from "../src/harness/lifecycle-config.ts";
+import { ReviewMetadataSchema, buildReviewArtifact, parseReviewDispatchInputs, type GhaReviewArtifact } from "./review/contract.ts";
+import { GitHubReadClient, gitRef } from "./review/github-read.ts";
+import { PullSchema, githubChecked } from "./review/github-schema.ts";
 import { runReadonlyGhaReview } from "./review-runner.ts";
-import { fixedReviewMaterial, readReviewGit as git, MAX_REVIEW_MATERIAL_BYTES } from "../src/harness/review-material.ts";
-export { MAX_REVIEW_MATERIAL_BYTES } from "../src/harness/review-material.ts";
+import { fixedReviewMaterial, readReviewGit as git, MAX_REVIEW_MATERIAL_BYTES } from "./review/material.ts";
+export { MAX_REVIEW_MATERIAL_BYTES } from "./review/material.ts";
 const { baseSha: _base, diffBaseSha: _diff, materialHash: _hash, materialComplete: _complete, fileCount: _count, ...ContextFields } = ReviewMetadataSchema.properties;
 const ContextSchema = Type.Object(ContextFields, { additionalProperties: false });
 const InspectionSchema = Type.Object({ ...ContextFields, baseSha: ReviewMetadataSchema.properties.baseSha, headBranch: Type.String({ minLength: 1, maxLength: 128 }), baseBranch: Type.String({ minLength: 1, maxLength: 128 }) }, { additionalProperties: false });
@@ -21,7 +20,7 @@ function fail(message: string): never { throw new Error(message); }
 export async function inspectReviewSubject(context: unknown, readPull: () => Promise<unknown>): Promise<ReviewInspection> {
  if (!Value.Check(ContextSchema, context)) fail("Metadata de workflow inválida");
  const pull = githubChecked(PullSchema, await readPull());
- if (pull.number !== context.pr || pull.head.sha !== context.headSha || pull.base.repo.full_name.toLowerCase() !== context.repo || pull.state !== "open" || pull.merged || !lifecycleRef(pull.head.ref) || !lifecycleRef(pull.base.ref)) fail("PR/HEAD/base ajenos o no vigentes");
+ if (pull.number !== context.pr || pull.head.sha !== context.headSha || pull.base.repo.full_name.toLowerCase() !== context.repo || pull.state !== "open" || pull.merged || !gitRef(pull.head.ref) || !gitRef(pull.base.ref)) fail("PR/HEAD/base ajenos o no vigentes");
  return { ...context, baseSha: pull.base.sha, headBranch: pull.head.ref, baseBranch: pull.base.ref };
 }
 export async function prepareReviewMaterial(options: { trustedRoot: string; prRoot: string; inspection: unknown }): Promise<{ metadata: Static<typeof ReviewMetadataSchema>; prompt: string }> {

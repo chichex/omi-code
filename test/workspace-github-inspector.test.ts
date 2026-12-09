@@ -4,7 +4,6 @@ import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { githubDetail, type InfoDetail } from "../src/tui/workspace/details.ts";
 import { GithubInspector } from "../src/tui/workspace/github-inspector.ts";
 import type { GithubItem, GitSnapshot } from "../src/tui/workspace/data.ts";
-import type { IssuePreparationEntry } from "../src/tui/workspace/issue-registry.ts";
 import { tempDir } from "./helpers/io.ts";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { getThemeByName } from "../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js";
@@ -12,10 +11,6 @@ import { githubViewLines } from "../src/tui/workspace/read-views.ts";
 
 // #122: la fila de Issues y PRs le da el ancho al título; número y estado accionable siguen, autor/tipo/worktree van al detalle.
 const row = (n: number, title: string, extra: Partial<GithubItem> = {}): GithubItem => ({ number: n, title, author: "ada-lovelace", labels: [], url: `https://github.com/test/repo/issues/${n}`, updatedAt: "", draft: false, head: "", base: "", review: "", ...extra });
-function record(phase: "triaged" | "worktree" | "ready"): IssuePreparationEntry {
-	const value = { version: 1, commonDir: "/c", phase, source: { body: "", labels: [] }, state: { version: 1, issue: { number: 1, title: "t", url: "" }, triage: { type: "fix", summary: "s", rationale: "r", scope: [], acceptanceCriteria: [], questions: [] }, worktree: "/work/issue-1-worktree", branch: "fix/issue-1", baseRef: "main", baseCommit: "a".repeat(40) } };
-	return { record: value as unknown as NonNullable<IssuePreparationEntry["record"]> };
-}
 interface ViewInput { kind?: "issues" | "prs"; items?: GithubItem[] | undefined; error?: string; selected?: number; hasGit?: boolean; remoteBusy?: boolean }
 function view(name: string, width: number, input: ViewInput = {}): string[] {
 	return githubViewLines(getThemeByName(name)!, { kind: input.kind ?? "issues", state: { items: input.items, error: input.error, at: 1000, selected: input.selected ?? 0 }, hasGit: input.hasGit ?? true, remoteBusy: input.remoteBusy ?? false,
@@ -39,18 +34,12 @@ test("workspace_issues: cada fila es el número y el título, con todo el ancho 
 	for (const width of [12, 16, 20, 28]) assert.ok(view("dark", width, { items: [row(1, "x")] }).every((line) => visibleWidth(line) === width));
 });
 
-test("workspace_detalle de issue es de sólo lectura: no ofrece iniciar ni retomar, y lo preparado antes se ve como dato", () => {
-	const item = row(1, "Arreglar el login");
-	const fresh = githubDetail({ kind: "issues", item, saved: undefined, body: "Pasos", staleBody: false });
-	const prepared = githubDetail({ kind: "issues", item, saved: record("ready"), body: "Pasos", staleBody: false });
-	for (const detail of [fresh, prepared]) {
-		assert.equal(detail.options?.confirmLabel, undefined, "sin botón de iniciar ni retomar");
-		assert.equal(detail.options?.subtitle, "GitHub · issue · sólo lectura");
-		assert.doesNotMatch(JSON.stringify(detail.content), /iniciar trabajo|retomar trabajo|harness|Offline/);
-	}
-	const shown = JSON.stringify(prepared.content);
-	assert.match(shown, /fix\/issue-1/); assert.match(shown, /issue-1-worktree/);
-	assert.match(JSON.stringify(githubDetail({ kind: "issues", item, saved: { error: "No se pudo leer" }, body: "", staleBody: false }).content), /Preparación anterior no disponible: No se pudo leer/);
+test("workspace_detalle de issue es de sólo lectura: no ofrece iniciar ni retomar", () => {
+	const detail = githubDetail({ kind: "issues", item: row(1, "Arreglar el login"), body: "Pasos" });
+	assert.equal(detail.options?.confirmLabel, undefined, "sin botón de iniciar ni retomar");
+	assert.equal(detail.options?.subtitle, "GitHub · issue · sólo lectura");
+	assert.doesNotMatch(JSON.stringify(detail.content), /iniciar trabajo|retomar trabajo|harness|Offline|Worktree|Preparación/);
+	assert.match(JSON.stringify(detail.content), /Pasos/);
 });
 
 test("workspace_detalle de issue: Enter sólo muestra el detalle, aunque se confirme el modal", async (t) => {
