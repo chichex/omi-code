@@ -12,6 +12,7 @@ import { codeIs, directories } from "./fs.ts";
 
 const MAX_BYTES = 4 * 1024 * 1024;
 const Text = (max: number) => Type.String({ maxLength: max });
+const Sha = () => Type.String({ pattern: "^[a-f0-9]{40}([a-f0-9]{24})?$" });
 const GateRunSchema = Type.Object({
 	command: Text(2000), exitCode: Type.Union([Type.Integer(), Type.Null()]),
 	outcome: Type.Union([Type.Literal("passed"), Type.Literal("failed"), Type.Literal("interrupted")]), output: Text(12000), at: Text(64),
@@ -22,24 +23,29 @@ const StateSchema = Type.Object({
 	repo: Type.String({ pattern: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", maxLength: 200 }),
 	issue: Type.Object({ number: Type.Integer({ minimum: 1 }), title: Text(2000), body: Text(200000), url: Text(2048) }, { additionalProperties: false }),
 	/** El commit de origin/main fijado al arrancar: base del worktree y de donde se leyó `.omi/flow.json`. */
-	base: Type.Object({ commit: Type.String({ pattern: "^[a-f0-9]{40}([a-f0-9]{24})?$" }) }, { additionalProperties: false }),
+	base: Type.Object({ commit: Sha() }, { additionalProperties: false }),
 	/** El `.omi/flow.json` de la base, tal cual; null: no había y vale el default. */
 	configFile: Type.Unknown(),
 	mainRoot: Text(4096), commonDir: Text(4096), worktree: Text(4096), branch: Text(255),
 	/** El worktree ya existe y recibió los cambios sin commitear del repo principal. */
 	prepared: Type.Boolean(),
 	status: Type.Union([Type.Literal("running"), Type.Literal("paused"), Type.Literal("done")]),
-	/** El step actual y en qué parte está: `pending` todavía no arrancó (pide confirmación si auto es false); `working`, su agente trabaja. */
+	/** El step actual y en qué parte está: `pending` todavía no arrancó (pide confirmación si auto es false); `working` ya
+	 * arrancó: su agente trabaja, o OMI ya tiene el sí para mergear y no lo vuelve a pedir al retomar. */
 	step: Text(64), stage: Type.Union([Type.Literal("pending"), Type.Literal("working")]),
 	/** Por qué está pausado, o cómo terminó. */
 	reason: Type.Optional(Text(4000)),
 	attempts: Type.Integer({ minimum: 0 }),
 	/** Los gates antes de tocar código y la última corrida al cerrar. */
 	baseline: Type.Array(GateRunSchema, { maxItems: 20 }), gates: Type.Array(GateRunSchema, { maxItems: 20 }),
-	/** Lo que dejaron el setup y los gates de antes de tocar código: no es del Implementador y no entra en el commit. */
+	/** Lo que dejaron el setup y los gates (los de antes de tocar código y los del cierre): no es del Implementador, no entra
+	 * en el commit y no frena el borrado del worktree al terminar. */
 	artifacts: Type.Optional(Type.Array(Text(4096), { maxItems: 2000 })),
-	commit: Type.Optional(Type.Object({ sha: Type.String({ pattern: "^[a-f0-9]{40}([a-f0-9]{24})?$" }), message: Text(300), summary: Text(8000) }, { additionalProperties: false })),
-	pr: Type.Optional(Type.Object({ number: Type.Integer({ minimum: 1 }), url: Text(2048) }, { additionalProperties: false })),
+	commit: Type.Optional(Type.Object({ sha: Sha(), message: Text(300), summary: Text(8000) }, { additionalProperties: false })),
+	/** `closed`: el PR se cerró sin merge y el flujo terminó con eso. */
+	pr: Type.Optional(Type.Object({ number: Type.Integer({ minimum: 1 }), url: Text(2048), closed: Type.Optional(Type.Literal(true)) }, { additionalProperties: false })),
+	/** El merge del PR: el commit que dejó en main y cuándo. Lo recibe `ship`. */
+	merge: Type.Optional(Type.Object({ commit: Sha(), at: Text(64) }, { additionalProperties: false })),
 	/** Lo que la persona escribió para el flujo (Comentar, o mientras corría) y el step que lo recibe. */
 	indications: Type.Array(Type.Object({ at: Text(64), step: Text(64), text: Text(8000), delivered: Type.Boolean() }, { additionalProperties: false }), { maxItems: 100 }),
 	skipped: Type.Array(Type.Object({ step: Text(64), reason: Text(500) }, { additionalProperties: false }), { maxItems: 20 }),

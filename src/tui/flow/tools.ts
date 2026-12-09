@@ -85,7 +85,8 @@ export function registerFlowTools(pi: ExtensionAPI, session: FlowSession): void 
 			}
 			if (sha === state.base.commit) throw new Error("No hay cambios en el worktree: no hay nada que commitear ni publicar. Si el pedido no necesita cambios, explicalo y terminá el turno sin tools.");
 			const config = session.config(state);
-			await session.save((s) => { s.gates = runs; s.commit = { sha, message, summary: input.summary.trim().slice(0, 8000) }; moveOn(s, config); });
+			// Lo que dejaron estos gates tampoco es de la persona: no frena el borrado del worktree al terminar.
+			await session.save((s) => { s.gates = runs; s.commit = { sha, message, summary: input.summary.trim().slice(0, 8000) }; s.artifacts = [...new Set([...s.artifacts ?? [], ...leftovers])].slice(0, 2000); moveOn(s, config); });
 			session.yielded = true;
 			const left = leftovers.length ? ` No entraron en el commit ${leftovers.length === 1 ? "un archivo que dejaron" : `${leftovers.length} archivos que dejaron`} los gates: ${leftovers.slice(0, 10).join(", ")}${leftovers.length > 10 ? "…" : ""}.` : "";
 			return { content: [{ type: "text", text: `Gates en verde${runs.length ? ` (${runs.length})` : ""}. OMI commiteó ${sha.slice(0, 7)} · ${message}.${left} El flujo sigue sin vos: terminá el turno.` }], details: undefined, terminate: true };

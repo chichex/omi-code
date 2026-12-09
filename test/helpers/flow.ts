@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { processRunner, type Runner } from "../../src/core/exec.ts";
+import { CI_POLICY, type CiPolicy } from "../../src/flow/ci-wait.ts";
 import { readFlowState } from "../../src/flow/state.ts";
 import { flowExtension } from "../../src/tui/flow/extension.ts";
 import { FLOW_EVENT, flowView, type FlowView } from "../../src/tui/flow/event.ts";
@@ -19,11 +20,19 @@ const URL = `https://github.com/${REPO}.git`;
 export const GATE = `node -e "process.exit(require('fs').readFileSync('value.txt','utf8').trim()==='2'?0:1)"`;
 export const flowFile = (implementation: Record<string, unknown> = {}, pr: Record<string, unknown> = { auto: true }, extra: unknown[] = []) =>
 	({ version: 1, steps: [{ id: "disambiguation" }, { id: "implementation", settings: { auto: true, gates: [GATE], ...implementation } }, { id: "pr", settings: pr }, ...extra] });
+/** Un check run del statusCheckRollup de GitHub. Sin conclusión, sigue en curso. */
+export const check = (name: string, conclusion?: string, startedAt = "2026-12-09T12:00:00Z") =>
+	({ __typename: "CheckRun", name, workflowName: "CI", status: conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion: conclusion ?? "", startedAt });
 
-interface Pull { number: number; head: string; title: string; body: string; state: "OPEN" | "MERGED" | "CLOSED" }
-export interface FlowWorld { issues: Map<number, { title: string; body: string }>; pulls: Pull[]; calls: string[][] }
+export interface Pull { number: number; head: string; title: string; body: string; state: "OPEN" | "MERGED" | "CLOSED"; isDraft?: boolean; merge?: string }
+/** checks: el statusCheckRollup del HEAD en cada lectura del PR. refuse: el PUT del merge falla con ese stderr, como una
+ * rama protegida. onMerge: corre después de que el PUT mergeó, antes de responder (un corte entre el merge y el guardado). */
+export interface FlowWorld {
+	issues: Map<number, { title: string; body: string }>; pulls: Pull[]; calls: string[][];
+	checks: (pull: Pull) => unknown[]; refuse?: string; onMerge?: (pull: Pull) => void | Promise<void>;
+}
 
-export async function flowFixture(t: TestContext, options: { flow?: unknown; dirty?: Record<string, string> } = {}): Promise<Fixture> {
+export async function flowFixture(t: TestContext, options: { flow?: unknown; dirty?: Record<string, string>; ci?: Partial<CiPolicy> } = {}): Promise<Fixture> {
 	const home = await realpath(await tempDir(t)), bare = join(home, "origin.git"), root = join(home, "repo");
 	const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 	await mkdir(bare); git(bare, "init", "--bare", "-b", "main"); await mkdir(root);
@@ -33,14 +42,19 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 	if (options.flow !== undefined) { await mkdir(join(root, ".omi")); await writeFile(join(root, ".omi/flow.json"), JSON.stringify(options.flow, null, 2)); }
 	git(root, "add", "."); git(root, "commit", "-q", "-m", "chore: inicial"); git(root, "push", "-q", "origin", "main");
 	for (const [path, content] of Object.entries(options.dirty ?? {})) await writeFile(join(root, path), content);
-	const world: FlowWorld = { issues: new Map([[42, { title: "Que value valga 2", body: "El valor tiene que ser 2." }]]), pulls: [], calls: [] };
+	const world: FlowWorld = { issues: new Map([[42, { title: "Que value valga 2", body: "El valor tiene que ser 2." }]]), pulls: [], calls: [], checks: () => [check("tests", "SUCCESS")] };
+	// Reloj falso: esperar el CI no tarda nada y el plazo se mide igual.
+	let clock = 0;
+	const ci: CiPolicy = { ...CI_POLICY, now: () => clock, sleep: async (milliseconds, signal) => { signal.throwIfAborted(); clock += milliseconds; await new Promise((resolve) => setImmediate(resolve)); }, ...options.ci };
 	const runner: Runner = { async run(command, args, opts) {
 		if (command === "git" && args.includes("get-url")) return { code: 0, stdout: `${URL}\n`, stderr: "" };
 		if (command !== "gh") return processRunner.run(command, args, opts);
 		world.calls.push(args);
 		const out = (value: unknown) => ({ code: 0, stdout: JSON.stringify(value), stderr: "" });
 		const issueJson = (n: number) => { const issue = world.issues.get(n); return issue && { number: n, ...issue, url: `https://github.com/${REPO}/issues/${n}`, state: "OPEN" }; };
-		const pullJson = (p: Pull) => ({ number: p.number, url: `https://github.com/${REPO}/pull/${p.number}`, state: p.state, isDraft: true, headRefName: p.head, headRefOid: git(bare, "rev-parse", `refs/heads/${p.head}`), isCrossRepository: false });
+		const pullJson = (p: Pull) => ({ number: p.number, url: `https://github.com/${REPO}/pull/${p.number}`, state: p.state, isDraft: p.isDraft ?? true, headRefName: p.head, headRefOid: git(bare, "rev-parse", `refs/heads/${p.head}`), isCrossRepository: false });
+		const pull = (n: number) => world.pulls.find((p) => p.number === n);
+		const fail = (stderr: string) => ({ code: 1, stdout: "", stderr });
 		if (args[0] === "repo" && args[1] === "view") return out({ nameWithOwner: REPO, hasIssuesEnabled: true, isFork: false, defaultBranchRef: { name: "main" } });
 		if (args[0] === "issue" && args[1] === "view") { const issue = issueJson(Number(args[2])); return issue ? out(issue) : { code: 1, stdout: "", stderr: "no existe" }; }
 		if (args[0] === "issue" && args[1] === "create") {
@@ -52,6 +66,28 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 		if (args[0] === "pr" && args[1] === "create") {
 			world.pulls.push({ number: 100 + world.pulls.length, head: args[args.indexOf("--head") + 1]!, title: args[args.indexOf("--title") + 1]!, body: opts?.input ?? "", state: "OPEN" });
 			return { code: 0, stdout: `https://github.com/${REPO}/pull/${99 + world.pulls.length}\n`, stderr: "" };
+		}
+		if (args[0] === "pr" && args[1] === "view") {
+			const p = pull(Number(args[2]));
+			if (!p) return fail("no existe");
+			return out({ ...pullJson(p), mergeCommit: p.merge ? { oid: p.merge } : null, mergedAt: p.merge ? "2026-12-09T13:00:00Z" : null, statusCheckRollup: world.checks(p) });
+		}
+		if (args[0] === "pr" && args[1] === "ready") { const p = pull(Number(args[2])); if (!p) return fail("no existe"); p.isDraft = false; return out(""); }
+		// El PUT de merge, como lo hace GitHub: sólo si el HEAD sigue en `sha`, y deja un commit nuevo en main.
+		const merge = /^repos\/test\/repo\/pulls\/(\d+)\/merge$/.exec(args[1] ?? "");
+		if (args[0] === "api" && merge && args[args.indexOf("--method") + 1] === "PUT") {
+			const p = pull(Number(merge[1])), field = (name: string) => args.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1);
+			if (!p) return fail("gh: Not Found (HTTP 404)");
+			if (world.refuse) return fail(world.refuse);
+			if (p.state !== "OPEN") return fail("gh: Pull Request is not mergeable (HTTP 405)");
+			if (p.isDraft !== false) return fail("gh: Pull Request is still a draft (HTTP 405)");
+			const head = git(bare, "rev-parse", `refs/heads/${p.head}`);
+			if (field("sha") !== head) return fail("gh: Head branch was modified. Review and try the merge again. (HTTP 409)");
+			const merged = git(bare, "-c", "user.name=GitHub", "-c", "user.email=noreply@github.test", "commit-tree", `${head}^{tree}`, "-p", "refs/heads/main", "-m", p.title);
+			git(bare, "update-ref", "refs/heads/main", merged);
+			p.state = "MERGED"; p.merge = merged;
+			await world.onMerge?.(p);
+			return out({ sha: merged, merged: true, message: "Pull Request successfully merged" });
 		}
 		throw new Error(`gh no previsto: ${args.join(" ")}`);
 	} };
@@ -70,16 +106,16 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 		isIdle: () => true, hasPendingMessages: () => false, isProjectTrusted: () => true, abort: () => {},
 		modelRegistry: { find: () => undefined, hasConfiguredAuth: () => true }, getContextUsage: () => undefined,
 	} as unknown as ExtensionContext;
-	return { home, bare, root, git, world, runner, link, session, notes, sent, selects, flows, io, ctx, ...await load({ io, runner, link, session, sent, flows }) };
+	return { home, bare, root, git, world, runner, link, session, notes, sent, selects, flows, io, ctx, ci, ...await load({ io, runner, link, session, sent, flows, ci }) };
 }
 interface SessionDouble { entries: { type: "custom"; customType: string; data: unknown; id: string }[]; answers: (string | undefined)[]; inputs: (string | undefined)[] }
 interface Loaded { tools: Map<string, ToolDefinition>; commands: Map<string, (args: string, ctx: ExtensionContext) => Promise<void>>; handlers: Map<string, ((event: unknown, ctx: ExtensionContext) => unknown)[]>; active: () => string[] }
 /** flows: lo que el flujo le contó al workspace por FLOW_EVENT, en orden. */
-interface Base { home: string; bare: string; root: string; git: (cwd: string, ...args: string[]) => string; world: FlowWorld; runner: Runner; link: FlowWorkspaceLink; session: SessionDouble; notes: { message: string; type: string | undefined }[]; sent: { customType: string; content: string }[]; selects: { title: string; options: string[] }[]; flows: (FlowView | undefined)[]; io: ReturnType<typeof testIo>; ctx: ExtensionContext }
+interface Base { home: string; bare: string; root: string; git: (cwd: string, ...args: string[]) => string; world: FlowWorld; runner: Runner; link: FlowWorkspaceLink; session: SessionDouble; notes: { message: string; type: string | undefined }[]; sent: { customType: string; content: string }[]; selects: { title: string; options: string[] }[]; flows: (FlowView | undefined)[]; io: ReturnType<typeof testIo>; ctx: ExtensionContext; ci: CiPolicy }
 export type Fixture = Base & Loaded;
 
 /** Carga la extensión en un Pi falso, como al abrir OMI: el mismo vínculo y la misma rama de la sesión. */
-export async function load(f: Pick<Base, "io" | "runner" | "link" | "session" | "sent"> & Partial<Pick<Base, "flows">>): Promise<Loaded> {
+export async function load(f: Pick<Base, "io" | "runner" | "link" | "session" | "sent"> & Partial<Pick<Base, "flows" | "ci">>): Promise<Loaded> {
 	const tools = new Map<string, ToolDefinition>(), commands = new Map<string, (args: string, ctx: ExtensionContext) => Promise<void>>();
 	const handlers = new Map<string, ((event: unknown, ctx: ExtensionContext) => unknown)[]>();
 	let active = ["read", "bash", "edit", "write"];
@@ -95,7 +131,7 @@ export async function load(f: Pick<Base, "io" | "runner" | "link" | "session" | 
 		events: { emit: (name: string, data: unknown) => { if (name === FLOW_EVENT) f.flows?.push(flowView(data)); }, on: () => () => {} },
 	} as unknown as ExtensionAPI;
 	const profiles = { readCatalog: async () => ({ version: 1 as const, defaultProfile: null, profiles: [] }) };
-	await flowExtension(f.io, [], { link: f.link, offline: false, profiles, runner: f.runner }).factory(pi);
+	await flowExtension(f.io, [], { link: f.link, offline: false, profiles, runner: f.runner, ...(f.ci ? { ci: f.ci } : {}) }).factory(pi);
 	return { tools, commands, handlers, active: () => active };
 }
 

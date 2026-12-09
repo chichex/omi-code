@@ -1,12 +1,19 @@
-// GitHub de OMI Flow, por `gh`: el repo del flujo, el issue (leerlo o crearlo con el pedido) y el PR draft de la rama.
+// GitHub de OMI Flow, por `gh`: el repo del flujo, el issue (leerlo o crearlo con el pedido), el PR draft de la rama y su
+// merge (leer el PR con sus checks, pasarlo a listo y mergear el commit revisado).
 // Lo que vuelve de GitHub es dato: se valida antes de usarlo y nunca se ejecuta.
 import type { Runner } from "../core/exec.ts";
+import { MERGE_METHODS, type MergeMethod } from "./config.ts";
+import { SHA } from "./git.ts";
 import { shorten } from "./words.ts";
 import { terminalSafe } from "./terminal.ts";
 
 export interface GitHub { runner: Runner; signal?: AbortSignal }
 export interface Issue { number: number; title: string; body: string; url: string }
 export interface PullRequest { number: number; url: string; state: "OPEN" | "CLOSED" | "MERGED"; isDraft: boolean; head: string; headSha: string }
+/** Un check del HEAD del PR, ya clasificado. Ej.: { name: "CI / tests", state: "pending" }. */
+export interface Check { name: string; state: "passed" | "failed" | "pending" }
+/** El PR con lo que mira `merge`: el commit del merge (si ya se mergeó) y los checks de su HEAD. */
+export interface PullView extends PullRequest { mergeCommit?: string; mergedAt?: string; checks: Check[] }
 
 const ENV = { GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", GH_PAGER: "cat", GIT_TERMINAL_PROMPT: "0", NO_COLOR: "1" };
 async function gh(g: GitHub, cwd: string, args: string[], input?: string): Promise<string> {
@@ -96,4 +103,57 @@ export async function createDraftPullRequest(g: GitHub, root: string, repo: stri
 	const created = await findPullRequest(g, root, repo, pr.branch);
 	if (created?.state !== "OPEN") throw new Error("No se pudo confirmar el PR creado; buscalo por la rama antes de reintentar");
 	return created;
+}
+
+// Un check run terminado en SUCCESS, NEUTRAL o SKIPPED pasa, como lo cuenta GitHub para la protección de la rama. Cualquier
+// otra conclusión (FAILURE, CANCELLED, TIMED_OUT, ACTION_REQUIRED, STARTUP_FAILURE, STALE) es rojo: esperar no la arregla.
+const PASSED = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
+const STATUS: Record<string, Check["state"]> = { SUCCESS: "passed", PENDING: "pending", EXPECTED: "pending", FAILURE: "failed", ERROR: "failed" };
+function checkOf(value: unknown): Check & { key: string; startedAt: string } {
+	const data = object(value), run = data.__typename === "CheckRun";
+	if (!run && data.__typename !== "StatusContext") throw new Error("Check de GitHub inválido");
+	const name = run ? data.name : data.context, workflow = run && typeof data.workflowName === "string" ? data.workflowName : "";
+	if (typeof name !== "string" || !name.trim()) throw new Error("Check de GitHub sin nombre");
+	let state: Check["state"] | undefined;
+	if (run) {
+		if (typeof data.status !== "string") throw new Error("Check de GitHub sin estado");
+		state = data.status !== "COMPLETED" ? "pending" : PASSED.has(String(data.conclusion)) ? "passed" : "failed";
+	} else state = typeof data.state === "string" ? STATUS[data.state] : undefined;
+	if (!state) throw new Error("Check de GitHub con un estado desconocido");
+	const label = terminalSafe(workflow ? `${workflow} / ${name}` : name).replace(/\s+/g, " ").trim().slice(0, 200);
+	return { name: label, state, key: `${workflow}\0${name}`, startedAt: typeof data.startedAt === "string" ? data.startedAt : "" };
+}
+/** Un check que se volvió a correr aparece varias veces: vale la corrida más nueva. */
+function latest(checks: ReturnType<typeof checkOf>[]): Check[] {
+	const by = new Map<string, ReturnType<typeof checkOf>>();
+	for (const check of checks) { const seen = by.get(check.key); if (!seen || check.startedAt >= seen.startedAt) by.set(check.key, check); }
+	return [...by.values()].map(({ name, state }) => ({ name, state }));
+}
+
+/** El PR del flujo por número, con el commit del merge y los checks de su HEAD. Tiene que ser el de la rama del flujo. */
+export async function readPull(g: GitHub, root: string, repo: string, number: number, branch: string): Promise<PullView> {
+	if (!Number.isSafeInteger(number) || number < 1) throw new Error("Número de PR inválido");
+	const data = object(json(await gh(g, root, ["pr", "view", String(number), "--repo", repo, "--json", "number,url,state,isDraft,headRefName,headRefOid,isCrossRepository,mergeCommit,mergedAt,statusCheckRollup"])));
+	const pr = pullOf(data, repo, branch);
+	if (!pr || pr.number !== number) throw new Error(`El PR #${number} ya no es el de la rama ${branch}`);
+	if (!SHA.test(pr.headSha)) throw new Error("PR con un HEAD inválido");
+	const merge = data.mergeCommit === null || data.mergeCommit === undefined ? undefined : object(data.mergeCommit).oid;
+	if (merge !== undefined && (typeof merge !== "string" || !SHA.test(merge))) throw new Error("Commit de merge inválido");
+	const mergedAt = typeof data.mergedAt === "string" && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(data.mergedAt) ? data.mergedAt : undefined;
+	const rollup = data.statusCheckRollup ?? [];
+	if (!Array.isArray(rollup) || rollup.length > 1000) throw new Error("Checks del PR inválidos");
+	return { ...pr, ...(merge ? { mergeCommit: merge } : {}), ...(mergedAt ? { mergedAt } : {}), checks: latest(rollup.map(checkOf)) };
+}
+
+/** Pasa el PR draft a listo para revisar. */
+export async function markReady(g: GitHub, root: string, repo: string, number: number): Promise<void> {
+	if (!Number.isSafeInteger(number) || number < 1) throw new Error("Número de PR inválido");
+	await gh(g, root, ["pr", "ready", String(number), "--repo", repo]);
+}
+
+/** Mergea el PR sólo si su HEAD sigue en `sha`: si avanzó, GitHub lo rechaza. Nunca con bypass de admin: la API de merge no
+ * lo tiene y `gh pr merge --admin` no se usa. Si GitHub no puede (protección de la rama, conflictos, permisos), tira con su motivo. */
+export async function mergePull(g: GitHub, root: string, repo: string, number: number, sha: string, method: MergeMethod): Promise<void> {
+	if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !Number.isSafeInteger(number) || number < 1 || !SHA.test(sha) || !MERGE_METHODS.includes(method)) throw new Error("Merge inválido");
+	await gh(g, root, ["api", `repos/${repo}/pulls/${number}/merge`, "--method", "PUT", "--hostname", "github.com", "-f", `sha=${sha}`, "-f", `merge_method=${method}`]);
 }

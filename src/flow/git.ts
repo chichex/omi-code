@@ -78,6 +78,21 @@ export async function ensureWorktree(git: Git, mainRoot: string, plan: { path: s
 	return realpath(plan.path);
 }
 
+/** Al terminar el flujo, borra su worktree; la rama queda, con sus commits. No lo borra si tiene cambios fuera de `ignore`
+ * (lo que dejaron el setup y los gates): devuelve esos archivos. Uno que ya no está no es un error. */
+export async function removeWorktree(git: Git, mainRoot: string, plan: { path: string; branch: string; ignore: readonly string[] }): Promise<{ removed: boolean; foreign: string[] }> {
+	if (!await exists(plan.path)) return { removed: false, foreign: [] };
+	const target = await realpath(plan.path);
+	let tree: { worktree: string; branch?: string } | undefined;
+	for (const t of await registered(git, mainRoot)) if (await realpath(t.worktree).catch(() => resolve(t.worktree)) === target) tree = t;
+	if (!tree || tree.branch !== `refs/heads/${plan.branch}`) throw new Error(`${plan.path} ya no es el worktree de ${plan.branch}: no se borra`);
+	const ignore = new Set(plan.ignore), foreign = (await changedFiles(git, target)).filter((file) => !ignore.has(file));
+	if (foreign.length) return { removed: false, foreign };
+	// --force: lo que dejaron el setup y los gates cuenta como cambio para Git, no para el flujo.
+	await gitOk(git, mainRoot, ["worktree", "remove", "--force", target], "No se pudo borrar el worktree");
+	return { removed: true, foreign: [] };
+}
+
 /** Los archivos con cambios sin commitear, también los nuevos. Con -z, un rename o una copia trae la ruta original en el
  * registro siguiente, sin status: se saltea. */
 export async function changedFiles(git: Git, root: string): Promise<string[]> {

@@ -126,7 +126,7 @@ test("flow_fase1: el prompt usa la ruta del worktree; /omi-flow stop vuelve al r
 	assert.equal(f.link.root({ sessionManager: f.ctx.sessionManager }), state.worktree);
 });
 
-test("flow_fase1: un .omi/flow.json inválido no arranca nada; sin archivo vale el default y lo que todavía no existe se saltea", async (t) => {
+test("flow_fase1: un .omi/flow.json inválido no arranca nada; sin archivo vale el default, que llega al merge, y lo que todavía no existe se saltea", async (t) => {
 	const bad = await flowFixture(t, { flow: { version: 1, steps: [{ id: "disambiguation" }, { id: "implementation", settings: { auto_fix: true } }, { id: "pr" }] } });
 	await drive(bad).command("#42");
 	assert.ok(bad.notes.some((n) => n.type === "error" && /settings.auto_fix no va en este step/.test(n.message)));
@@ -135,7 +135,8 @@ test("flow_fase1: un .omi/flow.json inválido no arranca nada; sin archivo vale 
 
 	const f = await flowFixture(t);
 	const d = drive(f);
-	f.session.answers.push("Seguir", "Seguir");
+	// implementation, pr y merge piden confirmación.
+	f.session.answers.push("Seguir", "Seguir", "Seguir");
 	await d.command("#42");
 	await until(() => f.sent.length === 1, "el arranque");
 	assert.match(f.sent[0]!.content, /no declara gates/);
@@ -144,9 +145,11 @@ test("flow_fase1: un .omi/flow.json inválido no arranca nada; sin archivo vale 
 	await d.settle();
 	await until(async () => (await d.state())?.status === "done", "el flujo termina");
 	const state = (await d.state())!;
-	assert.deepEqual(state.skipped.map((s) => s.step), ["triage", "plan", "merge", "ship"]);
-	assert.match(state.skipped[2]!.reason, /Fase 2/);
-	assert.deepEqual(await readdir(join(f.home, "repo-worktrees")), ["omi-42"]);
+	assert.deepEqual(state.skipped.map((s) => s.step), ["triage", "plan", "ship"]);
+	assert.match(state.skipped[2]!.reason, /Fase 6/);
+	assert.ok(state.merge, "el default mergea");
+	await until(() => f.notes.some((n) => n.message.includes("La sesión volvió al repo principal")), "el cierre del flujo");
+	assert.deepEqual(await readdir(join(f.home, "repo-worktrees")), [], "y al terminar borra el worktree");
 });
 
 test("flow_fase1: /omi-flow stop con el Implementador en pleno turno mantiene sus tools restringidas hasta que el turno termina", async (t) => {
