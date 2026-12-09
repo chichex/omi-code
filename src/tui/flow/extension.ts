@@ -4,6 +4,7 @@
 import type { ExtensionAPI, ExtensionContext, ExtensionFactory, InlineExtension } from "@earendil-works/pi-coding-agent";
 import type { Io } from "../../cli/io.ts";
 import { readFlowState } from "../../flow/state.ts";
+import { terminalSafe } from "../../flow/terminal.ts";
 import { begin, drive, resume } from "./driver.ts";
 import { flowSection, IMPLEMENTER_TOOLS, nudge, statusText, FLOW_MESSAGE } from "./prompts.ts";
 import { FlowSession, type FlowDeps } from "./session.ts";
@@ -76,7 +77,8 @@ function registerTurns(pi: ExtensionAPI, session: FlowSession): void {
 		if (session.implementing && event.streamingBehavior) { await record(session, event.text, true); return { action: "transform" as const, text: `Indicación de la persona para el flujo: ${event.text}` }; }
 		if (session.hostBusy || session.driving) {
 			const failed = await record(session, event.text, false);
-			ctx.ui.notify(failed ? `No se pudo anotar tu indicación (${failed}): escribila de nuevo cuando el flujo te pregunte o con /omi-flow pausado.` : `Anotado para el flujo #${state.issue.number}: le llega al próximo step y va en el cuerpo del PR.`, failed ? "warning" : "info");
+			const doing = session.doing ? ` OMI sigue con lo suyo: ${terminalSafe(session.doing)}.` : "";
+			ctx.ui.notify(failed ? `No se pudo anotar tu indicación (${failed}): escribila de nuevo cuando el flujo te pregunte o con /omi-flow pausado.` : `Anotado para el flujo #${state.issue.number}: le llega al próximo step y va en el cuerpo del PR.${doing}`, failed ? "warning" : "info");
 			return { action: "handled" as const };
 		}
 	});

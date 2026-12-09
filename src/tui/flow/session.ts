@@ -14,6 +14,7 @@ import { terminalSafe } from "../../flow/terminal.ts";
 import type { DevelopmentProfiles } from "../development-profile-selection.ts";
 import { HeldLoadout } from "./loadout.ts";
 import { ImplementerModel } from "./model.ts";
+import { FLOW_EVENT, type FlowEvent } from "./event.ts";
 import { IMPLEMENTER_TOOLS } from "./prompts.ts";
 import type { FlowWorkspaceLink } from "./workspace.ts";
 
@@ -35,8 +36,8 @@ export class FlowSession {
 	yielded = false;
 	/** El Implementador ya cortó una vez sin cerrar el step: la próxima, el flujo se pausa. */
 	nudged = false;
-	/** OMI está haciendo trabajo propio (setup, gates, push): lo que escribe la persona se anota como indicación. */
-	hostBusy = false;
+	/** Qué hace OMI por su cuenta (setup, gates, push), si hace algo: lo que escribe la persona se anota como indicación. */
+	private work: string | undefined;
 	controller = new AbortController();
 	readonly pi: ExtensionAPI; readonly io: Io; readonly link: FlowWorkspaceLink;
 	readonly runner: Runner; readonly now: () => string; readonly gates: Pick<GateDeps, "run" | "turn">;
@@ -108,7 +109,7 @@ export class FlowSession {
 	/** Al abrir o retomar la sesión: un flujo que quedó corriendo en un OMI que se cerró pasa a pausado. */
 	async restore(ctx: ExtensionContext, source: "start" | "reload" | "tree"): Promise<void> {
 		this.controller.abort(); this.epoch++;
-		this.state = undefined; this.implementing = false; this.fenced = false; this.yielded = false; this.nudged = false; this.context = ctx;
+		this.state = undefined; this.implementing = false; this.fenced = false; this.yielded = false; this.nudged = false; this.work = undefined; this.context = ctx;
 		this.link.set(this.sessionId(ctx), undefined);
 		this.loadout.recall(ctx.sessionManager.getBranch(), source);
 		this.loadout.release();
@@ -162,12 +163,24 @@ export class FlowSession {
 		this.show(ctx);
 	}
 
-	/** La línea de estado: qué flujo, en qué step y si espera algo. */
+	get hostBusy(): boolean { return this.work !== undefined; }
+	get doing(): string | undefined { return this.work; }
+	/** OMI empieza, sigue o termina trabajo propio. `what` va al pie; `line`, a una línea del chat que se actualiza en su lugar
+	 * mientras no aparezca otra cosa: sin ella, un setup de minutos se veía como un flujo trabado. undefined: terminó. */
+	working(ctx: ExtensionContext, what: string | undefined, line?: string): void {
+		this.work = what;
+		if (what && line && this.alive && this.state) ctx.ui.notify(`Flujo #${this.state.issue.number} · ${terminalSafe(line)}`, "info");
+		this.show(ctx);
+	}
+
+	/** La línea de estado: qué flujo, en qué step y si espera algo. El pie y la bienvenida del workspace la reciben por FLOW_EVENT. */
 	show(ctx = this.context): void {
 		if (!this.alive || !ctx) return;
 		const s = this.state;
-		const label = s && (s.status === "paused" ? "pausado" : s.status === "done" ? "terminado" : this.implementing ? "Implementador" : "OMI");
+		const label = s && (s.status === "paused" ? "pausado" : s.status === "done" ? "terminado" : this.implementing ? "Implementador" : this.work ?? "OMI");
 		ctx.ui.setStatus("omi-flow", s ? `Flow #${s.issue.number} · ${s.step} · ${label}` : undefined);
+		const event: FlowEvent = { flow: s && s.status !== "done" ? { issue: s.issue.number, worktree: s.worktree, branch: s.branch, ...(this.work && s.status === "running" ? { work: this.work } : {}) } : undefined };
+		this.pi.events?.emit(FLOW_EVENT, event);
 	}
 
 	/** Al cerrar la sesión: un flujo que corría acá queda pausado, sin tocar la pantalla. */

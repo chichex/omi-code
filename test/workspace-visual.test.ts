@@ -25,6 +25,7 @@ import { OmiSidebarSettings } from "../src/tui/workspace/sidebar-settings.ts";
 import { CHANGE_KINDS, PERMISSIONS, SEMANTICS } from "../src/tui/workspace/semantics.ts";
 import { PROFILE_EDIT_EVENT, PROFILE_EVENT, PROFILE_REFRESH_EVENT, storeProfileView } from "../src/tui/development-profile-view.ts";
 import { LEGACY_PROFILE_ROWS, ORCHESTRATOR_ROW } from "../src/harness/model-profiles.ts";
+import { FLOW_EVENT } from "../src/tui/flow/event.ts";
 
 const theme = { fg: (_role: string, value: string) => value, bold: (value: string) => value, style: (value: string) => value, getColorMode: () => "truecolor" } as unknown as Theme;
 
@@ -748,10 +749,35 @@ test("workspace_paleta: sin Foundations, Progreso ni «Trabajar en el issue sele
 	for (const gone of ["omi-progress", "omi-workflow", "omi-foundations", "omi-work"]) assert.ok(!ui.commands.has(gone), gone);
 });
 
+// #133: con un flujo atado, la sesión trabaja en su worktree y OMI corre el setup y los gates sin un turno del agente. Antes, la
+// bienvenida y el pie decían «Repo principal» y «Listo» mientras corría `npm test`, y el flujo parecía trabado.
+test("workspace_flow: con un flujo atado, la bienvenida y el pie muestran su worktree y lo que corre OMI", async (t) => {
+	const home = await tempDir(t); const root = join(home, "repo"); await mkdir(root);
+	const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+	git("init", "-b", "main"); git("config", "user.email", "test@example.test"); git("config", "user.name", "Test");
+	await writeFile(join(root, "main.txt"), "main"); git("add", "."); git("-c", "commit.gpgsign=false", "commit", "-m", "main");
+	const ui = await visualHarness(home, { cwd: root, trusted: true });
+	try {
+		const screen = () => ui.frame(132, 40).lines.map(stripTerminalSequences).join("\n");
+		for (let i = 0; i < 100 && !screen().includes("Repo principal"); i++) await setTimeout(20);
+		assert.match(screen(), /● Listo · Repo principal · main/);
+		ui.events.emit(FLOW_EVENT, { flow: { issue: 137, worktree: join(home, "repo-worktrees", "omi-137"), branch: "omi/137-merge", work: "npm test (3 de 3)" } });
+		assert.match(screen(), /● npm test \(3 de 3\) · Flujo #137 · Worktree · omi-137 · omi\/137-merge/, "el pie");
+		assert.match(screen(), /^ {2}Flujo #137 · Worktree · omi-137 · omi\/137-merge/m, "la bienvenida");
+		assert.match(screen(), /│ Flujo #137 · omi-137 +│/, "la lateral: el checkout sigue siendo el principal, pero la sesión trabaja en el worktree");
+		assert.doesNotMatch(screen(), /● Listo|cambios locales/);
+		ui.events.emit(FLOW_EVENT, { flow: { issue: 137, worktree: join(home, "repo-worktrees", "omi-137"), branch: "omi/137-merge" } });
+		assert.match(screen(), /● Listo · Flujo #137/, "sin trabajo de OMI, el pie vuelve a Listo");
+		ui.events.emit(FLOW_EVENT, { flow: undefined });
+		assert.match(screen(), /● Listo · Repo principal · main/);
+		assert.doesNotMatch(screen(), /Flujo #137/);
+	} finally { await ui.stop(); }
+});
+
 test("workspace_SUBAGENTS: bus real, render inmediato, sigue al quedar padre idle y finaliza por end", async (t) => {
 	const ui = await visualHarness(await tempDir(t)); t.after(ui.stop);
 	const screen = () => ui.frame(132, 70).lines.map(stripTerminalSequences).join("\n");
-	assert.equal(ui.subscriptions(), 3, "listeners de subagentes, perfiles y favoritos del selector"); assert.match(screen(), /SUBAGENTES/); assert.match(screen(), /Sin subagentes activos/);
+	assert.equal(ui.subscriptions(), 4, "listeners de subagentes, perfiles, favoritos del selector y OMI Flow"); assert.match(screen(), /SUBAGENTES/); assert.match(screen(), /Sin subagentes activos/);
 	ui.emitSession("tool_execution_start", { toolCallId: "native", toolName: "subagent", args: { agent: "worker", task: "No duplicar" } });
 	await ui.command("omi-subagents"); assert.match(ui.prompts.at(-1)!, /Sin subagentes activos/);
 	ui.events.emit("omi:subagents", { phase: "start", id: "bus-job", args: { tasks: [{ agent: "worker", task: "Implementar monitor" }, { agent: "scout", task: "Inspeccionar código" }] }, details: { results: [{ status: "pending" }, { status: "pending" }] } });

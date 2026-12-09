@@ -26,6 +26,7 @@ import { restoreIssueTriage, type IssueTriageState } from "./issue-triage.ts";
 import { holdSessionSwitch, sessionSwitchOwner } from "../development-tickets.ts";
 import { PROFILE_EDIT_EVENT, PROFILE_EVENT, PROFILE_FAVORITES_EVENT, PROFILE_REFRESH_EVENT, profileFavorites, profileViewError, sessionProfileView } from "../development-profile-view.ts";
 import { preparePrincipalSession, PrincipalSessionBusyError } from "./main-workspace.ts";
+import { FLOW_EVENT, flowView, type FlowView } from "../flow/event.ts";
 
 type View = WorkspaceView | "profiles";
 interface GithubList { items: GithubItem[] | undefined; error: string | undefined; at: number | undefined; selected: number }
@@ -42,6 +43,8 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 		const runningTools = new Map<string, string>();
 		const subagents = new SubagentMonitor(); let unsubscribeSubagents: (() => void) | undefined;
 		let unsubscribeProfiles: (() => void) | undefined; let unsubscribeFavorites: (() => void) | undefined;
+		// El flujo de OMI Flow atado a la sesión (#133): su worktree y lo que OMI corre por su cuenta, que no es un turno del agente.
+		let flow: FlowView | undefined; let unsubscribeFlow: (() => void) | undefined;
 		let git: GitSnapshot | undefined; let gitError = false; let resources: Resources | undefined;
 		const github: Record<GithubView, GithubList> = { issues: emptyGithubList(), prs: emptyGithubList() };
 		let actions: Record<ActionGroup, ActionState> = { reviews: {}, releases: {} };
@@ -206,7 +209,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			if (active) await actions.find(([label]) => label === selected)?.[1]();
 		}
 		const header = workspaceHeader(() => ({ theme: theme(), cwd: ctx.cwd, git, view: view === "profiles" ? "omi" : view }), { palette, switchView });
-		const sidebarFrame = (width: number) => workspaceSidebar({ theme: theme(), cwd: ctx.cwd, height: Math.max(1, rows() - 6), git, gitError, resources, actions, project, envAt, envError, context: contextState(), issueTriage, subagents, hiddenSections: prefs.hiddenSections, model: ctx.model, thinking: ctx.thinkingLevel ?? "off", session }, width);
+		const sidebarFrame = (width: number) => workspaceSidebar({ theme: theme(), cwd: ctx.cwd, height: Math.max(1, rows() - 6), git, gitError, resources, actions, project, envAt, envError, context: contextState(), issueTriage, subagents, hiddenSections: prefs.hiddenSections, model: ctx.model, thinking: ctx.thinkingLevel ?? "off", session, flow }, width);
 		const sidebar = new Lines((width) => sidebarFrame(width).lines, (event) => {
 			if (event.type !== "click") return;
 			const target = sidebarFrame(event.width).targets.get(event.y);
@@ -332,7 +335,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 		}, changed, () => rows() - 6);
 		const readPanes: Record<Exclude<View, "chat">, ReadView> = { issues: issuesPane, prs: prsPane, changes: changesPane, omi: omiPane, profiles: profilesPane };
 
-		const welcome = workspaceWelcome(() => ({ theme: theme(), cwd: ctx.cwd, git, modelShortcut, visible: !working && !ctx.sessionManager.getBranch().some((entry) => entry.type === "message") }), { palette, openProfiles, switchView });
+		const welcome = workspaceWelcome(() => ({ theme: theme(), cwd: ctx.cwd, git, flow, modelShortcut, visible: !working && !ctx.sessionManager.getBranch().some((entry) => entry.type === "message") }), { palette, openProfiles, switchView });
 		function buildRoot(): void {
 			if (!tui || !document || !editor || !footer) return;
 			if (!projectRoot) ({ projectRoot, baseRoot } = transcriptRoots({ document, workspaceDocument, pending, status, above, editor, below, footer }, theme, rows));
@@ -360,6 +363,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			ctx.ui.setWidget("omi-subagents-activity", () => subagentIndicator);
 			unsubscribeSubagents = pi.events.on("omi:subagents", (event) => { if (active && consumeSubagentEvent(subagents, event)) { subagentIndicator.sync(); changed(); } });
 			unsubscribeProfiles?.(); unsubscribeProfiles = pi.events.on(PROFILE_EVENT, () => { if (active) changed(); });
+			flow = undefined; unsubscribeFlow?.(); unsubscribeFlow = pi.events.on(FLOW_EVENT, (event) => { flow = flowView(event); if (active) changed(); });
 			// La tabla de perfiles (del harness) devuelve los favoritos del selector: los guarda quien es dueño de las preferencias.
 			unsubscribeFavorites?.(); unsubscribeFavorites = pi.events.on(PROFILE_FAVORITES_EVENT, (event) => { const favorites = profileFavorites(event, ctx.sessionManager.getSessionFile()); if (active && favorites) { prefs.favorites = favorites; void save(); } });
 			issueTriage = restoreIssueTriage(ctx.sessionManager.getBranch(), ctx.cwd);
@@ -372,7 +376,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			ctx.ui.setHeader(() => new Lines((width) => tui?.mode === "fullscreen" && layoutCompatible ? [] : header.render(width)));
 			ctx.ui.setFooter((ui, _theme, footerData) => {
 				tui = ui;
-				return workspaceFooter((width) => ({ theme: theme(), state: blocked ? "Esperando decisión" : working ? activity : "Listo", blocked, git, context: contextState(), sidebar: contextInSidebar(width),
+				return workspaceFooter((width) => ({ theme: theme(), state: blocked ? "Esperando decisión" : working ? activity : flow?.work ?? "Listo", blocked, git, flow, context: contextState(), sidebar: contextInSidebar(width),
 					extra: text([...footerData.getExtensionStatuses().values()].join(" · ")), model: ctx.model, thinking: ctx.thinkingLevel ?? "off", modelShortcut, pr: branchPr, prStale: branchPrError !== undefined }),
 					{ openPr: openBranchPr, openProfiles, palette, showContext, showWorkspace });
 			});
@@ -405,7 +409,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			working = !ctx.isIdle();
 			timer = setInterval(() => { void refreshLocal(); }, 3000); timer.unref(); if (parsed.offline || !ctx.isProjectTrusted()) void refreshRemote(); void refreshLocal(); changed();
 		});
-		pi.on("session_shutdown", async () => { active = false; unsubscribeSubagents?.(); unsubscribeSubagents = undefined; unsubscribeProfiles?.(); unsubscribeProfiles = undefined; unsubscribeFavorites?.(); unsubscribeFavorites = undefined; subagents.clear(); subagentIndicator.dispose(); if (ctx?.mode === "tui") ctx.ui.setWidget("omi-subagents-activity", undefined); controller.abort(); if (timer) clearInterval(timer); unsubscribeInput?.(); finishModal?.(); finishModal = undefined; if (tui && baseRoot && isViewportTUI(tui)) tui.setLayoutRoot(baseRoot); await Promise.all([saveQueue, mainSessionTask?.catch(() => {})]); });
+		pi.on("session_shutdown", async () => { active = false; unsubscribeFlow?.(); unsubscribeFlow = undefined; flow = undefined; unsubscribeSubagents?.(); unsubscribeSubagents = undefined; unsubscribeProfiles?.(); unsubscribeProfiles = undefined; unsubscribeFavorites?.(); unsubscribeFavorites = undefined; subagents.clear(); subagentIndicator.dispose(); if (ctx?.mode === "tui") ctx.ui.setWidget("omi-subagents-activity", undefined); controller.abort(); if (timer) clearInterval(timer); unsubscribeInput?.(); finishModal?.(); finishModal = undefined; if (tui && baseRoot && isViewportTUI(tui)) tui.setLayoutRoot(baseRoot); await Promise.all([saveQueue, mainSessionTask?.catch(() => {})]); });
 		pi.on("before_agent_start", (_event, context) => { ctx = context; working = true; activity = "Preparando turno"; changed(); });
 		pi.on("agent_start", (_event, context) => { ctx = context; working = true; activity = "Trabajando"; changed(); });
 		pi.on("agent_settled", (_event, context) => { ctx = context; working = false; runningTools.clear(); activity = "Listo"; void refreshLocal(); changed(); });

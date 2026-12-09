@@ -32,7 +32,7 @@ export function drive(session: FlowSession, ctx: ExtensionContext): void {
 			try { await session.pause(ctx, message(error)); }
 			catch (failure) { ctx.ui.notify(`El flujo #${session.state.issue.number} falló (${message(error)}) y no se pudo guardar la pausa: ${message(failure)}`, "error"); }
 		}
-		finally { session.driving = undefined; session.hostBusy = false; }
+		finally { session.driving = undefined; session.working(ctx, undefined); }
 	})();
 }
 
@@ -143,8 +143,15 @@ async function implementation(session: FlowSession, ctx: ExtensionContext, step:
 	const resumed = state.stage === "working";
 	if (!resumed) {
 		if (!step.settings.auto && !await confirm(session, ctx, "implementation", `Implementación · issue #${state.issue.number}\n${state.issue.title}\n¿Implemento el pedido?`, ["Seguir", "Comentar", "Pausar"], signal)) return;
-		session.hostBusy = true;
-		const checkout = { root: state.worktree, commonDir: state.commonDir }, deps = { ...session.gates, now: session.now, onCommand: (command: string, owner?: string) => ctx.ui.setStatus("omi-flow", `Flow #${state.issue.number} · ${owner ? `esperando turno de checks (${owner})` : command}`) };
+		// Setup y gates de base pueden tardar minutos: cada comando se ve en el chat y en el pie, no sólo en la línea de estado.
+		const total = (step.settings.setup ?? []).length + (step.settings.gates ?? []).length;
+		let started = 0;
+		const onCommand = (command: string, owner?: string) => {
+			const what = owner ? `esperando turno de checks (${owner}) para ${command}` : `${command} (${++started} de ${total})`;
+			session.working(ctx, what, `antes de pasarle el turno al Implementador corro el setup y los gates sobre la base: ${what}. Lo que escribas mientras tanto se anota para él.`);
+		};
+		session.working(ctx, "preparando implementation");
+		const checkout = { root: state.worktree, commonDir: state.commonDir }, deps = { ...session.gates, now: session.now, onCommand };
 		const git = { runner: session.runner, signal }, before = await changedFiles(git, state.worktree);
 		// Un comando cortado devuelve su corrida en vez de fallar: un stop no es un setup en rojo.
 		const setup = await runCommands(checkout, step.settings.setup ?? [], "setup", signal, deps);
@@ -154,7 +161,7 @@ async function implementation(session: FlowSession, ctx: ExtensionContext, step:
 		signal.throwIfAborted();
 		const artifacts = (await changedFiles(git, state.worktree)).filter((file) => !before.includes(file)).slice(0, 2000);
 		state = await session.save((s) => { s.stage = "working"; s.attempts = 0; s.baseline = baseline; s.artifacts = artifacts; });
-		session.hostBusy = false;
+		session.working(ctx, undefined);
 	}
 	const model = await session.enterImplementer(ctx);
 	if (signal.aborted) { await session.leaveImplementer(ctx); signal.throwIfAborted(); }
@@ -173,18 +180,17 @@ async function openPullRequest(session: FlowSession, ctx: ExtensionContext, step
 	const told = state.indications.filter((i) => i.step === "implementation").length;
 	const mentions = told ? `\nEl cuerpo incluye ${told === 1 ? "tu indicación" : `tus ${told} indicaciones`}.` : "";
 	if (!step.settings.auto && !await confirm(session, ctx, "pr", `PR draft · issue #${state.issue.number}\nGates en verde · ${commit.sha.slice(0, 7)} ${terminalSafe(commit.message)}${mentions}\n¿Abro el PR draft?`, ["Seguir", "Pausar"], signal)) return false;
-	session.hostBusy = true;
+	session.working(ctx, "publicando el PR draft", "publico la rama y abro el PR draft.");
 	const git = { runner: session.runner, signal };
 	await assertBranch(git, state.worktree, state.branch);
 	const head = await headOf(git, state.worktree);
 	if (head !== commit.sha) { await session.pause(ctx, `El worktree avanzó a ${head.slice(0, 12)} después de que pasaron los gates sobre ${commit.sha.slice(0, 12)}. Volvé a ese commit y seguí con /omi-flow.`); return false; }
-	ctx.ui.setStatus("omi-flow", `Flow #${state.issue.number} · pr · publicando`);
 	let pr = await findPullRequest(git, state.worktree, state.repo, state.branch);
 	if (pr?.state !== "MERGED" && await remoteHead(git, state.worktree, state.branch) !== head) await pushBranch(git, state.worktree, head, state.branch);
 	if (!pr) pr = await createDraftPullRequest(git, state.worktree, state.repo, { branch: state.branch, title: commit.message, body: pullRequestBody(state) });
 	const opened = pr;
 	state = await session.save((s) => { s.pr = { number: opened.number, url: opened.url }; moveOn(s, session.config(s)); });
+	session.working(ctx, undefined);
 	ctx.ui.notify(`Flujo #${state.issue.number} · PR draft #${opened.number}: ${opened.url}`, "info");
-	session.hostBusy = false;
 	return true;
 }
