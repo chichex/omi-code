@@ -8,6 +8,7 @@ import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-w
 import { processRunner, type Runner } from "../../src/core/exec.ts";
 import { readFlowState } from "../../src/flow/state.ts";
 import { flowExtension } from "../../src/tui/flow/extension.ts";
+import { FLOW_EVENT, flowView, type FlowView } from "../../src/tui/flow/event.ts";
 import { FlowWorkspaceLink } from "../../src/tui/flow/workspace.ts";
 import { tempDir, testIo } from "./io.ts";
 import { emitLikePi } from "./pi-events.ts";
@@ -56,7 +57,7 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 	} };
 	const link = new FlowWorkspaceLink();
 	const session: SessionDouble = { entries: [], answers: [], inputs: [] };
-	const notes: { message: string; type: string | undefined }[] = [], sent: { customType: string; content: string }[] = [], selects: { title: string; options: string[] }[] = [];
+	const notes: { message: string; type: string | undefined }[] = [], sent: { customType: string; content: string }[] = [], selects: { title: string; options: string[] }[] = [], flows: (FlowView | undefined)[] = [];
 	const io = testIo({ homeDir: home, cwd: root });
 	const ctx = {
 		cwd: root, hasUI: true, mode: "tui", model: undefined, thinkingLevel: "off",
@@ -69,15 +70,16 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 		isIdle: () => true, hasPendingMessages: () => false, isProjectTrusted: () => true, abort: () => {},
 		modelRegistry: { find: () => undefined, hasConfiguredAuth: () => true }, getContextUsage: () => undefined,
 	} as unknown as ExtensionContext;
-	return { home, bare, root, git, world, runner, link, session, notes, sent, selects, io, ctx, ...await load({ io, runner, link, session, sent }) };
+	return { home, bare, root, git, world, runner, link, session, notes, sent, selects, flows, io, ctx, ...await load({ io, runner, link, session, sent, flows }) };
 }
 interface SessionDouble { entries: { type: "custom"; customType: string; data: unknown; id: string }[]; answers: (string | undefined)[]; inputs: (string | undefined)[] }
 interface Loaded { tools: Map<string, ToolDefinition>; commands: Map<string, (args: string, ctx: ExtensionContext) => Promise<void>>; handlers: Map<string, ((event: unknown, ctx: ExtensionContext) => unknown)[]>; active: () => string[] }
-interface Base { home: string; bare: string; root: string; git: (cwd: string, ...args: string[]) => string; world: FlowWorld; runner: Runner; link: FlowWorkspaceLink; session: SessionDouble; notes: { message: string; type: string | undefined }[]; sent: { customType: string; content: string }[]; selects: { title: string; options: string[] }[]; io: ReturnType<typeof testIo>; ctx: ExtensionContext }
+/** flows: lo que el flujo le contó al workspace por FLOW_EVENT, en orden. */
+interface Base { home: string; bare: string; root: string; git: (cwd: string, ...args: string[]) => string; world: FlowWorld; runner: Runner; link: FlowWorkspaceLink; session: SessionDouble; notes: { message: string; type: string | undefined }[]; sent: { customType: string; content: string }[]; selects: { title: string; options: string[] }[]; flows: (FlowView | undefined)[]; io: ReturnType<typeof testIo>; ctx: ExtensionContext }
 export type Fixture = Base & Loaded;
 
 /** Carga la extensión en un Pi falso, como al abrir OMI: el mismo vínculo y la misma rama de la sesión. */
-export async function load(f: Pick<Base, "io" | "runner" | "link" | "session" | "sent">): Promise<Loaded> {
+export async function load(f: Pick<Base, "io" | "runner" | "link" | "session" | "sent"> & Partial<Pick<Base, "flows">>): Promise<Loaded> {
 	const tools = new Map<string, ToolDefinition>(), commands = new Map<string, (args: string, ctx: ExtensionContext) => Promise<void>>();
 	const handlers = new Map<string, ((event: unknown, ctx: ExtensionContext) => unknown)[]>();
 	let active = ["read", "bash", "edit", "write"];
@@ -90,6 +92,7 @@ export async function load(f: Pick<Base, "io" | "runner" | "link" | "session" | 
 		getAllTools: () => [...tools.keys(), "bash"].map((name) => ({ name })),
 		sendMessage: (message: { customType: string; content: string }) => { f.sent.push(message); },
 		setModel: async () => true, setThinkingLevel: () => {},
+		events: { emit: (name: string, data: unknown) => { if (name === FLOW_EVENT) f.flows?.push(flowView(data)); }, on: () => () => {} },
 	} as unknown as ExtensionAPI;
 	const profiles = { readCatalog: async () => ({ version: 1 as const, defaultProfile: null, profiles: [] }) };
 	await flowExtension(f.io, [], { link: f.link, offline: false, profiles, runner: f.runner }).factory(pi);

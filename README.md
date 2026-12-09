@@ -309,7 +309,8 @@ para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual
 - **Worktree.** Sale de `origin/main` después de un `fetch`, en `<repo>-worktrees/omi-<N>` con la rama `omi/<N>-<slug>`. Si el repo principal tiene
   cambios sin commitear, los lleva al worktree y avisa. Mientras dura el flujo, `read`, `edit`, `write`, `grep`, `find`, `ls` y `bash` trabajan ahí y las
   tools de archivos rechazan rutas de afuera, también las absolutas. Al terminar, la sesión vuelve al repo principal; el worktree queda hasta el merge.
-- **`implementation`.** OMI corre `setup` y los `gates` una vez antes de tocar código. Después trabaja el **Implementador**, con el modelo de su fila en
+- **`implementation`.** OMI corre `setup` y los `gates` una vez antes de tocar código; pueden tardar minutos, y el chat y el pie muestran qué comando
+  corre («npm test (3 de 3)»). Con un flujo atado, la bienvenida, el pie y la lateral muestran su worktree. Después trabaja el **Implementador**, con el modelo de su fila en
   Perfiles: lee y edita el worktree, sin bash. `omi_flow_gates` corre los gates, `omi_flow_git` muestra status, diff y log, y `omi_flow_done` cierra el step.
   OMI corre los gates: si pasan, commitea con el mensaje del Implementador; si no, gasta un intento. Al agotar `max_attempts`, el flujo se pausa.
   El commit lleva lo que cambió el Implementador: lo que dejan el setup y los gates (coverage, builds) queda afuera y se avisa.

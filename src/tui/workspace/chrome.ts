@@ -9,6 +9,13 @@ import { WORKSPACE_VIEWS, workspaceTabs, type WorkspaceView } from "./navigation
 import { align, fit, surface, text } from "./presentation.ts";
 import { footerStatus, type BranchPullRequest, type FooterStatus } from "./pull-request.ts";
 import { reasoningDots } from "./indicators.ts";
+import type { FlowView } from "../flow/event.ts";
+
+/** Dónde trabaja la sesión: con un flujo atado, su worktree y su rama, no el checkout del cwd. */
+function placeOf(git: GitSnapshot | undefined, flow: FlowView | undefined): string | undefined {
+	if (flow) return `Flujo #${flow.issue} · Worktree · ${text(basename(flow.worktree))} · ${text(flow.branch)}`;
+	return git ? `${text(workspaceName(git))} · ${text(git.branch)}` : undefined;
+}
 
 type Action = () => void | Promise<void>;
 interface NavigationActions { palette: Action; switchView: (view: WorkspaceView) => void }
@@ -23,14 +30,14 @@ export function workspaceHeader(snapshot: () => HeaderSnapshot, actions: Navigat
 	}, (event) => { if (event.type !== "click") return; if (event.y === 0 && event.x > event.width - 22) { void actions.palette(); return { handled: true }; } if (event.y === 1) { const tab = workspaceTabs(event.width, snapshot().view).find((item) => event.x >= item.start && event.x < item.end); if (tab) { actions.switchView(tab.view); return { handled: true }; } } return undefined; });
 }
 
-interface WelcomeSnapshot { theme: Theme; cwd: string; git: GitSnapshot | undefined; visible: boolean; modelShortcut: string }
+interface WelcomeSnapshot { theme: Theme; cwd: string; git: GitSnapshot | undefined; visible: boolean; modelShortcut: string; flow?: FlowView | undefined }
 export function workspaceWelcome(snapshot: () => WelcomeSnapshot, actions: NavigationActions & { openProfiles: Action }): Component {
 	let commandStart = 8;
 	return new Lines((width) => {
-		const { theme: t, cwd, git, visible, modelShortcut } = snapshot();
+		const { theme: t, cwd, git, visible, modelShortcut, flow } = snapshot();
 		if (!visible) return [];
 		const name = text(basename(git?.root ?? cwd));
-		const identity = git ? `${text(git.branch)} · ${text(workspaceName(git))} · ${git.changeCount} cambios locales` : text(cwd);
+		const identity = flow ? placeOf(git, flow)! : git ? `${text(git.branch)} · ${text(workspaceName(git))} · ${git.changeCount} cambios locales` : text(cwd);
 		const description = wrapTextWithAnsi("La conversación aparece acá. Podés empezar escribiendo o abrir los comandos.", Math.max(1, width - 4));
 		commandStart = 7 + description.length;
 		const lines = ["", t.fg("accent", t.bold("omi code")), "", `¿Qué hacemos en ${name}?`, "", t.fg("muted", identity), ...description.map((line) => t.fg("muted", line)), "", t.fg("muted", "Ctrl K   Comandos"), t.fg("muted", `${modelShortcut}   Perfiles de modelos`), t.fg("muted", "Ctrl 4   Revisar cambios"), ""];
@@ -51,11 +58,12 @@ interface FooterSnapshot {
 	modelShortcut: string;
 	pr: BranchPullRequest | undefined;
 	prStale: boolean;
+	flow?: FlowView | undefined;
 }
 interface FooterActions { openPr: (pr: BranchPullRequest) => Promise<void>; openProfiles: Action; palette: Action; showContext: Action; showWorkspace: Action }
 function statusAt(snapshot: FooterSnapshot, width: number): FooterStatus {
-	const { theme: t, state, blocked, git, context, sidebar, extra, pr, prStale } = snapshot;
-	const left = ` ${t.fg(blocked ? "warning" : "success", "●")} ${text(state)} · ${text(workspaceName(git))}${git ? ` · ${text(git.branch)}` : ""}`;
+	const { theme: t, state, blocked, git, context, sidebar, extra, pr, prStale, flow } = snapshot;
+	const left = ` ${t.fg(blocked ? "warning" : "success", "●")} ${text(state)} · ${placeOf(git, flow) ?? text(workspaceName(git))}`;
 	const hint = sidebar ? extra || `Ctrl 1–${WORKSPACE_VIEWS.length} vistas · /omi` : `Contexto ${context.label}${context.percent === undefined ? "" : ` · ${context.percent.toFixed(0)}%`}`;
 	return footerStatus(t, left, hint, width, pr, prStale);
 }

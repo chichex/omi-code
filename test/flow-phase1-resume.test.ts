@@ -86,14 +86,22 @@ test("flow_fase1: /omi-flow <pedido> crea el issue con el texto y arranca", asyn
 	assert.equal(state?.branch, "omi/43-que-value-valga-2");
 });
 
-test("flow_fase1: lo que la persona escribe mientras OMI corre el setup queda como indicación para el Implementador", async (t) => {
-	const f = await flowFixture(t, { flow: flowFile({ setup: [`node -e "setTimeout(() => {}, 1500)"`] }) });
+test("flow_fase1: mientras OMI corre el setup se ve en el chat y en el pie, y lo que la persona escribe queda como indicación", async (t) => {
+	const setup = `node -e "setTimeout(() => {}, 1500)"`;
+	const f = await flowFixture(t, { flow: flowFile({ setup: [setup] }) });
 	const d = drive(f);
 	await d.command("#42");
-	await until(async () => (await d.state())?.prepared === true, "el worktree");
+	// El setup y los gates de base tardan: antes no se veía nada y el flujo parecía trabado.
+	await until(() => f.notes.some((n) => n.message.includes(`${setup} (1 de 2)`)), "el setup a la vista en el chat");
+	assert.match(f.notes.at(-1)!.message, /^Flujo #42 · antes de pasarle el turno al Implementador corro el setup y los gates sobre la base/);
+	assert.equal(f.flows.at(-1)?.work, `${setup} (1 de 2)`, "el pie no dice «Listo»");
+	assert.match(f.flows.at(-1)!.worktree, /omi-42$/);
 	const handled = await d.emit("input", { text: "usá zod", source: "interactive" });
 	assert.deepEqual(handled, { action: "handled" });
+	assert.match(f.notes.at(-1)!.message, /^Anotado para el flujo #42: .* OMI sigue con lo suyo: node -e/);
 	await until(() => f.sent.length === 1, "el arranque");
+	assert.ok(f.notes.some((n) => n.message.includes("(2 de 2)")), "el gate de base también se ve");
+	assert.equal(f.flows.at(-1)?.work, undefined, "con el Implementador, OMI ya no corre nada");
 	assert.match(f.sent[0]!.content, /- usá zod/);
 	const steer = await d.emit("input", { text: "y agregá un test", source: "interactive", streamingBehavior: "steer" });
 	assert.deepEqual(steer, { action: "transform", text: "Indicación de la persona para el flujo: y agregá un test" });

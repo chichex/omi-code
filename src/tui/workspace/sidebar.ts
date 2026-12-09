@@ -14,6 +14,7 @@ import { SEMANTICS } from "./semantics.ts";
 import type { SessionStats } from "./session-stats.ts";
 import { subagentsPanel, type SubagentMonitor } from "./subagents.ts";
 import { matchingWorkflow, workflowProgressPanel, type WorkflowProgress } from "./workflow-progress.ts";
+import type { FlowView } from "../flow/event.ts";
 
 export type SidebarTarget = WorkspaceView | "workspace" | "actions" | "subagents" | "context" | "resources" | "model" | "sidebar-settings" | "progress";
 export interface SidebarState {
@@ -24,6 +25,8 @@ export interface SidebarState {
 	hiddenSections?: readonly SidebarSectionId[] | undefined; model?: { name: string; provider: string } | undefined;
 	thinking?: string | undefined; session?: SessionStats | undefined;
 	workflowProgress?: WorkflowProgress | undefined;
+	/** El flujo de OMI Flow atado a la sesión: trabaja en su worktree, no en este checkout. */
+	flow?: FlowView | undefined;
 }
 interface Row { line: string; target?: SidebarTarget }
 interface Panel {
@@ -41,7 +44,8 @@ function projectPanel(state: SidebarState, width: number, compact: boolean): Pan
 	const compactLine = git ? `${fit(t.fg("accent", branch), Math.max(0, width - visibleWidth(summary) - 3)).trimEnd()} · ${summary}` : branch;
 	return { id: "workspace", title: compact ? `PROYECTO · ${name}` : "PROYECTO", color: "syntaxType", target: "workspace",
 		rows: compact ? [row(gitError && !git ? summary : compactLine)] : [row(t.bold(name)),
-			row(t.fg("accent", `${branch}${git ? ` · ${text(workspaceName(git))}` : ""}`)), row(summary)] };
+			row(t.fg("accent", `${branch}${git ? ` · ${text(workspaceName(git))}` : ""}`)), row(summary),
+			...(state.flow ? [row(t.fg("warning", `Flujo #${state.flow.issue} · ${text(basename(state.flow.worktree))}`))] : [])] };
 }
 
 function sessionPanel(state: SidebarState, width: number, compact: boolean): Panel {
