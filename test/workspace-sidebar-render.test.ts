@@ -4,24 +4,20 @@ import { backgroundAnsi, parseColor, sliceByColumn, stripTerminalSequences, visi
 import { getActiveBackgroundAnsi } from "../node_modules/@earendil-works/pi-tui/dist/utils.js";
 import { getThemeByName } from "../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js";
 import type { GitSnapshot, Resources } from "../src/tui/workspace/data.ts";
-import type { IssueTriageState } from "../src/tui/workspace/issue-triage.ts";
 import { workspaceSidebar } from "../src/tui/workspace/sidebar.ts";
 import { SubagentMonitor } from "../src/tui/workspace/subagents.ts";
 
-const sectionIds = ["workspace", "session", "actions", "omi", "subagents", "resources", "issue"] as const;
-const titles = ["PROYECTO", "SESIÓN", "GITHUB ACTIONS", "OMI", "SUBAGENTES", "RECURSOS", "ISSUE ACTIVO"];
+const sectionIds = ["workspace", "session", "actions", "omi", "subagents", "resources"] as const;
+const titles = ["PROYECTO", "SESIÓN", "GITHUB ACTIONS", "OMI", "SUBAGENTES", "RECURSOS"];
 type State = Parameters<typeof workspaceSidebar>[0];
 const git: GitSnapshot = { root: "/repo/Proyecto漢🙂", gitDir: "/repo/.git", commonDir: "/repo/.git", mainRoot: "/repo", linked: true,
 	branch: "feat/sidebar", detached: false, changes: [], changeCount: 3, tracking: true, ahead: 2, behind: 1 };
 const resources: Resources = { host: "host-漢🙂", cpu: 37, processCpu: 2.5, totalRam: 16 * 2 ** 30, availableRam: 6 * 2 ** 30, rss: 256 * 2 ** 20,
 	memoryEstimated: true, disk: { total: 100 * 2 ** 30, used: 41 * 2 ** 30, available: 59 * 2 ** 30 } };
-const issue: IssueTriageState = { version: 1, issue: { number: 42, title: "ISSUE_VISIBLE 漢🙂", url: "" },
-	triage: { type: "fix", summary: "Corregir lateral", rationale: "Bug", scope: [], acceptanceCriteria: [], questions: [] },
-	worktree: git.root, branch: git.branch, baseRef: "main", baseCommit: "a".repeat(40) };
 function state(overrides: Partial<State> = {}): State {
 	return { theme: getThemeByName("dark")!, cwd: git.root, height: 64, git, gitError: false, resources,
 		actions: { reviews: { error: "Offline" }, releases: { error: "Offline" } }, project: "acme/tienda", context: { label: "56k / 200k", percent: 28, limit: 200000 },
-		model: { name: "Modelo real", provider: "proveedor-real" }, thinking: "high", subagents: new SubagentMonitor(), issueTriage: issue,
+		model: { name: "Modelo real", provider: "proveedor-real" }, thinking: "high", subagents: new SubagentMonitor(),
 		session: { input: 12000, output: 3400, cacheRead: 50000, cacheWrite: 1000, cost: .1234, lastCost: .0234, responses: 3 }, ...overrides };
 }
 function plain(result: ReturnType<typeof workspaceSidebar>): string[] { return result.lines.map(stripTerminalSequences); }
@@ -35,7 +31,7 @@ test("workspace_sidebar_render usa rectángulos y orden unificado sin encabezado
 	const result = workspaceSidebar(state(), 41); const rows = plain(result);
 	const starts = titles.map((title) => rows.findIndex((row) => row.includes(title)));
 	assert.ok(starts.every((row) => row >= 0), rows.join("\n")); assert.deepEqual(starts, [...starts].sort((a, b) => a - b));
-	assert.equal(rows.filter((row) => row.startsWith("┌")).length, 7); assert.equal(rows.filter((row) => row.startsWith("└")).length, 7);
+	assert.equal(rows.filter((row) => row.startsWith("┌")).length, 6); assert.equal(rows.filter((row) => row.startsWith("└")).length, 6);
 	assert.doesNotMatch(rows.join("\n"), /▌|█|CONTEXTO|EQUIPO/);
 	const sessionRows = rows.slice(starts[1], starts[2]);
 	for (const expected of [/Modelo real/, /proveedor-real/, /Razonamiento.*[●○◯]/, /56k \/ 200k.*28%|28%.*56k \/ 200k/, /12k.*3\.4k/, /50k.*1k/, /\$0\.1234/]) assert.match(sessionRows.join("\n"), expected);
@@ -51,11 +47,10 @@ test("workspace_sidebar_render ancho exacto, ANSI y Unicode en alturas soportada
 		const result = workspaceSidebar(state({ height, subagents: populated() }), width); const rows = plain(result);
 		assert.equal(rows.length, height); assert.ok(result.lines.every((line) => visibleWidth(line) === width), `${width}x${height}`);
 		for (const title of titles) assert.ok(rows.some((row) => row.includes(title)), `${width}x${height}: ${title}\n${rows.join("\n")}`);
-		assert.match(rows.join("\n"), /#42/); assert.match(rows.join("\n"), /ISSUE_VISIBLE 漢🙂/);
 		assert.equal(rows.at(-1)!.trim(), "Personalizar lateral >");
 		const lastBorder = rows.findLastIndex((row) => row.startsWith("└")); assert.ok(lastBorder >= 0 && lastBorder < height - 1);
 		assert.match(rows[lastBorder]!, /└.*┘$/); assert.ok(rows.slice(lastBorder + 1, -1).every((row) => !row.trim()));
-		if (height >= 34) assert.equal(rows.filter((row) => row.startsWith("┌")).length, 7, "rectángulos individuales cuando hay espacio");
+		if (height >= 34) assert.equal(rows.filter((row) => row.startsWith("┌")).length, 6, "rectángulos individuales cuando hay espacio");
 		assert.ok([...result.targets.keys()].every((row) => row >= 0 && row < height));
 		assert.match(rows.join("\n"), height < 34 ? /8.*(?:cola|más)|(?:cola|más).*8/ : /worker/);
 		if (height === 64) assert.equal(rows.filter((row) => /worker/.test(row)).length, 8, "los ocho tasks se expanden si caben");
@@ -77,7 +72,7 @@ test("workspace_sidebar_render ocultar una sección remueve sus filas y targets 
 	for (const id of sectionIds) for (const height of [20, 26, 34, 64]) {
 		const result = workspaceSidebar(state({ height, hiddenSections: [id] }), 41); const rows = plain(result);
 		assert.ok(!rows.some((row) => /^[┌├]/.test(row) && row.includes(titles[sectionIds.indexOf(id)]!)), id);
-		const removed = id === "session" ? ["model", "context"] : id === "issue" ? ["issues"] : [id];
+		const removed = id === "session" ? ["model", "context"] : [id];
 		for (const target of result.targets.values()) assert.ok(!removed.includes(target), `${id}: ${target}`);
 		const lastBorder = rows.findLastIndex((row) => row.startsWith("└"));
 		assert.ok(rows.slice(0, lastBorder + 1).every((row) => row.trim()), "no queda espacio reservado para ocultos");
@@ -103,9 +98,9 @@ test("workspace_sidebar_render mantiene toda la superficie negra u ofrece blanco
 test("workspace_sidebar_render no inventa contexto, uso, Git, recursos ni runs al faltar datos", () => {
 	for (const height of [20, 64]) {
 		const rows = plain(workspaceSidebar(state({ height, git: undefined, resources: undefined, model: undefined, thinking: undefined, session: undefined,
-			project: undefined, envAt: undefined, context: { label: "— / 200k", percent: undefined, limit: 200000 }, actions: { reviews: {}, releases: {} }, issueTriage: undefined }), 41));
+			project: undefined, envAt: undefined, context: { label: "— / 200k", percent: undefined, limit: 200000 }, actions: { reviews: {}, releases: {} } }), 41));
 		const screen = rows.join("\n"); assert.match(screen, /Sin repositorio Git/); assert.match(screen, /— \/ 200k/); assert.match(screen, /Consultando/);
-		assert.doesNotMatch(screen, /Al día|sin upstream|Sin runs|Sin ejecuciones|\$0|0%|0 GiB|0 \/ 200k|ISSUE ACTIVO/);
+		assert.doesNotMatch(screen, /Al día|sin upstream|Sin runs|Sin ejecuciones|\$0|0%|0 GiB|0 \/ 200k/);
 	}
 });
 
@@ -113,7 +108,7 @@ test("workspace_sidebar_render Unicode ancho y ANSI externos no desbordan ni iny
 	const name = "漢字🙂e\u0301".repeat(20) + "\x1b]8;;https://example.test\x07\n";
 	for (const width of [41, 48]) for (const height of [20, 64]) {
 		const result = workspaceSidebar(state({ height, model: { name, provider: name }, git: { ...git, branch: name },
-			resources: { ...resources, host: name }, issueTriage: { ...issue, branch: name, issue: { ...issue.issue, title: name } } }), width);
+			resources: { ...resources, host: name } }), width);
 		assert.ok(result.lines.every((row) => visibleWidth(row) === width));
 		assert.doesNotMatch(result.lines.join("\n"), /\x1b\]8|\x07/); assert.doesNotMatch(plain(result).join(""), /[\x00-\x1f\x7f-\x9f]/);
 		assert.ok(plain(result).some((row) => row.includes("漢字🙂")));
@@ -128,12 +123,6 @@ test("workspace_sidebar_render alto cero no deja contenido ni targets al desmont
 test("workspace_sidebar_render sin respuestas no inventa un costo de sesión cero", () => {
 	const result = workspaceSidebar(state({ session: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, lastCost: 0, responses: 0 } }), 41);
 	assert.doesNotMatch(plain(result).join("\n"), /Costo|Cache|Uso|\$0/);
-});
-
-test("workspace_sidebar_render nunca hereda el issue de otra rama o worktree", () => {
-	for (const other of [{ ...git, branch: "main" }, { ...git, root: "/other" }]) {
-		assert.doesNotMatch(plain(workspaceSidebar(state({ git: other }), 41)).join("\n"), /ISSUE ACTIVO|ISSUE_VISIBLE|#42/);
-	}
 });
 
 test("workspace_sidebar_render conserva fallas de subagentes aun cuando sólo cabe el resumen", () => {
@@ -188,6 +177,5 @@ test("workspace_sidebar_render compacta sin confundir errores ni destinos de det
 		assert.match(screen, /desactualizado/i); assert.match(screen, /Offline/); assert.doesNotMatch(screen, /Sin runs|Sin ejecuciones/);
 		const actionStart = rows.findIndex((row) => row.includes("GITHUB ACTIONS")); const omiStart = rows.findIndex((row) => /[─ ]OMI[ ·─]/.test(row));
 		assert.equal(result.targets.get(actionStart), "actions"); assert.equal(result.targets.get(omiStart), "omi");
-		for (const [index, row] of rows.entries()) if (row.includes("ISSUE_VISIBLE")) assert.notEqual(result.targets.get(index), "resources");
 	}
 });

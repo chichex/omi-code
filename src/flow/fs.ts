@@ -1,5 +1,4 @@
-// Directorios privados sin symlinks y códigos de error de Node: los usan el estado de OMI Flow, la cola de checks y,
-// hasta la Fase 8 de #133, el estado del harness viejo (harness/store.ts).
+// Directorios privados sin symlinks y códigos de error de Node: los usan el estado de OMI Flow y la cola de checks.
 import { lstat, mkdir } from "node:fs/promises";
 import { join, parse } from "node:path";
 

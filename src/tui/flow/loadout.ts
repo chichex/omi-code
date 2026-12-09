@@ -1,5 +1,4 @@
-// Las tools de la persona mientras OMI las restringe (el Implementador de OMI Flow y, hasta la Fase 8 de #133, el harness
-// viejo). Pi guarda en el transcript las que declaró en cada request y, al retomar, recargar o moverse por el árbol,
+// Las tools de la persona mientras OMI las restringe para el Implementador de OMI Flow. Pi guarda en el transcript las que declaró en cada request y, al retomar, recargar o moverse por el árbol,
 // restaura las últimas: las restringidas. La rama registra las de la persona para devolverlas al salir, también en otra ventana.
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
@@ -11,7 +10,7 @@ type ToolSelectionArgs = Pick<Args, "tools" | "noTools" | "noBuiltinTools">;
 
 /** De dónde vienen las tools que Pi restauró: el transcript al arrancar o al moverse por el árbol; las activas, al recargar. */
 type RestoreSource = "start" | "reload" | "tree";
-/** Libres, o retenidas por el harness: las de la persona y si la rama ya lo registra. */
+/** Libres, o retenidas por OMI Flow: las de la persona y si la rama ya lo registra. */
 type Held = { kind: "free" } | { kind: "held"; tools: string[]; recorded: boolean };
 const FREE: Held = { kind: "free" };
 
@@ -45,14 +44,14 @@ export class HeldLoadout {
 		// Sin loadout en el transcript Pi conserva las tools actuales: lo retenido sigue valiendo, sin registro en esta rama.
 		else if (this.state.kind === "held") this.state = { ...this.state, recorded: false };
 	}
-	/** Las de la persona, que el harness restringe desde ahora. */
+	/** Las de la persona, que OMI Flow restringe desde ahora. */
 	hold(): string[] {
 		const held = this.state.kind === "held" ? this.state : { kind: "held" as const, tools: this.pi.getActiveTools(), recorded: false };
 		if (!held.recorded) this.pi.appendEntry(this.entry, { tools: held.tools, selection: this.selection });
 		this.state = { ...held, recorded: true };
 		return held.tools;
 	}
-	/** Devuelve las de la persona, si el harness las retenía. */
+	/** Devuelve las de la persona, si OMI Flow las retenía. */
 	release(): void {
 		if (this.state.kind === "free") return;
 		const { tools, recorded } = this.state;

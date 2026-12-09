@@ -4,18 +4,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { agentDir } from "../src/core/paths.ts";
-import { modelProfileStore } from "../src/tui/development-profile-store.ts";
-import { PROFILE_EDIT_EVENT, sessionProfileView } from "../src/tui/development-profile-view.ts";
-import { profilesExtension } from "../src/tui/profiles.ts";
-import { developmentFixture } from "./helpers/development.ts";
+import { modelProfileStore } from "../src/profiles/store.ts";
+import { profilesExtension } from "../src/tui/profiles/extension.ts";
+import { PROFILE_EDIT_EVENT, sessionProfileView } from "../src/tui/profiles/view.ts";
+import { profilesFixture } from "./helpers/profiles.ts";
 import { testIo } from "./helpers/io.ts";
 
 const K = { enter: "\r", esc: "\x1b", save: "\x13" };
 const physical = (provider: string) => ({ provider, id: "same/model", name: `Modelo ${provider}`, api: "openai-completions", baseUrl: "https://example.invalid", reasoning: true, input: ["text"], contextWindow: 200000, maxTokens: 8192, cost: { input: 1, output: 5, cacheRead: 0, cacheWrite: 0 } });
 
-async function withProfiles(t: Parameters<typeof developmentFixture>[0]) {
+async function withProfiles(t: Parameters<typeof profilesFixture>[0]) {
 	const pending: Promise<void>[] = [];
-	const f = await developmentFixture(t, { extension: "profiles", deps: { background: (work) => { pending.push(work); } } });
+	const f = await profilesFixture(t, { deps: { background: (work) => { pending.push(work); } } });
 	const settled = async () => { for (let seen = -1; seen !== pending.length;) { seen = pending.length; await Promise.all(pending); } };
 	Reflect.set(f.context.modelRegistry, "getAvailable", () => [physical("uno"), physical("dos")]);
 	const find = f.context.modelRegistry.find;
@@ -25,13 +25,13 @@ async function withProfiles(t: Parameters<typeof developmentFixture>[0]) {
 	return Object.assign(f, { file, settled, edit, store: modelProfileStore(agentDir(f.home)) });
 }
 
-test("omi-profiles: se llama así y no registra comandos, tools ni el arranque del harness", async (t) => {
+test("omi-profiles: se llama así y no registra comandos ni tools", async (t) => {
 	const f = await withProfiles(t);
 	const extension = profilesExtension(testIo({ homeDir: f.home }), []);
 	assert.equal(typeof extension === "function" ? undefined : extension.name, "omi-profiles");
 	// El fixture también carga omi_ask, de las preguntas: es lo único que queda.
-	assert.deepEqual([...f.tools.keys()], ["omi_ask"], "ni omi_work_begin ni omi_workflow");
-	assert.deepEqual(f.commandNames().filter((name) => name !== "omi-ask"), [], "ni /omi-work ni /omi-foundations");
+	assert.deepEqual([...f.tools.keys()], ["omi_ask"]);
+	assert.deepEqual(f.commandNames(), []);
 });
 
 test("omi-profiles: la tabla muestra el Orquestador y el Implementador, que toma lo elegido en Implementar; conserva las otras filas y lo guardado pasa a ser el modelo del chat", async (t) => {
@@ -41,7 +41,7 @@ test("omi-profiles: la tabla muestra el Orquestador y el Implementador, que toma
 	await f.attach(); await f.settled();
 	// La subvista de OMI › p: el estado y la grilla de dos filas, sin trabajo activo.
 	const view = sessionProfileView(f.file)!;
-	assert.deepEqual(view.rows.map((row) => row.key), ["orchestrator", "implementer"]); assert.equal(view.work, undefined);
+	assert.deepEqual(view.rows.map((row) => row.key), ["orchestrator", "implementer"]);
 	// Enter sobre la celda del Orquestador: uno/same/model con el effort que propone el selector; Ctrl+S guarda.
 	await f.edit([K.enter, "u", "n", "o", K.enter, K.enter, K.save]);
 	const screen = f.profileScreens.at(-1)![0]!;

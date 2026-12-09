@@ -166,7 +166,7 @@ Como Pi, reporta a la terminal si está trabajando, esperando una decisión o qu
   Los errores se muestran por separado y conservan la última lista como desactualizada, no como una lista vacía exitosa.
   Las listas no crean issues ni cierran o fusionan PRs. El detalle de PR sigue siendo de sólo lectura.
   En Issues, **Enter** equivale a `/omi-flow #N`: vuelve al chat y corre [OMI Flow](#omi-flow) sobre ese issue. **d** abre el detalle de sólo lectura:
-  autor, etiquetas, descripción y, si el harness anterior lo había preparado, su clasificación, rama y worktree como dato. El detalle no crea nada; **Esc** lo cierra.
+  autor, etiquetas y descripción. El detalle no crea nada; **Esc** lo cierra.
 - **4 · Cambios:** lista de hasta 100 archivos y diffs de working tree / stage, sin drivers de diff ni textconv externos.
   Cada archivo con seguimiento muestra `+líneas` en verde y `−líneas` en rojo, alineadas a la derecha incluso al acortar una ruta larga.
   Es el cambio neto respecto de HEAD (stage + working tree, sin contar dos veces la misma edición); sin commits se compara con el árbol vacío.
@@ -177,7 +177,7 @@ Como Pi, reporta a la terminal si está trabajando, esperando una decisión o qu
   Esta vista no edita, agrega al stage, comitea ni cambia de branch.
 - **5 · OMI:** proyecto vinculado, servicios y ambientes con versión y estado informados por OMI.
   Usa el vínculo local y la sesión de `omi login`; **r** actualiza. Sin vínculo se indica `omi init`, sin inventar servicios.
-  **p** abre **Perfiles**: el Orquestador de tu perfil es el modelo del chat y el Implementador, el de OMI Flow. No muestra Foundations, lifecycle ni lo que falta configurar.
+  **p** abre **Perfiles**: el Orquestador de tu perfil es el modelo del chat y el Implementador, el de OMI Flow.
   Es el punto de consulta de infraestructura, separado de GitHub. Las operaciones de variables, recursos, registry, visibilidad, jobs, versiones, logs y deploys
   siguen disponibles mediante las herramientas en Chat, con sus confirmaciones habituales; el panel no las ejecuta automáticamente.
 - **Ubicación del repo:** la lateral y `/omi-workspace` muestran branch, cambios locales, divergencia cuando existe upstream, tipo de checkout y ruta activa.
@@ -336,9 +336,8 @@ para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual
 }
 ```
 
-El harness de desarrollo anterior sigue apagado: no existen `/omi-work`, `/omi-foundations` ni la pestaña Progreso (Ctrl 6), y sus trabajos en curso no se
-retoman. En el worktree de un issue que preparó, la lateral sigue mostrando **ISSUE ACTIVO** como dato de ese checkout. Su código sigue en el repo hasta la
-Fase 8; [su documentación](docs/development-harness.md) describe cómo funcionaba.
+El detalle de cada step, las perillas y el estado están en [docs/omi-flow.md](docs/omi-flow.md). El harness de desarrollo anterior (`/omi-work`,
+`/omi-foundations`, la pestaña Progreso) se borró en la Fase 8 de #133: su código y su documentación quedan en la historia de Git, hasta `v0.47.1`.
 
 ### Herdr
 

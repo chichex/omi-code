@@ -1,5 +1,5 @@
 // Markdown seguro para GitHub: todo dato (modelo, comandos, persona) pasa por text, code, cell, prose o codeBlock y en
-// GitHub nada queda activo. Lo usan OMI Flow y, hasta la Fase 8 de #133, el harness viejo (harness/markdown.ts).
+// GitHub nada queda activo. Lo usa OMI Flow.
 
 // Controles, bidi e invisibles se ven como escapes; nunca se publican crudos.
 const visible = (value: string) => value.replace(/\r\n?/g, "\n").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu, (c) => c === "\n" || c === "\t" ? c : `\\u${c.codePointAt(0)!.toString(16).padStart(4, "0")}`);

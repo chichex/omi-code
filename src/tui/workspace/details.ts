@@ -2,8 +2,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { workspaceName, type GitSnapshot, type GithubItem, type Resources } from "./data.ts";
 import { ACTION_GROUPS, type ActionGroup, type ActionState } from "./github-actions.ts";
-import type { IssuePreparationEntry } from "./issue-registry.ts";
-import { ISSUE_TYPES } from "./issue-worktree.ts";
 import { field, notice, section, type ModalEntry } from "./modals.ts";
 import { gib, text, tokens, type ModalOptions } from "./presentation.ts";
 import type { BranchPullRequest } from "./pull-request.ts";
@@ -66,13 +64,11 @@ export function subagentsDetail(tasks: readonly SubagentTask[], now: number): In
 		.concat([notice("Cancelar un lote: /omi-subagents cancel <ID de tarea o lote>. No se guardan outputs ni historiales privados.")]) : [notice("Sin subagentes activos")], options: { color: "syntaxVariable", subtitle: "Delegación · roles, tareas y actividad" } };
 }
 
-// Sólo lectura: el detalle no ofrece iniciar ni retomar un trabajo (#133). Lo preparado antes se muestra como dato.
-export function githubDetail(snapshot: { kind: GithubView; item: GithubItem; saved: IssuePreparationEntry | undefined; body: string; staleBody: boolean }): InfoDetail {
-	const { kind, item, saved, body, staleBody } = snapshot; const record = saved?.record; const description = body.split("\n");
+// Sólo lectura: el detalle no arranca nada; un issue se toma con Enter, que es /omi-flow #N (#133).
+export function githubDetail(snapshot: { kind: GithubView; item: GithubItem; body: string }): InfoDetail {
+	const { kind, item, body } = snapshot; const description = body.split("\n");
 	return { title: `${kind === "issues" ? "Issue" : "PR"} #${item.number} · ${text(item.title)}`, content: [field("Autor", item.author, "accent"), field("Etiquetas GitHub", item.labels.join(", ") || "—", "syntaxType"),
-		...(record ? [field("Clasificación local", ISSUE_TYPES[record.state.triage.type].label, "accent"), field("Rama", record.state.branch), field("Worktree", record.state.worktree)] : []),
-		...(saved?.error ? [notice(`Preparación anterior no disponible: ${saved.error}`, "warning")] : []),
 		...(kind === "prs" ? [notice(`${item.draft ? "Borrador" : "Abierto"} · ${item.head} → ${item.base}`, item.draft ? "warning" : "success"), field("Revisión", item.review || "sin decisión")] : []),
-		item.url, "", section("Descripción"), ...(staleBody ? [notice(body ? "No se pudo actualizar GitHub; se muestra la descripción local guardada." : "No se pudo cargar la descripción de GitHub. El estado local guardado sigue disponible.", "warning")] : []), ...description.slice(0, 1000), ...(description.length > 1000 ? [notice("[Descripción recortada a 1000 líneas]", "warning")] : [])],
+		item.url, "", section("Descripción"), ...description.slice(0, 1000), ...(description.length > 1000 ? [notice("[Descripción recortada a 1000 líneas]", "warning")] : [])],
 		options: { color: kind === "issues" ? "syntaxType" : "mdLink", subtitle: `GitHub · ${kind === "issues" ? "issue" : "pull request"} · sólo lectura` } };
 }

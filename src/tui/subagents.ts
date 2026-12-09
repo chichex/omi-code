@@ -5,7 +5,6 @@ import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { truncateHead, type InlineExtension } from "@earendil-works/pi-coding-agent";
 import { addUsage, emptyUsage, executeSubagent, paramsSchema, prepare, type Details, type Params } from "./subagent-runner.ts";
 import { backgroundDispatcher, taskPool } from "./subagent-background.ts";
-import { withDevelopmentDelegationModel } from "./development-profile-routing.ts";
 
 interface Job {
 	id: string;
@@ -111,7 +110,6 @@ export function subagentsExtension(): InlineExtension {
 				}
 				if (params.id !== undefined) throw new Error("id sólo se usa con status/result/cancel.");
 				params = structuredClone(params); // Detached jobs must not retain mutable model-call arguments.
-				ctx = withDevelopmentDelegationModel(ctx);
 				const { details } = prepare(params, ctx);
 				const background = params.background ?? (ctx.mode === "tui" || ctx.mode === "rpc");
 				if (background && ctx.mode !== "tui" && ctx.mode !== "rpc") throw new Error("Background requiere una sesión TUI/RPC persistente; usá background:false en print/json.");

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { getThemeByName } from "../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js";
-import { LEGACY_PROFILE_ROWS, ORCHESTRATOR_ROW, type ProfileCatalog, type ProfileRowDef } from "../src/harness/model-profiles.ts";
+import { ORCHESTRATOR_ROW, type ProfileCatalog, type ProfileRowDef } from "../src/profiles/catalog.ts";
 import { modalHeight } from "../src/tui/workspace/presentation.ts";
 import { cellLabel, gridFirst, gridLayout } from "../src/tui/workspace/profiles-grid.ts";
 import { OmiProfilesTable, type ProfilesTableResult } from "../src/tui/workspace/profiles-table.ts";
@@ -17,8 +17,9 @@ const catalog: ProfileCatalog = { version: 1, defaultProfile: "Rápido", profile
 ] };
 const empty: ProfileCatalog = { version: 1, defaultProfile: null, profiles: [] };
 
-/** Por defecto, las filas del harness viejo: la mayoría de estas pruebas recorren sus etapas. */
-function table(initial: ProfileCatalog = catalog, session: string | null = null, models: Model<Api>[] = [sonnet, haiku, bridge], size = { rows: 40 }, choices?: Model<Api>[], profileRows: readonly ProfileRowDef[] = LEGACY_PROFILE_ROWS) {
+/** Filas de ejemplo: la tabla muestra las que le pasan. Siete, para recorrer la grilla de punta a punta. */
+const ROWS: readonly ProfileRowDef[] = [ORCHESTRATOR_ROW, ...([["classify", "Clasificar"], ["explore", "Explorar"], ["plan", "Planificar"], ["implement", "Implementar"], ["verify", "Verificar"], ["reviewLocal", "Review local"]] as const).map(([key, label]) => ({ key, label }))];
+function table(initial: ProfileCatalog = catalog, session: string | null = null, models: Model<Api>[] = [sonnet, haiku, bridge], size = { rows: 40 }, choices?: Model<Api>[], profileRows: readonly ProfileRowDef[] = ROWS) {
 	const results: ProfilesTableResult[] = []; let redraws = 0;
 	const theme = getThemeByName("dark")!;
 	const modal = new OmiProfilesTable({ catalog: initial, profileRows, session, models, ...(choices ? { choices } : {}), favorites: ["anthropic/claude-haiku-5-5"], theme: () => theme, rows: () => size.rows, redraw: () => { redraws++; }, done: (result) => { results.push(result); } });
@@ -29,7 +30,7 @@ function table(initial: ProfileCatalog = catalog, session: string | null = null,
 /** La celda `[ … ]` bajo el cursor, sin el relleno. */
 const cursor = (screen: string) => /\[([^\]\n]*)\]/.exec(screen)?.[1]?.trim();
 
-test("tabla de perfiles: filas = orquestador y etapas, columnas = perfiles, con marcas y celda bajo el cursor", () => {
+test("tabla de perfiles: filas = orquestador y agentes, columnas = perfiles, con marcas y celda bajo el cursor", () => {
 	const { modal, screen, results } = table();
 	assert.equal(modal.capturesViewportInput, true);
 	const view = screen();
@@ -131,12 +132,11 @@ test("tabla de perfiles: sin perfiles guía a crear el primero, que queda predet
 	press(KEY.save); assert.equal(results[0]!.catalog.defaultProfile, "Rápido"); assert.equal(results[0]!.session, null, "sin u, la sesión sigue al predeterminado");
 });
 
-test("tabla de perfiles: avisa un modelo que ya no está y uno que Review local no puede usar", () => {
+test("tabla de perfiles: avisa un modelo que ya no está, también en las celdas que lo heredan", () => {
 	const gone: ProfileCatalog = { version: 1, defaultProfile: "A", profiles: [{ name: "A", orchestrator: { provider: "retirado", id: "viejo" }, models: { reviewLocal: { provider: "claude-bridge", id: "claude-opus-5-5" } } }] };
 	const { screen, press } = table(gone);
 	assert.match(screen(), /Ese modelo no está disponible en esta máquina/);
 	press(KEY.down); assert.match(screen(), /Clasificar · hereda del orquestador \(retirado\/viejo\)/); assert.match(screen(), /no está disponible en esta máquina/, "una celda vacía hereda también el problema");
-	press(...Array(5).fill(KEY.down)); assert.match(screen(), /Review local no puede usar claude-bridge: elegí otro modelo en esta celda\./);
 	const lost = table(catalog, "Borrado");
 	assert.match(lost.screen(), /El perfil elegido para esta sesión \(«Borrado»\) ya no existe: elegí otro con u\./); assert.doesNotMatch(lost.screen(), /▸\s+│|▸ +│/, "ninguna columna figura como la de la sesión");
 	lost.press(KEY.right, "u", KEY.save); assert.equal(lost.results[0]!.session, "Cuidadoso");
@@ -158,15 +158,15 @@ test("tabla de perfiles: con modelos restringidos en la sesión, el selector ofr
 	none.press(KEY.save); assert.deepEqual(none.results.map((result) => result.status), ["unchanged"], "no se abrió ningún selector: Ctrl+S llega a la tabla");
 });
 
-test("tabla de perfiles: un orquestador que no está en la máquina avisa qué pasa con el chat, no con «esta etapa»", () => {
+test("tabla de perfiles: un orquestador que no está en la máquina avisa qué pasa con el chat y con las filas que lo heredan", () => {
 	const gone: ProfileCatalog = { version: 1, defaultProfile: "Ido", profiles: [{ name: "Ido", orchestrator: { provider: "nadie", id: "fantasma" }, models: {} }] };
 	const { screen, press } = table(gone);
-	assert.match(screen().replace(/\s+/g, " "), /no está disponible en esta máquina: el chat no lo toma y las etapas que lo heredan se frenan/);
+	assert.match(screen().replace(/\s+/g, " "), /no está disponible en esta máquina: el chat no lo toma y las filas que lo heredan se frenan/);
 	press(KEY.down);
-	assert.match(screen().replace(/\s+/g, " "), /no está disponible en esta máquina: el trabajo se frena al llegar a esta etapa/);
-	// #133: con sólo el Orquestador no hay etapas que se frenen.
+	assert.match(screen().replace(/\s+/g, " "), /no está disponible en esta máquina: el flujo se frena al llegar a este agente/);
+	// #133: con sólo el Orquestador no hay filas que se frenen.
 	const alone = table(gone, null, undefined, undefined, undefined, [ORCHESTRATOR_ROW]).screen().replace(/\s+/g, " ");
-	assert.match(alone, /no está disponible en esta máquina: el chat no lo toma\./); assert.doesNotMatch(alone, /etapa/);
+	assert.match(alone, /no está disponible en esta máquina: el chat no lo toma\./); assert.doesNotMatch(alone, /filas|agente/);
 });
 
 test("tabla de perfiles: con muchos perfiles se desplaza de costado y siempre entra en el modal", () => {
@@ -190,12 +190,12 @@ test("grilla de perfiles: etiqueta corta de una celda, ancho de columna y ventan
 	assert.equal(cellLabel({ provider: "anthropic", id: "claude-sonnet-5-5", thinking: "high" }), "sonnet-5-5 · high");
 	assert.equal(cellLabel({ provider: "openrouter", id: "anthropic/claude-opus-5-5" }), "opus-5-5", "sólo el último segmento, sin el prefijo de la familia");
 	assert.equal(cellLabel({ provider: "openai", id: "gpt-6.1-sol" }), "gpt-6.1-sol");
-	assert.deepEqual(gridLayout(catalog, 106, LEGACY_PROFILE_ROWS), { column: 19, visible: 2 }, "la columna se ajusta a la celda más ancha y no muestra más perfiles de los que hay");
-	assert.equal(gridLayout(catalog, 30, LEGACY_PROFILE_ROWS).visible, 1, "angosto: siempre se ve al menos un perfil");
+	assert.deepEqual(gridLayout(catalog, 106, ROWS), { column: 19, visible: 2 }, "la columna se ajusta a la celda más ancha y no muestra más perfiles de los que hay");
+	assert.equal(gridLayout(catalog, 30, ROWS).visible, 1, "angosto: siempre se ve al menos un perfil");
 	assert.equal(gridFirst(0, 5, 3, 7), 3); assert.equal(gridFirst(3, 1, 3, 7), 1); assert.equal(gridFirst(4, 4, 3, 5), 2, "no deja columnas vacías al final");
 });
 
-// #133: sin el harness la tabla muestra sólo el Orquestador. Lo elegido en las otras filas sigue en el catálogo al guardar.
+// #133: con sólo el Orquestador, la tabla muestra esa fila. Lo elegido en las otras filas sigue en el catálogo al guardar.
 test("tabla de perfiles con sólo el Orquestador: una fila, y guardar conserva las demás claves", () => {
 	const { screen, press, results } = table(catalog, null, [sonnet, haiku, bridge], { rows: 40 }, undefined, [ORCHESTRATOR_ROW]);
 	const view = screen();

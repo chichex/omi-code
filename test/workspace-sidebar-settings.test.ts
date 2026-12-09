@@ -27,7 +27,7 @@ function settings(hiddenSections: readonly SidebarSectionId[] = []) {
 test("workspace_preferencias: catálogo de secciones estable y ordenado", () => {
 	assert.deepEqual(SIDEBAR_SECTIONS, [{ id: "workspace", label: "Proyecto" }, { id: "session", label: "Sesión" },
 		{ id: "actions", label: "GitHub Actions" }, { id: "omi", label: "OMI" }, { id: "subagents", label: "Subagentes" },
-		{ id: "resources", label: "Recursos" }, { id: "issue", label: "Issue activo" }]);
+		{ id: "resources", label: "Recursos" }]);
 });
 
 test("workspace_preferencias: defaults y formato anterior no agregan hiddenSections", async (t) => {
@@ -42,7 +42,8 @@ test("workspace_preferencias: whitelist y dedup no ejecutan ni conservan seccion
 	const home = await tempDir(t); const directory = agentDir(home); await mkdir(directory, { recursive: true });
 	await writeFile(join(directory, "workspace-ui.json"), JSON.stringify({ favorites: ["provider/model", null, 4, "x".repeat(512)], sidebar: false,
 		hiddenSections: ["resources", "__proto__", "resources", "session", "constructor", null, false, {}, "../omi", "\x1b[2J", "WORKSPACE", "issue"], unknown: "ignored" }));
-	assert.deepEqual(await loadWorkspacePreferences(home), { favorites: ["provider/model"], sidebar: false, hiddenSections: ["resources", "session", "issue"] });
+	// «issue» era el panel ISSUE ACTIVO del harness viejo: una preferencia guardada con él se lee sin esa sección.
+	assert.deepEqual(await loadWorkspacePreferences(home), { favorites: ["provider/model"], sidebar: false, hiddenSections: ["resources", "session"] });
 	await writeFile(join(directory, "workspace-ui.json"), '{"__proto__":{"hiddenSections":["omi"]},"favorites":[],"sidebar":true}');
 	assert.deepEqual(await loadWorkspacePreferences(home), defaults);
 });
@@ -61,10 +62,10 @@ test("workspace_preferencias: archivos corruptos y hiddenSections con tipo incor
 
 test("workspace_preferencias: guardar sanea hiddenSections sin mutar el valor original", async (t) => {
 	const home = await tempDir(t);
-	const preferences = { favorites: ["provider/model"], sidebar: true, hiddenSections: ["issue", "issue", "omi"] satisfies SidebarSectionId[] };
+	const preferences = { favorites: ["provider/model"], sidebar: true, hiddenSections: ["actions", "actions", "omi"] satisfies SidebarSectionId[] };
 	await saveWorkspacePreferences(home, preferences);
-	assert.deepEqual(preferences.hiddenSections, ["issue", "issue", "omi"]);
-	assert.deepEqual(await loadWorkspacePreferences(home), { favorites: ["provider/model"], sidebar: true, hiddenSections: ["issue", "omi"] });
+	assert.deepEqual(preferences.hiddenSections, ["actions", "actions", "omi"]);
+	assert.deepEqual(await loadWorkspacePreferences(home), { favorites: ["provider/model"], sidebar: true, hiddenSections: ["actions", "omi"] });
 	// La frontera de persistencia también valida callers JavaScript o datos externos asignados en runtime.
 	Object.assign(preferences, { hiddenSections: ["omi", "../../outside", "__proto__", "omi", null] });
 	await saveWorkspacePreferences(home, preferences);
@@ -156,9 +157,9 @@ test("workspace_lateral_settings: mouse conserva el item presionado aunque la li
 
 test("workspace_lateral_settings: PageUp/Down y Home/End navegan sin alternar ni cerrar", () => {
 	const { modal, completed, setRows } = settings(); setRows(16); modal.render(80);
-	modal.handleInput("\x1b[F"); assert.match(plain(modal.render(80)), /→ \[x\] Issue activo/);
-	modal.handleInput("\x1b[5~"); assert.doesNotMatch(plain(modal.render(80)), /→ \[x\] Issue activo/);
-	modal.handleInput("\x1b[6~"); assert.match(plain(modal.render(80)), /→ \[x\] Issue activo/);
+	modal.handleInput("\x1b[F"); assert.match(plain(modal.render(80)), /→ \[x\] Recursos/);
+	modal.handleInput("\x1b[5~"); assert.doesNotMatch(plain(modal.render(80)), /→ \[x\] Recursos/);
+	modal.handleInput("\x1b[6~"); assert.match(plain(modal.render(80)), /→ \[x\] Recursos/);
 	modal.handleInput("\x1b[H"); assert.match(plain(modal.render(80)), /→ \[x\] Proyecto/);
 	assert.deepEqual(completed, []); modal.handleInput("\x13"); assert.deepEqual(completed, [[]]);
 });

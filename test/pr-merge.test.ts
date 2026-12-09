@@ -4,12 +4,9 @@ import { test } from "node:test";
 import { Value } from "typebox/value";
 import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { CommandOptions, CommandResult } from "../src/core/exec.ts";
-import { workflowToolAllowed } from "../src/harness/permissions.ts";
-import { createWorkflow } from "../src/harness/state.ts";
 import { PR_MERGE_TOOL, prMergeExtension } from "../src/tui/pr-merge.ts";
-import { checkLines, confirmationMessage, landCheck, type ConfirmationCheck } from "../src/tui/confirmation-text.ts";
+import { checkLines, confirmationMessage, type ConfirmationCheck } from "../src/tui/confirmation-text.ts";
 import { SEMANTICS } from "../src/tui/workspace/semantics.ts";
-import { LandFactsSchema } from "../src/harness/land-schema.ts";
 
 const HEAD = "fdd118c0ffee1234567890abcdef1234567890ab";
 const pull = (over: Record<string, unknown> = {}) => ({
@@ -112,13 +109,6 @@ test("checkLines: un check corriendo lleva ● (en curso), no ◷ (en espera)", 
 	assert.deepEqual(checkLines([{ name: "build", state: "running" }]), ["Checks: 1 corriendo", "  ● build corriendo"]);
 });
 
-test("landCheck: cada estado del schema de Land se muestra con su símbolo; un fallo nunca queda como «sin resultado»", () => {
-	const states = (LandFactsSchema.properties.checks.items.properties.state as unknown as { enum: string[] }).enum;
-	assert.deepEqual([...states].sort(), ["failure", "pending", "success", "unknown"], "si el schema suma un estado, este test y el Record de landCheck lo tienen que mapear");
-	const rows = checkLines(states.map((state) => landCheck({ context: `c-${state}`, state: state as never })));
-	assert.deepEqual(rows.slice(1), ["  ✗ c-failure falló", "  ● c-pending corriendo", "  ? c-unknown sin resultado", "  ✓ c-success ok"]);
-});
-
 test("omi_pr_merge sin el sí de la persona no mergea ni insiste", async () => {
 	const gh = github(); const { tool } = await load(gh.runner); const { ctx } = person(false, gh.log);
 	const result = await run(tool, { pr: 79 }, ctx);
@@ -173,9 +163,4 @@ test("omi_pr_merge sólo la llama el modelo, de a una, con el número del PR", a
 	assert.equal(tool.exposure, "model-only"); assert.equal(tool.executionMode, "sequential");
 	assert.equal(Value.Check(tool.parameters, { pr: 79 }), true);
 	for (const bad of [{}, { pr: 0 }, { pr: 1.5 }, { pr: "79" }, { pr: 79, repo: "otro/repo" }]) assert.equal(Value.Check(tool.parameters, bad), false, JSON.stringify(bad));
-});
-
-test("omi_pr_merge no corre dentro del harness: ahí el merge es /omi-work land", () => {
-	const state = createWorkflow({ number: 42, title: "Arreglar", url: "https://github.com/test/repo/issues/42", body: "Pedido", hash: "source" }, { root: "/tmp/repo", commonDir: "/tmp/repo/.git", branch: "fix/issue-42", baseCommit: "a".repeat(40) }, "work", "2026-11-18T00:00:00Z");
-	for (const phase of ["explore", "decide", "recipe", "approve", "implement", "verify", "pr"] as const) assert.equal(workflowToolAllowed({ ...state, phase }, PR_MERGE_TOOL, { pr: 79 }), false, phase);
 });

@@ -1,7 +1,6 @@
 // Texto de las confirmaciones nativas de OMI (#122). El diálogo es de Pi y no se reemplaza: sólo se ordena lo que dice.
 // De arriba abajo: qué pasa, a dónde, sobre qué exactamente, con qué checks y qué advertir. Texto plano: el diálogo
 // nativo no pinta colores, así que cada estado lleva su símbolo y su palabra.
-import type { LandFacts } from "../harness/land-schema.ts";
 import { SEMANTICS } from "./workspace/semantics.ts";
 
 /** Resultado observado de un check. `unknown`: GitHub no dio un resultado; nunca cuenta como ok. */
@@ -22,13 +21,6 @@ export function checkLines(checks: readonly ConfirmationCheck[]): string[] {
 	const summary = ORDER.flatMap((state) => { const count = checks.filter((check) => check.state === state).length; return count ? [`${count} ${WORD[state]}`] : []; }).join(" · ");
 	return [`Checks: ${summary}`, ...ORDER.flatMap((state) => checks.filter((check) => check.state === state).map((check) => `  ${MARK[state]} ${plain(check.name) || "check"} ${WORD[state]}`))];
 }
-
-type LandCheckState = LandFacts["checks"][number]["state"];
-// Land recibe los checks ya normalizados por lifecycle-github-review.ts: error, cancelled, timed_out, action_required y
-// startup_failure llegan como failure. El Record obliga a ubicar cada estado del schema: uno nuevo no compila hasta mapearlo.
-const LAND_STATE: Record<LandCheckState, CheckState> = { success: "ok", failure: "failed", pending: "running", unknown: "unknown" };
-/** Un check de los hechos de Land como fila de la confirmación. */
-export const landCheck = (check: { context: string; state: LandCheckState }): ConfirmationCheck => ({ name: check.context, state: LAND_STATE[check.state] });
 
 export interface ConfirmationFacts {
 	/** Lo que pasa si la persona dice que sí, en una frase. */

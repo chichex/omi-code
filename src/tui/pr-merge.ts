@@ -1,10 +1,10 @@
 // omi_pr_merge: la persona pide el merge en el chat y lo autoriza con su sí en la pantalla de OMI, nunca con el chat.
-// Mergea el SHA exacto que vio y lo confirma leyendo el PR. Dentro del harness viejo (apagado desde #133) no corría: Land mergeaba.
+// Mergea el SHA exacto que vio y lo confirma leyendo el PR.
 import { Type, type TSchema, type Static } from "typebox";
 import { Value } from "typebox/value";
 import type { ExtensionAPI, ExtensionContext, ExtensionFactory, InlineExtension } from "@earendil-works/pi-coding-agent";
 import type { Runner } from "../core/exec.ts";
-import { boundedGitHubRunner } from "../harness/lifecycle-github-read.ts";
+import { boundedGitHubRunner } from "../core/github-runner.ts";
 import { canAsk } from "./questions/ask.ts";
 import { confirmationMessage, plain, type CheckState, type ConfirmationCheck } from "./confirmation-text.ts";
 

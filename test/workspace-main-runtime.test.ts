@@ -6,9 +6,7 @@ import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { SessionManager, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { readGit, type GithubItem } from "../src/tui/workspace/data.ts";
-import { prepareIssue } from "../src/tui/workspace/issue-preparation.ts";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { readSessionSnapshot } from "../src/tui/workspace/session-files.ts";
 import { tempDir } from "./helpers/io.ts";
 import { plainTerminal } from "./helpers/workspace-pty.ts";
@@ -77,12 +75,11 @@ for (const mode of ["original", "empty"] as const) test(`workspace_main PTY · $
 	await writeFile(join(root, "file.txt"), "main\n"); git("add", "."); git("-c", "commit.gpgsign=false", "commit", "-m", "main"); if (mode === "original") git("checkout", "-b", "develop");
 	const original = SessionManager.create(root, sessions);
 	if (mode === "original") { original.appendModelChange("mock", "selected"); original.appendThinkingLevelChange("off"); original.appendMessage({ role: "user", content: "MAIN_CONVERSATION_PRESERVED", timestamp: Date.now() }); }
-	const issue: GithubItem = { number: 42, title: "ISSUE_MAIN_ROUNDTRIP", url: "https://github.com/test/repo/issues/42", labels: [], author: "ada", updatedAt: "", draft: false, head: "", base: "", review: "" };
-	const context = { sessionManager: original, model: { provider: "mock", id: "selected" }, thinkingLevel: "off" } as unknown as ExtensionContext;
-	const prepared = (await prepareIssue((await readGit(root))!, 42, issue, context, { sessionDir: sessions, signal: new AbortController().signal, isCurrent: () => true,
-		classify: async () => ({ triage: { type: "fix", summary: "Corregir", rationale: "Bug", scope: [], acceptanceCriteria: [], questions: [] }, body: "ISSUE_SOURCE_CONTEXT", provider: "mock", model: "selected", usage: { input: 0, output: 0, totalTokens: 0, cacheRead: 0, cacheWrite: 0, cost: { input: 0, output: 0, total: 0, cacheRead: 0, cacheWrite: 0 } } }),
-	}))!;
-	const { state, sessionFile } = prepared.record;
+	// Un worktree de Git con su propia sesión: /omi-main vuelve de cualquiera al principal.
+	const state = { worktree: join(home, "repo-worktrees", "issue-42") }; git("worktree", "add", "-q", "-b", "fix/issue-42", state.worktree, "main");
+	const worktreeSession = SessionManager.create(state.worktree, sessions); worktreeSession.appendCustomEntry("probe-worktree", {}); worktreeSession.appendModelChange("mock", "selected"); worktreeSession.appendThinkingLevelChange("off");
+	worktreeSession.appendMessage({ role: "user", content: "ISSUE_SOURCE_CONTEXT", timestamp: Date.now() });
+	const sessionFile = worktreeSession.getSessionFile();
 	for (const cwd of [root, state.worktree]) { await writeFile(join(cwd, "file.txt"), "staged\n"); gitAt(cwd, "add", "file.txt"); await writeFile(join(cwd, "file.txt"), "unstaged\n"); await writeFile(join(cwd, "keep-local"), "UNCOMMITTED\n"); }
 	const fingerprint = () => [root, state.worktree].map((cwd) => [gitAt(cwd, "symbolic-ref", "HEAD"), gitAt(cwd, "rev-parse", "HEAD"), gitAt(cwd, "write-tree"), gitAt(cwd, "status", "--porcelain")]); const before = fingerprint();
 	const issueText = await readFile(sessionFile!, "utf8"); const originalText = mode === "original" ? await readFile(original.getSessionFile()!, "utf8") : undefined;
@@ -96,11 +93,11 @@ for (const mode of ["original", "empty"] as const) test(`workspace_main PTY · $
 	const markers = { MAIN_READY: join(home, "main-ready"), MAIN_ENTER: join(home, "main-enter"), MAIN_AGAIN: join(home, "main-again"), MAIN_BACK_ISSUE: join(home, "back-issue"), MAIN_EVENTS: join(home, "events") };
 	const extension = join(home, "probe.ts"); await writeFile(extension, `import {appendFile,writeFile,access} from 'node:fs/promises';
 export default function(pi) {
- // Vuelta al issue con un cambio de sesión genérico: /omi-triage ya no existe y esto prueba /omi-main.
+ // Vuelta al worktree con un cambio de sesión genérico: esto prueba /omi-main.
  pi.registerCommand('probe-issue', { handler: async (_args, ctx) => { await ctx.switchSession(process.env.ISSUE_SESSION); } });
  pi.on('session_start', async (event,ctx) => {
  const main = ctx.cwd === ${JSON.stringify(root)};
- const state = {cwd:ctx.cwd,session:ctx.sessionManager.getSessionFile(),issue:ctx.sessionManager.getBranch().some(e=>e.type==='custom'&&e.customType==='omi-issue-triage')};
+ const state = {cwd:ctx.cwd,session:ctx.sessionManager.getSessionFile(),issue:ctx.sessionManager.getBranch().some(e=>e.type==='custom'&&e.customType==='probe-worktree')};
  await appendFile(process.env.MAIN_EVENTS, JSON.stringify(state)+'\\n');
  if (main) { try {await access(process.env.MAIN_ENTER)} catch {throw new Error('Se volvió antes de confirmar')};
    let again=false; try {await access(process.env.MAIN_READY);again=true} catch {}
@@ -119,7 +116,7 @@ export default function(pi) {
 	const first = JSON.parse(await readFile(markers.MAIN_READY, "utf8")); const again = JSON.parse(await readFile(markers.MAIN_AGAIN, "utf8")); const back = JSON.parse(await readFile(markers.MAIN_BACK_ISSUE, "utf8"));
 	assert.equal(first.cwd, root); assert.equal(first.issue, false); assert.deepEqual(again, first); assert.equal(back.cwd, state.worktree); assert.equal(back.session, sessionFile); assert.equal(back.issue, true);
 	assert.equal(requests, 0, "volver, repetir /omi-main y retomar el issue no llama al modelo"); assert.deepEqual(fingerprint(), before); assert.equal(await readFile(sessionFile!, "utf8"), issueText);
-	const homeSession = await readSessionSnapshot(first.session); assert.equal(homeSession.getCwd(), root); assert.doesNotMatch(await readFile(first.session, "utf8"), /ISSUE_SOURCE_CONTEXT|omi-issue-triage/);
+	const homeSession = await readSessionSnapshot(first.session); assert.equal(homeSession.getCwd(), root); assert.doesNotMatch(await readFile(first.session, "utf8"), /ISSUE_SOURCE_CONTEXT|probe-worktree/);
 	if (mode === "original") { assert.equal(first.session, original.getSessionFile()); assert.equal(await readFile(first.session, "utf8"), originalText); assert.match(plain, /MAIN_CONVERSATION_PRESERVED/); }
 	else assert.deepEqual(homeSession.buildSessionContext().messages, []);
 	const sourceCount = (await readdir(sessions)).filter((file) => file.endsWith(".jsonl")).length;

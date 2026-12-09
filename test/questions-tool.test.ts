@@ -3,13 +3,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Value } from "typebox/value";
 import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { ASK_TOOL, workflowToolAllowed } from "../src/harness/permissions.ts";
-import { createWorkflow } from "../src/harness/state.ts";
-import { developmentInstructions } from "../src/tui/development-view.ts";
 import { askQuestions } from "../src/tui/questions/ask.ts";
-import { questionsExtension } from "../src/tui/questions/tool.ts";
+import { ASK_TOOL, questionsExtension } from "../src/tui/questions/tool.ts";
 import { answerCustom, KEYS, typed } from "./helpers/questions.ts";
-import { developmentFixture } from "./helpers/development.ts";
+import { profilesFixture } from "./helpers/profiles.ts";
 
 /** La extensión sobre un Pi mínimo: Pi activa al registrarla una tool model-only. */
 async function loadQuestions() {
@@ -152,21 +149,16 @@ test("omi_ask: es una tool interactiva del modelo, que ni codemode ni un subagen
 	assert.doesNotMatch(guidance, /omi_workflow/, "#133: omi_ask se carga sin el harness; su guía no nombra tools que no existen");
 });
 
-test("omi_ask: el harness la deja activa en toda etapa y una respuesta no vale como acuerdo del chat", async (t) => {
-	const state = createWorkflow({ number: 42, title: "Arreglar", url: "https://github.com/test/repo/issues/42", body: "Pedido", hash: "source" }, { root: "/tmp/repo", commonDir: "/tmp/repo/.git", branch: "fix/issue-42", baseCommit: "a".repeat(40) }, "work", "2026-11-18T00:00:00Z");
-	for (const phase of ["explore", "decide", "recipe", "approve", "implement", "verify", "pr"] as const) assert.equal(workflowToolAllowed({ ...state, phase }, ASK_TOOL, {}), true, phase);
-	const guide = developmentInstructions(state);
-	assert.match(guide, /omi_ask/); assert.match(guide, /no es un acuerdo/); assert.match(guide, /omi_workflow ask/, "las inferencias siguen por su camino");
-	const f = await developmentFixture(t); await f.start();
-	assert.ok(f.activeTools().includes(ASK_TOOL), "el loadout del harness la conserva");
+test("omi_ask: cargada como en OMI queda activa en la TUI y devuelve la respuesta; sin TUI no se ofrece", async (t) => {
+	const f = await profilesFixture(t);
+	assert.ok(f.activeTools().includes(ASK_TOOL), "Pi la activa al registrarla");
 	f.uiControl.questions = () => ["3", ...typed("ampliá el alcance a todo el repo"), KEYS.enter];
-	const result = await f.invoke(ASK_TOOL, { questions: [input.questions[0]] });
+	const tool = f.tools.get(ASK_TOOL)!;
+	const result = await tool.execute("call", { questions: [input.questions[0]] }, new AbortController().signal, undefined, f.context as unknown as ExtensionToolContext);
 	assert.equal(result.details && typeof result.details === "object" && "status" in result.details && result.details.status, "answered");
-	await assert.rejects(f.action({ action: "agreed", quote: "ampliá el alcance a todo el repo", agreement: "Todo el repo", replan: false }), /no aparece textual/);
-	assert.equal((await f.state()).agreements?.length ?? 0, 0);
-	// En RPC la sesión no la ofrece y el harness no la agrega por su cuenta.
-	const rpc = await developmentFixture(t); Reflect.set(rpc.context, "mode", "rpc");
-	await rpc.emit("session_start"); await rpc.start();
-	assert.ok(rpc.activeTools().includes("omi_workflow"), "el harness está activo");
-	assert.ok(!rpc.activeTools().includes(ASK_TOOL), "sin TUI el harness no la ofrece");
+	assert.match(textOf(result), /ampliá el alcance a todo el repo/);
+	// En RPC la sesión no la ofrece.
+	const rpc = await profilesFixture(t); Reflect.set(rpc.context, "mode", "rpc");
+	await rpc.emit("session_start");
+	assert.ok(!rpc.activeTools().includes(ASK_TOOL), "sin TUI no se ofrece");
 });

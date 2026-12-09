@@ -4,7 +4,7 @@
 // Sólo recibe el snapshot ya publicado: renderizar no lee disco ni cambia ninguna selección.
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import type { ProfileSnapshot } from "../development-profile-view.ts";
+import type { ProfileSnapshot } from "../profiles/view.ts";
 import { gridLayout, gridLegend, gridLines } from "./profiles-grid.ts";
 import { surface, text } from "./presentation.ts";
 import { mark } from "./semantics.ts";
@@ -33,22 +33,14 @@ export function profilesFocus(profile: ProfileSnapshot | undefined, current: num
 export function profilesViewLines(theme: Theme, profile: ProfileSnapshot | undefined, width: number, error?: string, focus?: number): string[] {
 	const head = [theme.bold(" PERFILES DE MODELOS"), ...wrap([theme.fg("dim", "Enter editar la tabla · r releer · Esc volver a OMI")], width)];
 	if (!profile) return [...head, "", ...wrap([error ? mark(theme, "failed", `No se pudieron leer los perfiles: ${text(error)}. r vuelve a intentar.`) : mark(theme, "loading", "Todavía no hay datos de perfiles para esta sesión.")], width)].map(line => surface(theme, line, width));
-	const { catalog, rows, session, work } = profile, count = catalog.profiles.length;
+	const { catalog, rows, session } = profile, count = catalog.profiles.length;
 	// Estado: lo primero que se mira. Cada valor dice lo que es; lo que no se sabe o no aplica no se presenta como un perfil.
 	const effective = profileName(session.effective);
 	const fromSession = session.explicit !== undefined && session.missing === undefined ? " · elegido acá" : session.effective === null ? "" : " · el predeterminado";
-	// Sin un trabajo con perfil fijado no hay nada que mostrar en esa fila: no se dice que falta.
-	const pinned = !work ? undefined
-		: work.selection === undefined ? mark(theme, "unknown", "sin selección guardada · legado")
-		: `${theme.bold(profileName(work.selection?.name ?? null))} · fijado`;
-	const state: string[] = [...field(theme, "Esta sesión", `${theme.bold(effective)}${fromSession}`, width), ...(pinned === undefined ? [] : field(theme, "Trabajo activo", pinned, width)), ...field(theme, "Predeterminado", `${theme.bold(profileName(catalog.defaultProfile))} · de esta máquina`, width)];
+	const state: string[] = [...field(theme, "Esta sesión", `${theme.bold(effective)}${fromSession}`, width), ...field(theme, "Predeterminado", `${theme.bold(profileName(catalog.defaultProfile))} · de esta máquina`, width)];
 	const lines: string[] = [...head, ""];
 	lines.push(...state);
 	if (session.missing !== undefined) lines.push(...wrap([mark(theme, "attention", `El perfil elegido acá («${text(session.missing)}») ya no existe: elegí otro en la tabla.`)], width));
-	// Una diferencia real entre lo que fijó el trabajo y lo que usaría uno nuevo; un trabajo legado o ausente no es una diferencia.
-	if (work?.selection !== undefined && (work.selection?.name ?? null) !== session.effective) {
-		lines.push(...wrap([mark(theme, "attention", `Difieren: el trabajo conserva «${profileName(work.selection?.name ?? null)}», fijado al empezar; esta sesión usa «${effective}» para los trabajos nuevos.`)], width));
-	}
 	// La grilla: completa si entra; si no, el perfil a la vista con su posición y cómo recorrer.
 	const inner = Math.max(1, width - 1);
 	const all = gridLayout(catalog, inner, rows).visible >= count;

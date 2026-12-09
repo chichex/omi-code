@@ -3,9 +3,9 @@ import { isAbsolute } from "node:path";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
-import { ModelReviewSchema } from "../src/harness/gha-review-contract.ts";
-import { MAX_REVIEW_MATERIAL_BYTES } from "../src/harness/review-material.ts";
-import { SEVERITY_CRITERIA } from "../src/harness/review-severity.ts";
+import { ModelReviewSchema } from "./review/contract.ts";
+import { MAX_REVIEW_MATERIAL_BYTES } from "./review/material.ts";
+import { SEVERITY_CRITERIA } from "./review/severity.ts";
 export type ReadonlyReviewQuery = (input: { prompt: string; options: Options }) => AsyncIterable<unknown> & { close?: () => void };
 export interface ReadonlyReviewOptions {
  material: string; cwd: string; model: string; effort: "low" | "medium" | "high" | "xhigh" | "max";

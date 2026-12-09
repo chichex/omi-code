@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionCommandContext, ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
-import { PROFILE_EDIT_EVENT } from "../src/tui/development-profile-view.ts";
+import { PROFILE_EDIT_EVENT } from "../src/tui/profiles/view.ts";
 import { workspaceExtension } from "../src/tui/workspace/index.ts";
-import { holdSessionSwitch } from "../src/tui/development-tickets.ts";
+import { holdSessionSwitch } from "../src/tui/session-switch.ts";
 import { tempDir, testIo } from "./helpers/io.ts";
 
 const base: Model<Api> = { id: "model", name: "Model", provider: "test", api: "anthropic-messages", baseUrl: "https://example.invalid", reasoning: false, input: ["text"], contextWindow: 200000, maxTokens: 8192, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };

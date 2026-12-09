@@ -10,7 +10,6 @@ export const SIDEBAR_SECTIONS = [
 	{ id: "omi", label: "OMI" },
 	{ id: "subagents", label: "Subagentes" },
 	{ id: "resources", label: "Recursos" },
-	{ id: "issue", label: "Issue activo" },
 ] as const;
 export type SidebarSectionId = (typeof SIDEBAR_SECTIONS)[number]["id"];
 export interface WorkspacePreferences { favorites: string[]; sidebar: boolean; hiddenSections?: SidebarSectionId[] }

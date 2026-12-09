@@ -2,9 +2,10 @@
 // Una respuesta es un dato para decidir: no es un acuerdo del chat ni reemplaza una confirmación de OMI.
 import { Type, type Static } from "typebox";
 import type { ExtensionAPI, ExtensionFactory, InlineExtension } from "@earendil-works/pi-coding-agent";
-import { ASK_TOOL } from "../../harness/permissions.ts";
 import { askQuestions, canAsk } from "./ask.ts";
 import { MAX_HEADER, MAX_QUESTIONS, type QuestionBatch } from "./batch.ts";
+
+export const ASK_TOOL = "omi_ask";
 
 const OptionSchema = Type.Object({
 	label: Type.String({ minLength: 1, maxLength: 80, description: "Texto corto de la opción, de 1 a 5 palabras" }),
