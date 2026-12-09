@@ -92,7 +92,7 @@ jobs:
       - uses: actions/checkout@v4
       # Repetir npm test acá llevaba ~7 min por release. No se repite si el PR que trajo este commit pasó «cierre» (tests,
       # typecheck y packaging) sobre exactamente este árbol. Si main avanzó antes del merge, el árbol es otro y corren.
-      # Un dispatch no viene de un PR: corre todo.
+      # Un dispatch no viene de un PR: corre todo. Una lectura de GitHub que falla tampoco corta el release: corren los tests.
       - id: ci
         name: ¿Este árbol ya pasó el CI?
         env:
@@ -102,10 +102,11 @@ jobs:
           tested=false
           if [ "$EVENT" = push ]; then
             tree=$(git rev-parse "$GITHUB_SHA^{tree}")
-            for head in $(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[] | select(.merged_at != null and .base.ref == "main") | .head.sha'); do
-              [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$head" --jq .commit.tree.sha)" = "$tree" ] || continue
-              passed=$(gh api "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?check_name=cierre" --jq '[.check_runs[] | select(.app.slug == "github-actions" and .conclusion == "success")] | length')
-              if [ "$passed" -gt 0 ]; then tested=true; echo "El árbol $tree pasó «cierre» en $head: no se repiten los tests."; break; fi
+            heads=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[] | select(.merged_at != null and .base.ref == "main") | .head.sha') || heads=""
+            for head in $heads; do
+              [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$head" --jq .commit.tree.sha || true)" = "$tree" ] || continue
+              passed=$(gh api "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?check_name=cierre" --jq '[.check_runs[] | select(.app.slug == "github-actions" and .conclusion == "success")] | length') || passed=0
+              if [ "${passed:-0}" -gt 0 ]; then tested=true; echo "El árbol $tree pasó «cierre» en $head: no se repiten los tests."; break; fi
             done
           fi
           [ "$tested" = true ] || echo "Este árbol no pasó «cierre» en un PR: corren typecheck, npm test y packaging."

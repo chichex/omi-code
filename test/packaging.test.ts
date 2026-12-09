@@ -198,7 +198,9 @@ test("release.yml_no repite los tests de un árbol que ya pasó «cierre» en su
 	assert.match(check, /"\$EVENT" = push/, "un dispatch corre todo");
 	assert.match(check, /\$GITHUB_SHA\^\{tree\}/);
 	assert.match(check, /commits\/\$GITHUB_SHA\/pulls/);
-	assert.match(check, /\.commit\.tree\.sha\)" = "\$tree"/, "el mismo árbol, no sólo el mismo PR");
+	assert.match(check, /\.commit\.tree\.sha[^"]*\)" = "\$tree"/, "el mismo árbol, no sólo el mismo PR");
+	assert.match(check, /\|\| heads=""/, "una lectura que falla corre los tests, no corta el release");
+	assert.match(check, /\|\| passed=0/);
 	assert.match(check, /check_name=cierre/);
 	assert.match(check, /\.app\.slug == "github-actions" and \.conclusion == "success"/);
 	assert.match(build, /checks: read/); assert.doesNotMatch(build, /: write/);
