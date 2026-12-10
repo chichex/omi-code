@@ -1,17 +1,19 @@
 // OMI Flow (#133): `/omi-flow` corre el flujo inline, en la sesión actual. Nada arranca solo: el chat es libre y el agente
-// no tiene una tool para empezar un flujo. Mientras corre, lo que escribe la persona es una indicación para el flujo; con el
-// flujo pausado, el chat trabaja sobre su worktree hasta /omi-flow stop.
+// no tiene una tool para empezar un flujo. Mientras corre, un panel tapa el editor (#145): Esc lo pausa y c deja una
+// indicación para el flujo. Con el flujo pausado, el chat trabaja sobre su worktree hasta /omi-flow stop.
 import type { ExtensionAPI, ExtensionContext, ExtensionFactory, InlineExtension } from "@earendil-works/pi-coding-agent";
 import type { Io } from "../../cli/io.ts";
+import { assertSameRepo, parseFlowRequest } from "../../flow/request.ts";
 import { readFlowState } from "../../flow/state.ts";
 import { terminalSafe } from "../../flow/terminal.ts";
+import { FlowBusy } from "./busy.ts";
 import { begin, drive, resume } from "./driver.ts";
 import { flowSection, IMPLEMENTER_TOOLS, nudge, statusText, FLOW_MESSAGE } from "./prompts.ts";
 import { FlowSession, type FlowDeps } from "./session.ts";
 import { registerFlowTools } from "./tools.ts";
 import { registerWorkspaceTools, type FlowWorkspaceLink } from "./workspace.ts";
 
-export const FLOW_USAGE = "Uso: /omi-flow #N (toma el issue) · /omi-flow <pedido> (crea el issue) · /omi-flow (retoma el pausado) · /omi-flow status · /omi-flow stop";
+export const FLOW_USAGE = "Uso: /omi-flow #N o el link del issue (lo toma) · /omi-flow <pedido> (crea el issue) · /omi-flow (retoma el pausado) · /omi-flow status · /omi-flow stop";
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 export interface FlowExtensionDeps extends FlowDeps { link: FlowWorkspaceLink; offline: boolean }
@@ -22,6 +24,60 @@ async function record(session: FlowSession, text: string, delivered: boolean): P
 	if (!state) return "la sesión ya no tiene el flujo";
 	try { await session.save((s) => { s.indications.push({ at: session.now(), step: state.step, text: text.slice(0, 8000), delivered }); }); return undefined; }
 	catch (error) { return message(error); }
+}
+
+/** Una indicación que no llegó como mensaje del chat: va al step siguiente y, antes del PR, a su cuerpo. */
+async function noted(session: FlowSession, ctx: ExtensionContext, text: string): Promise<void> {
+	const state = session.state;
+	if (!state) return;
+	const failed = await record(session, text, false);
+	const running = state.status === "running";
+	const doing = running && session.doing ? ` OMI sigue con lo suyo: ${terminalSafe(session.doing)}.` : "";
+	// Con el PR ya abierto, el cuerpo no cambia: la indicación queda en el estado del flujo.
+	const where = state.pr ? "queda en el estado del flujo" : running ? "le llega al próximo step y va en el cuerpo del PR" : "le llega al step cuando retomes el flujo con /omi-flow, y va en el cuerpo del PR";
+	ctx.ui.notify(failed ? `No se pudo anotar tu indicación (${failed}): escribila de nuevo cuando el flujo te pregunte o con /omi-flow pausado.` : `Anotado para el flujo #${state.issue.number}: ${where}.${doing}`, failed ? "warning" : "info");
+}
+
+/** c en el panel: la persona escribe una indicación. Con el Implementador en su turno le llega ahí mismo; si no, se anota. */
+async function comment(session: FlowSession, ctx: ExtensionContext): Promise<void> {
+	const asked = session.state;
+	if (asked?.status !== "running") return;
+	const text = (await session.withoutPanel(ctx, () => ctx.ui.input("Tu indicación para el flujo", "Ej.: usá zod")))?.trim();
+	if (!text) return;
+	// El flujo siguió mientras la persona escribía: si terminó o se soltó, el texto no se descarta sin decirlo.
+	const state = session.state;
+	if (!state || state.issue.number !== asked.issue.number || state.status === "done") {
+		ctx.ui.notify(`Mientras escribías, el flujo #${asked.issue.number} terminó o salió de esta sesión: no anoté «${terminalSafe(text)}».`, "warning");
+		return;
+	}
+	if (!session.implementing || ctx.isIdle()) { await noted(session, ctx, text); return; }
+	// Se manda antes de anotarla: si el turno cerrara durante el guardado, el mensaje arrancaría un turno de chat en paralelo
+	// con el step siguiente. Lo anotado es para el cuerpo del PR, así que un fallo al anotar no la frena.
+	await session.pi.sendUserMessage(`Indicación de la persona para el flujo: ${text}`, { deliverAs: "steer" });
+	await record(session, text, true);
+	ctx.ui.notify(`Le pasé tu indicación al Implementador del flujo #${state.issue.number}.`, "info");
+}
+
+/** Esc en el panel: el flujo queda pausado en el worktree, como con Pausar, y corta al Implementador si tiene el turno. El
+ * panel se baja enseguida. Si la pausa no se puede guardar, la sesión suelta el flujo como con /omi-flow stop: si no, el
+ * panel volvería a tapar el editor y no habría cómo escribir /omi-flow stop. Si el flujo terminó justo mientras se pausaba,
+ * se cierra como al terminar: la sesión no queda atada a un flujo terminado. */
+async function pauseNow(session: FlowSession, ctx: ExtensionContext): Promise<void> {
+	const state = session.state;
+	if (state?.status !== "running") return;
+	await session.withoutPanel(ctx, async () => {
+		if (session.implementing && !ctx.isIdle()) ctx.abort();
+		try { await session.pause(ctx, "Pausado con Esc"); }
+		catch (error) {
+			await session.unbind(ctx);
+			throw new Error(`No se pudo guardar la pausa del flujo #${state.issue.number}: ${message(error)}. La sesión lo soltó y volvió al repo principal, como con /omi-flow stop; /omi-flow #${state.issue.number} lo retoma.`);
+		}
+	});
+	// Un guardado de OMI que ya estaba en curso pudo terminar el flujo, antes o después de la pausa: se espera a que OMI suelte
+	// lo suyo para verlo.
+	await session.driving;
+	const after = session.state;
+	if (after?.id === state.id && after.status === "done") await resume(session, ctx, after);
 }
 
 function registerCommand(pi: ExtensionAPI, session: FlowSession, deps: FlowExtensionDeps): void {
@@ -39,16 +95,18 @@ function registerCommand(pi: ExtensionAPI, session: FlowSession, deps: FlowExten
 		}
 		if (!ctx.isIdle() || ctx.hasPendingMessages()) throw new Error("Esperá a que termine el turno antes de mover el flujo.");
 		if (state?.status === "running") { ctx.ui.notify(`El flujo #${state.issue.number} ya está corriendo.\n${statusText(state)}`, "info"); return; }
-		const issue = /^#?(\d+)$/.exec(args)?.[1];
-		if (state && (!args || Number(issue) === state.issue.number)) { await resume(session, ctx, await readFlowState(state.commonDir, state.issue.number) ?? state); return; }
+		// El link de un issue vale como #N (#145); el de un PR falla sin crear nada.
+		const request = parseFlowRequest(args);
+		if (state && request) assertSameRepo(request, state.repo);
+		if (state && (!request || ("issue" in request && request.issue === state.issue.number))) { await resume(session, ctx, await readFlowState(state.commonDir, state.issue.number) ?? state); return; }
 		if (state) throw new Error(`Esta sesión ya tiene el flujo #${state.issue.number}. Seguilo con /omi-flow, o salí con /omi-flow stop antes de empezar otro.`);
-		if (!args) throw new Error(`Esta sesión no tiene un flujo pausado.\n${FLOW_USAGE}`);
+		if (!request) throw new Error(`Esta sesión no tiene un flujo pausado.\n${FLOW_USAGE}`);
 		if (deps.offline) throw new Error("OMI Flow necesita GitHub: quitá --offline o PI_OFFLINE.");
 		if (!ctx.isProjectTrusted()) throw new Error("OMI Flow necesita un proyecto de confianza.");
-		await begin(session, ctx, issue ? { issue: Number(issue) } : { text: args });
+		await begin(session, ctx, request);
 	};
 	pi.registerCommand("omi-flow", {
-		description: "OMI Flow: /omi-flow #N toma el issue, /omi-flow <pedido> lo crea, /omi-flow retoma, status y stop",
+		description: "OMI Flow: /omi-flow #N (o el link del issue) lo toma, /omi-flow <pedido> lo crea, /omi-flow retoma, status y stop",
 		handler: async (input, ctx) => { try { await handler(input, ctx); } catch (error) { ctx.ui.notify(message(error), "error"); } },
 	});
 }
@@ -75,14 +133,8 @@ function registerTurns(pi: ExtensionAPI, session: FlowSession): void {
 		if (!state || state.status !== "running" || event.source === "extension") return;
 		// Al Implementador le llega en su turno; lo anotado es para el cuerpo del PR, así que un fallo al anotar no la frena.
 		if (session.implementing && event.streamingBehavior) { await record(session, event.text, true); return { action: "transform" as const, text: `Indicación de la persona para el flujo: ${event.text}` }; }
-		if (session.hostBusy || session.driving) {
-			const failed = await record(session, event.text, false);
-			const doing = session.doing ? ` OMI sigue con lo suyo: ${terminalSafe(session.doing)}.` : "";
-			// Con el PR ya abierto, el cuerpo no cambia: la indicación queda en el estado del flujo.
-			const where = state.pr ? "queda en el estado del flujo" : "le llega al próximo step y va en el cuerpo del PR";
-			ctx.ui.notify(failed ? `No se pudo anotar tu indicación (${failed}): escribila de nuevo cuando el flujo te pregunte o con /omi-flow pausado.` : `Anotado para el flujo #${state.issue.number}: ${where}.${doing}`, failed ? "warning" : "info");
-			return { action: "handled" as const };
-		}
+		// Con el panel, el editor no recibe nada; esto queda para los modos sin pantalla y lo que llegue antes de que aparezca.
+		if (session.hostBusy || session.driving) { await noted(session, ctx, event.text); return { action: "handled" as const }; }
 	});
 	pi.on("before_agent_start", (event) => {
 		const state = session.state;
@@ -103,6 +155,11 @@ export function flowExtension(io: Io, args: readonly string[], deps: FlowExtensi
 		const cli = (await import("@earendil-works/pi-coding-agent")).parseArgs([...args]);
 		await registerWorkspaceTools(pi, deps.link, io.cwd);
 		const session = new FlowSession(pi, io, deps.link, cli, deps);
+		const fail = (ctx: ExtensionContext) => (error: unknown) => { ctx.ui.notify(message(error), "error"); };
+		session.panel = new FlowBusy({
+			pause: (ctx) => { void pauseNow(session, ctx).catch(fail(ctx)); },
+			comment: (ctx) => { void comment(session, ctx).catch(fail(ctx)); },
+		});
 		registerFlowTools(pi, session);
 		registerCommand(pi, session, deps);
 		registerTurns(pi, session);

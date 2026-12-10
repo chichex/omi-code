@@ -17,11 +17,11 @@ const context = (overrides: Record<string, unknown> = {}): ExtensionContext => (
 	...overrides,
 }) as unknown as ExtensionContext;
 
-async function bind(extension: InlineExtension) {
+async function bind(extension: InlineExtension, events?: { on: (name: string, listener: (data: unknown) => void) => () => void }) {
 	const handlers = new Map<string, (event: Record<string, unknown>, ctx: ExtensionContext) => unknown>();
 	assert.equal(typeof extension, "object");
 	if (typeof extension === "function") throw new Error("se esperaba una extensión con nombre");
-	await extension.factory({ on: (name: string, handler: (event: Record<string, unknown>, ctx: ExtensionContext) => unknown) => {
+	await extension.factory({ events, on: (name: string, handler: (event: Record<string, unknown>, ctx: ExtensionContext) => unknown) => {
 		handlers.set(name, handler);
 	} } as never);
 	return async (name: string, event: Record<string, unknown> = {}, ctx = context()) => {
@@ -91,6 +91,31 @@ test("Herdr_working hasta agent_settled, blocked durante decisiones, vuelve al e
 	await fire("ui_prompt_start", { title: "Elegir sesión" });
 	await fire("ui_prompt_end");
 	assert.deepEqual(calls.map(({ params }) => params.state), ["idle", "working", "working", "blocked", "working", "idle", "blocked", "idle"]);
+});
+
+test("Herdr_el panel de OMI Flow no es una decisión: sigue working; una pregunta del flujo sí es blocked, con su título", async () => {
+	const { calls, send } = recorder();
+	const listeners = new Map<string, (data: unknown) => void>();
+	const fire = await bind(herdrExtension(testIo(env), [], send), { on: (name, listener) => { listeners.set(name, listener); return () => listeners.delete(name); } });
+	const flow = async (busy: boolean) => { listeners.get("omi:flow")?.({ flow: { issue: 145, worktree: "/w", branch: "omi/145-x", ...(busy ? { busy: true } : {}) } }); await setImmediate(); };
+	await fire("session_start");
+	// Como lo emite Pi: el omi:flow sale en el momento; los ui_prompt_*, después, y sólo los del diálogo de afuera.
+	const panelUp = async () => { await flow(true); await fire("ui_prompt_start", { kind: "custom" }); };
+	await panelUp();
+	// Una confirmación: el panel se baja, Pi lo saca de su pila y recién ahí se abre la pregunta, que es la de afuera.
+	await flow(false); await fire("ui_prompt_end", { kind: "custom" }); await fire("ui_prompt_start", { kind: "select", title: "¿Abro el PR draft?" });
+	assert.deepEqual([calls.at(-1)!.params.state, calls.at(-1)!.params.message], ["blocked", "¿Abro el PR draft?"]);
+	await fire("ui_prompt_end", { kind: "select", title: "¿Abro el PR draft?" });
+	// Esc: el omi:flow sin panel llega antes que el ui_prompt_end del panel, y eso no es una decisión.
+	await panelUp();
+	await flow(false); await fire("ui_prompt_end", { kind: "custom" });
+	assert.deepEqual(calls.map(({ params }) => params.state), ["idle", "working", "working", "idle", "idle", "blocked", "idle", "working", "working", "idle", "idle"]);
+	assert.deepEqual(calls.filter(({ params }) => params.state === "blocked").map(({ params }) => params.message), ["¿Abro el PR draft?"], "el único blocked es la pregunta, con su título");
+	// Otro diálogo sin título con el flujo quieto sí espera a la persona.
+	await fire("ui_prompt_start", { kind: "custom" });
+	assert.equal(calls.at(-1)!.params.state, "blocked");
+	await fire("session_shutdown", { reason: "quit" });
+	assert.equal(listeners.size, 0, "deja de escuchar al cerrar");
 });
 
 for (const reason of ["reload", "new", "resume", "fork"]) {

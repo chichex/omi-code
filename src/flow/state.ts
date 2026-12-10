@@ -35,6 +35,8 @@ const StateSchema = Type.Object({
 	step: Text(64), stage: Type.Union([Type.Literal("pending"), Type.Literal("working")]),
 	/** Por qué está pausado, o cómo terminó. */
 	reason: Type.Optional(Text(4000)),
+	/** El step con `auto: false` que ya tiene el sí de la persona (Seguir, o el /omi-flow que lo pidió): retomarlo no pregunta. */
+	approved: Type.Optional(Text(64)),
 	attempts: Type.Integer({ minimum: 0 }),
 	/** Los gates antes de tocar código y la última corrida al cerrar. */
 	baseline: Type.Array(GateRunSchema, { maxItems: 20 }), gates: Type.Array(GateRunSchema, { maxItems: 20 }),

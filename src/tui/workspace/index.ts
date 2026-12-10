@@ -372,7 +372,7 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 			ctx.ui.setHeader(() => new Lines((width) => tui?.mode === "fullscreen" && layoutCompatible ? [] : header.render(width)));
 			ctx.ui.setFooter((ui, _theme, footerData) => {
 				tui = ui;
-				return workspaceFooter((width) => ({ theme: theme(), state: blocked ? "Esperando decisión" : working ? activity : flow?.work ?? "Listo", blocked, git, flow, context: contextState(), sidebar: contextInSidebar(width),
+				return workspaceFooter((width) => ({ theme: theme(), state: blocked && !flow?.busy ? "Esperando decisión" : working ? activity : flow?.work ?? (flow?.busy ? "Analizando" : "Listo"), blocked: blocked && !flow?.busy, git, flow, context: contextState(), sidebar: contextInSidebar(width),
 					extra: text([...footerData.getExtensionStatuses().values()].join(" · ")), model: ctx.model, thinking: ctx.thinkingLevel ?? "off", modelShortcut, pr: branchPr, prStale: branchPrError !== undefined }),
 					{ openPr: openBranchPr, openProfiles, palette, showContext, showWorkspace });
 			});

@@ -74,6 +74,12 @@ export function registerFlowTools(pi: ExtensionAPI, session: FlowSession): void 
 				await session.pause(ctx, `Los gates siguen en rojo después de ${max} intentos:\n${runLines(runs, state.baseline).join("\n")}`);
 				return { content: [{ type: "text", text: `${report}\n\nSe agotaron los intentos: el flujo quedó pausado para la persona.` }], details: undefined, isError: true, terminate: true };
 			}
+			// Una indicación de la persona que llegó mientras corrían los gates (c en el panel) espera en la cola de Pi, y Pi sigue
+			// el turno aunque la tool pida terminar: el Implementador trabajaría con el step ya cerrado y el commit hecho (#146).
+			if (ctx.hasPendingMessages()) {
+				await session.save((s) => { s.gates = runs; });
+				return { content: [{ type: "text", text: "Los gates pasan, pero la persona te dejó una indicación mientras corrían: te llega ahora. Atendela y volvé a cerrar con omi_flow_done; esto no gasta un intento." }], details: undefined };
+			}
 			const leftovers = (await changedFiles(g, state.worktree)).filter((file) => !changed.includes(file) && !artifacts.has(file));
 			let sha: string;
 			// Un commit que no sale es un problema de Git o del worktree, no del cambio: el flujo se pausa con el motivo.

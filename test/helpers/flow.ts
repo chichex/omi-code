@@ -5,6 +5,7 @@ import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { Component } from "@earendil-works/pi-tui";
 import { processRunner, type Runner } from "../../src/core/exec.ts";
 import { CI_POLICY, type CiPolicy } from "../../src/flow/ci-wait.ts";
 import { readFlowState } from "../../src/flow/state.ts";
@@ -26,10 +27,11 @@ export const check = (name: string, conclusion?: string, startedAt = "2026-12-09
 
 export interface Pull { number: number; head: string; title: string; body: string; state: "OPEN" | "MERGED" | "CLOSED"; isDraft?: boolean; merge?: string }
 /** checks: el statusCheckRollup del HEAD en cada lectura del PR. refuse: el PUT del merge falla con ese stderr, como una
- * rama protegida. onMerge: corre después de que el PUT mergeó, antes de responder (un corte entre el merge y el guardado). */
+ * rama protegida. onMerge: corre después de que el PUT mergeó, antes de responder (un corte entre el merge y el guardado).
+ * onCreate: corre antes de crear el PR. onNow: corre cada vez que la sesión pide la hora, que es adentro de cada guardado. */
 export interface FlowWorld {
 	issues: Map<number, { title: string; body: string }>; pulls: Pull[]; calls: string[][];
-	checks: (pull: Pull) => unknown[]; refuse?: string; onMerge?: (pull: Pull) => void | Promise<void>;
+	checks: (pull: Pull) => unknown[]; refuse?: string; onMerge?: (pull: Pull) => void | Promise<void>; onCreate?: () => void | Promise<void>; onNow?: () => void;
 }
 
 export async function flowFixture(t: TestContext, options: { flow?: unknown; dirty?: Record<string, string>; ci?: Partial<CiPolicy> } = {}): Promise<Fixture> {
@@ -64,6 +66,7 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 		}
 		if (args[0] === "pr" && args[1] === "list") return out(world.pulls.filter((p) => p.head === args[args.indexOf("--head") + 1]).map(pullJson));
 		if (args[0] === "pr" && args[1] === "create") {
+			await world.onCreate?.();
 			world.pulls.push({ number: 100 + world.pulls.length, head: args[args.indexOf("--head") + 1]!, title: args[args.indexOf("--title") + 1]!, body: opts?.input ?? "", state: "OPEN" });
 			return { code: 0, stdout: `https://github.com/${REPO}/pull/${99 + world.pulls.length}\n`, stderr: "" };
 		}
@@ -94,28 +97,45 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 	const link = new FlowWorkspaceLink();
 	const session: SessionDouble = { entries: [], answers: [], inputs: [] };
 	const notes: { message: string; type: string | undefined }[] = [], sent: { customType: string; content: string }[] = [], selects: { title: string; options: string[] }[] = [], flows: (FlowView | undefined)[] = [];
+	const panels: Panel[] = [], userMessages: { content: string; deliverAs: string | undefined }[] = [], prompts: string[] = [];
+	// Como withUIPrompt de Pi: cuenta los diálogos y sólo anota el de afuera (su ui_prompt_start). Lo descuenta en un .finally,
+	// así que un diálogo que se abre en el mismo tick en que otro se cierra queda anidado y no se anota.
+	let depth = 0;
+	const prompt = <T>(kind: string, title: string | undefined, run: () => Promise<T>): Promise<T> => {
+		if (depth++ === 0) prompts.push(title ? `${kind}: ${title}` : kind);
+		return run().finally(() => { depth--; });
+	};
 	const io = testIo({ homeDir: home, cwd: root });
 	const ctx = {
 		cwd: root, hasUI: true, mode: "tui", model: undefined, thinkingLevel: "off",
 		sessionManager: { getSessionId: () => "s1", getBranch: () => session.entries, getEntries: () => session.entries, getSessionFile: () => join(home, "s1.jsonl") },
 		ui: {
 			notify: (message: string, type?: string) => { notes.push({ message, type }); },
-			select: async (title: string, options: string[]) => { selects.push({ title, options }); return session.answers.shift(); },
-			input: async () => session.inputs.shift(), setStatus: () => {},
+			select: (title: string, options: string[]) => prompt("select", title, async () => { selects.push({ title, options }); return session.answers.shift(); }),
+			input: (title: string) => prompt("input", title, async () => await session.inputs.shift()), setStatus: () => {},
+			// Como Pi: el componente va en lugar del editor hasta que llama a done; dispose al cerrarse.
+			custom: (factory: (tui: unknown, theme: unknown, keys: unknown, done: () => void) => Component & { dispose?(): void }) => prompt("custom", undefined, () => new Promise<void>((resolve) => {
+				const panel: Panel = { open: true, component: undefined as unknown as Component, press: (data) => panel.component.handleInput?.(data), text: () => panel.component.render(120).join("\n") };
+				const done = () => { if (!panel.open) return; panel.open = false; panel.component?.dispose?.(); resolve(); };
+				panel.component = factory({ requestRender: () => {} }, { fg: (_color: string, value: string) => value, bold: (value: string) => value }, {}, done);
+				panels.push(panel);
+			})),
 		},
 		isIdle: () => true, hasPendingMessages: () => false, isProjectTrusted: () => true, abort: () => {},
 		modelRegistry: { find: () => undefined, hasConfiguredAuth: () => true }, getContextUsage: () => undefined,
 	} as unknown as ExtensionContext;
-	return { home, bare, root, git, world, runner, link, session, notes, sent, selects, flows, io, ctx, ci, ...await load({ io, runner, link, session, sent, flows, ci }) };
+	return { home, bare, root, git, world, runner, link, session, notes, sent, selects, flows, panels, userMessages, prompts, io, ctx, ci, ...await load({ io, runner, link, session, sent, flows, ci, userMessages, now: () => { world.onNow?.(); return new Date().toISOString(); } }) };
 }
-interface SessionDouble { entries: { type: "custom"; customType: string; data: unknown; id: string }[]; answers: (string | undefined)[]; inputs: (string | undefined)[] }
+/** El panel del flujo como lo ve Pi: press le manda una tecla; text, lo que dibuja. */
+export interface Panel { open: boolean; component: Component & { dispose?(): void }; press: (data: string) => void; text: () => string }
+interface SessionDouble { entries: { type: "custom"; customType: string; data: unknown; id: string }[]; answers: (string | undefined)[]; inputs: (string | undefined | Promise<string | undefined>)[] }
 interface Loaded { tools: Map<string, ToolDefinition>; commands: Map<string, (args: string, ctx: ExtensionContext) => Promise<void>>; handlers: Map<string, ((event: unknown, ctx: ExtensionContext) => unknown)[]>; active: () => string[] }
 /** flows: lo que el flujo le contó al workspace por FLOW_EVENT, en orden. */
-interface Base { home: string; bare: string; root: string; git: (cwd: string, ...args: string[]) => string; world: FlowWorld; runner: Runner; link: FlowWorkspaceLink; session: SessionDouble; notes: { message: string; type: string | undefined }[]; sent: { customType: string; content: string }[]; selects: { title: string; options: string[] }[]; flows: (FlowView | undefined)[]; io: ReturnType<typeof testIo>; ctx: ExtensionContext; ci: CiPolicy }
+interface Base { home: string; bare: string; root: string; git: (cwd: string, ...args: string[]) => string; world: FlowWorld; runner: Runner; link: FlowWorkspaceLink; session: SessionDouble; notes: { message: string; type: string | undefined }[]; sent: { customType: string; content: string }[]; selects: { title: string; options: string[] }[]; flows: (FlowView | undefined)[]; panels: Panel[]; userMessages: { content: string; deliverAs: string | undefined }[]; prompts: string[]; io: ReturnType<typeof testIo>; ctx: ExtensionContext; ci: CiPolicy }
 export type Fixture = Base & Loaded;
 
 /** Carga la extensión en un Pi falso, como al abrir OMI: el mismo vínculo y la misma rama de la sesión. */
-export async function load(f: Pick<Base, "io" | "runner" | "link" | "session" | "sent"> & Partial<Pick<Base, "flows" | "ci">>): Promise<Loaded> {
+export async function load(f: Pick<Base, "io" | "runner" | "link" | "session" | "sent"> & Partial<Pick<Base, "flows" | "ci" | "userMessages">> & { now?: () => string }): Promise<Loaded> {
 	const tools = new Map<string, ToolDefinition>(), commands = new Map<string, (args: string, ctx: ExtensionContext) => Promise<void>>();
 	const handlers = new Map<string, ((event: unknown, ctx: ExtensionContext) => unknown)[]>();
 	let active = ["read", "bash", "edit", "write"];
@@ -127,11 +147,12 @@ export async function load(f: Pick<Base, "io" | "runner" | "link" | "session" | 
 		getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; },
 		getAllTools: () => [...tools.keys(), "bash"].map((name) => ({ name })),
 		sendMessage: (message: { customType: string; content: string }) => { f.sent.push(message); },
+		sendUserMessage: async (content: string, options?: { deliverAs?: string }) => { f.userMessages?.push({ content, deliverAs: options?.deliverAs }); },
 		setModel: async () => true, setThinkingLevel: () => {},
 		events: { emit: (name: string, data: unknown) => { if (name === FLOW_EVENT) f.flows?.push(flowView(data)); }, on: () => () => {} },
 	} as unknown as ExtensionAPI;
 	const profiles = { readCatalog: async () => ({ version: 1 as const, defaultProfile: null, profiles: [] }) };
-	await flowExtension(f.io, [], { link: f.link, offline: false, profiles, runner: f.runner, ...(f.ci ? { ci: f.ci } : {}) }).factory(pi);
+	await flowExtension(f.io, [], { link: f.link, offline: false, profiles, runner: f.runner, ...(f.ci ? { ci: f.ci } : {}), ...(f.now ? { now: f.now } : {}) }).factory(pi);
 	return { tools, commands, handlers, active: () => active };
 }
 
