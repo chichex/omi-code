@@ -45,7 +45,8 @@ def main() -> int:
         print(json.dumps(state, ensure_ascii=False, indent=2))
         return 0
 
-    print(f"flujo #{args.issue} · {state.get('status')} · step {state.get('step')} · etapa {state.get('stage')} · intentos {state.get('attempts')}")
+    approved = f" · aprobado {state['approved']}" if state.get("approved") else ""
+    print(f"flujo #{args.issue} · {state.get('status')} · step {state.get('step')} · etapa {state.get('stage')} · intentos {state.get('attempts')}{approved}")
     if state.get("reason"):
         print(f"motivo: {state['reason']}")
     pr = state.get("pr") or {}
