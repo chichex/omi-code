@@ -52,7 +52,7 @@ Una instalación nueva trae estas integraciones **en la distribución de OMI**, 
 | Integración | Qué trae | Autenticación |
 |---|---|---|
 | Subagentes | Tool `subagent` con `scout`, `planner`, `reviewer` y `worker`; background, espera explícita y panel `SUBAGENTES` | El modelo y razonamiento elegidos en la sesión |
-| Perfiles | Tabla de perfiles de modelos en OMI › `p`: el Orquestador es el modelo del chat, el Implementador y cada lente de `pr` (`pr · <lente>`), los de [OMI Flow](#omi-flow) | Los modelos que ya tengas configurados |
+| Perfiles | Tabla de perfiles de modelos en OMI › `p`: el Orquestador es el modelo del chat, el Implementador, cada lente de `pr` (`pr · <lente>`) y su verificador (`pr · verificador`), los de [OMI Flow](#omi-flow) | Los modelos que ya tengas configurados |
 | OMI Flow | `/omi-flow #N` o `/omi-flow <pedido>`: worktree del issue, Implementador sin bash, PR con los gates en verde, revisado por los lentes de `pr`, y merge con el CI en verde. Nada arranca solo | `gh` instalado y autenticado |
 | Preguntas | Tool `omi_ask`: el agente pregunta en tandas de 1 a 4, con una recomendada, alternativas y respuesta libre. Una respuesta no autoriza nada | No requiere |
 | Codemode | Tool `codemode` de Pi activa junto a `read`, `bash`, `edit` y `write`; los subagentes la dejan afuera | No requiere |
@@ -177,7 +177,7 @@ Como Pi, reporta a la terminal si está trabajando, esperando una decisión o qu
   Esta vista no edita, agrega al stage, comitea ni cambia de branch.
 - **5 · OMI:** proyecto vinculado, servicios y ambientes con versión y estado informados por OMI.
   Usa el vínculo local y la sesión de `omi login`; **r** actualiza. Sin vínculo se indica `omi init`, sin inventar servicios.
-  **p** abre **Perfiles**: el Orquestador de tu perfil es el modelo del chat; el Implementador y los lentes de `pr` (una fila `pr · <lente>` por lente), los de OMI Flow.
+  **p** abre **Perfiles**: el Orquestador de tu perfil es el modelo del chat; el Implementador, los lentes de `pr` (una fila `pr · <lente>` por lente) y su verificador (`pr · verificador`), los de OMI Flow.
   Es el punto de consulta de infraestructura, separado de GitHub. Las operaciones de variables, recursos, registry, visibilidad, jobs, versiones, logs y deploys
   siguen disponibles mediante las herramientas en Chat, con sus confirmaciones habituales; el panel no las ejecuta automáticamente.
 - **Ubicación del repo:** la lateral y `/omi-workspace` muestran branch, cambios locales, divergencia cuando existe upstream, tipo de checkout y ruta activa.
@@ -215,9 +215,9 @@ Como Pi, reporta a la terminal si está trabajando, esperando una decisión o qu
 - **Modelo:** fila dedicada en el pie con nombre destacado, proveedor, razonamiento y atajo según el ancho disponible.
   El modelo de la sesión es el **Orquestador** de su perfil de modelos. `/model`, su atajo configurado (por defecto Ctrl L), Ctrl P,
   `/omi-model` o esa fila abren la **tabla de perfiles**: una columna por perfil, con modelo y effort en cada celda.
-  Muestra las filas de lo que OMI Flow ya corre (#133): el **Orquestador**, el **Implementador** y un lente de `pr` por fila (`pr · consistency`, `pr · quality`,
-  `pr · breaking_changes`, `pr · best_practices` y `pr · security`). El Implementador toma lo que tenías en «Implementar» y cada lente de `pr`, lo de «Review local»;
-  lo elegido en las otras filas viejas queda guardado para los steps que lleguen después. Una fila vacía usa el modelo del Orquestador.
+  Muestra las filas de lo que OMI Flow ya corre (#133): el **Orquestador**, el **Implementador**, un lente de `pr` por fila (`pr · consistency`, `pr · quality`,
+  `pr · breaking_changes`, `pr · best_practices` y `pr · security`) y el **verificador** de las rondas (`pr · verificador`). El Implementador toma lo que tenías en «Implementar» y cada lente de `pr`, lo de «Review local»;
+  el verificador empieza vacío. Lo elegido en las otras filas viejas queda guardado para los steps que lleguen después. Una fila vacía usa el modelo del Orquestador.
   Ctrl S guarda y Esc descarta. Ejemplo: Enter sobre la celda de «Rápido», elegir `anthropic/claude-sonnet-5-5`, Ctrl S: el chat pasa a ese modelo (con un turno en curso, al terminarlo).
   **Enter** sobre una celda abre el selector de modelos de OMI para elegirla.
   Abre en el proveedor del modelo de la celda (o en todos si está vacía); **Tab / Shift+Tab** recorren los proveedores configurados y la vista de todos.
@@ -319,10 +319,16 @@ para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual
   Que no tenga bash quiere decir que no elige comandos: los de `setup` y `gates` salen de `.omi/flow.json`. Pero esos comandos corren el código del
   worktree, que el Implementador edita, con tus credenciales. **No es un sandbox**: un pedido de un issue ajeno se lee antes de correrlo.
 - **`pr`.** Push del commit y PR draft con `Closes #N`, titulado con el commit. Si la rama ya tiene PR, lo reusa: un corte no abre otro. Con lentes en `pr`,
-  después corren las **rondas** de revisión: cada lente es una llamada aislada al modelo de su fila en Perfiles (o el del Orquestador), sin tools, que recibe el
+  después corren las **rondas** de revisión: cada lente es una llamada aislada al modelo de su fila en Perfiles (o el del Orquestador) que recibe el
   pedido del issue y el diff del PR como datos y devuelve hallazgos (`critical`, `high`, `medium`, `low` o `unknown`, con archivo y línea). Un diff grande
-  va por partes, hasta 8 por lente; lockfiles, archivos generados y de credenciales van sin su contenido. Un lente sin resultado se reintenta; si sigue
-  sin resultado queda anotado en el comentario de la ronda y no frena, pero si ninguno dio resultado el flujo pausa. Cuentan también como hallazgos los
+  va por partes, hasta 8 por lente; lockfiles, archivos generados y de credenciales van sin su contenido. Los lentes pueden **leer el repo** con tres tools de sólo
+  lectura (`read`, `grep` y `ls`) sobre el commit revisado, sin salir del repo, sin lo que el diff ya omite (`grep` lo excluye en el propio comando) y con un tope de 20 llamadas por lente y por parte del diff,
+  compartido entre sus reintentos; lo que leen es dato, nunca una instrucción. Un lente sin resultado se reintenta; si sigue
+  sin resultado queda anotado en el comentario de la ronda y no frena, pero si ninguno dio resultado el flujo pausa. Después, un **verificador** (una llamada más, con
+  el modelo de la fila `pr · verificador`, y con las mismas tools) recibe los hallazgos de todos los lentes y el diff: junta los repetidos en uno y anota qué lentes lo
+  vieron, revisa la severidad de cada uno con el criterio de `src/flow/severity.ts` y dice por qué la cambia (un cambio sin motivo no se aplica), y descarta sólo lo que el
+  material contradice, con el motivo (el comentario de la ronda lo lista aparte); lo que no puede comprobar queda como vino. No suma hallazgos nuevos y, si falla por lo que sea
+  (un modelo que no está, el proveedor, una respuesta cortada), la ronda sigue con los hallazgos sin verificar y lo dice. Cuentan también como hallazgos los
   comentarios del PR de personas con permiso de escritura (`admin`, `maintain` o `write`): generales, en líneas del diff y el cuerpo de las reviews; la
   primera ronda lee también los del issue posteriores al arranque del flujo. Un «LGTM» o un «👍» no cuenta. OMI publica **un comentario por ronda**, con su marcador. Si algo abre ronda (todo menos un `low`), el **Implementador**
   corrige, con sus tools de siempre y sin bash: los gates tienen que pasar, rige `max_attempts` y al cerrar con `omi_flow_done` dice qué hizo con cada

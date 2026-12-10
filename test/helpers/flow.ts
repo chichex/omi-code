@@ -35,10 +35,19 @@ export const MODEL = { provider: "fake", id: "orquestador", api: "openai-complet
  * es una respuesta, `root`) o el cuerpo de una review (`review`). `number` es el del PR o del issue donde está. */
 /** `at`: cuándo se escribió; sin esto, GitHub lo informa como recién escrito. */
 export interface GhComment { id: number; kind: "issue" | "pr" | "line" | "review"; number: number; login: string; body: string; path?: string; line?: number; root?: number; resolved?: boolean; at?: string }
-/** Lo que recibe el lente falso en cada llamada. `attempt` cuenta las llamadas de ese lente. */
-export interface LensCall { lens: string; system: string; user: string; attempt: number; model: unknown; tools: unknown; options: unknown }
+/** Lo que recibe el lente falso (o el verificador, que es `verificador`) en cada llamada. `attempt` cuenta las llamadas de ese lente,
+ * una por vuelta con tools. `messages`: la conversación hasta ahora (el pedido, lo que pidió y lo que le devolvieron las tools). */
+export interface LensCall { lens: string; system: string; user: string; attempt: number; model: unknown; tools: unknown; options: unknown; messages: { role: string; content: unknown; toolName?: string; isError?: boolean }[] }
 /** Un lente que no contesta nunca: el plazo lo corta. */
 export const HANG = Symbol("hang");
+/** Una vuelta en que el lente pide tools en vez de contestar (#150). */
+export interface ToolUse { toolUse: { name: string; arguments: Record<string, unknown> }[] }
+export const useTools = (...calls: ToolUse["toolUse"]): ToolUse => ({ toolUse: calls });
+/** Una respuesta que el modelo dejó a medias por el tope de tokens (stopReason `length`). */
+export interface Cut { cut: string }
+export const cutAt = (text: string): Cut => ({ cut: text });
+/** El texto que le devolvió una tool al lente en esta llamada, en orden. */
+export const toolTexts = (call: LensCall): string[] => call.messages.filter((m) => m.role === "toolResult").map((m) => (m.content as { text: string }[]).map((part) => part.text).join("\n"));
 
 export interface Pull { number: number; head: string; title: string; body: string; state: "OPEN" | "MERGED" | "CLOSED"; isDraft?: boolean; merge?: string }
 /** checks: el statusCheckRollup del HEAD en cada lectura del PR. refuse: el PUT del merge falla con ese stderr, como una
@@ -52,7 +61,7 @@ export interface FlowWorld {
 	/** El permiso de cada login en el repo; sin entrada, GitHub responde 404 (una app, o alguien que no existe). */
 	permissions: Map<string, string>;
 	/** Lo que contesta cada lente (texto, un Error, o HANG); sin esto, el lente falla. `lensCalls` las anota todas. */
-	lens?: (call: LensCall) => string | Error | typeof HANG | Promise<string | Error | typeof HANG>; lensCalls: LensCall[];
+	lens?: (call: LensCall) => string | Error | typeof HANG | ToolUse | Cut | Promise<string | Error | typeof HANG | ToolUse | Cut>; lensCalls: LensCall[];
 	/** Corre después de publicar un comentario; si devuelve un texto, `gh` falla con él, como un corte entre publicar y guardar. */
 	afterPost?: (comment: GhComment) => string | void; onCall?: (args: string[]) => void | Promise<void>;
 	/** Perfiles de modelos y los modelos que existen en esta máquina ("proveedor/id"). */
@@ -62,21 +71,23 @@ export interface FlowWorld {
 }
 
 /** Un `streamSimple` falso: contesta lo que diga `world.lens`. */
-function lensStream(world: FlowWorld, model: unknown, context: { systemPrompt?: string; messages: { content: unknown }[]; tools?: unknown }, options: unknown): ReturnType<typeof createAssistantMessageEventStream> {
+function lensStream(world: FlowWorld, model: unknown, context: { systemPrompt?: string; messages: LensCall["messages"]; tools?: unknown }, options: unknown): ReturnType<typeof createAssistantMessageEventStream> {
 	const stream = createAssistantMessageEventStream();
 	const system = context.systemPrompt ?? "", content = context.messages[0]?.content, user = typeof content === "string" ? content : JSON.stringify(content);
-	const lens = /lente «([a-z_]+)»/.exec(system)?.[1] ?? "?", attempt = world.lensCalls.filter((call) => call.lens === lens).length + 1;
-	const call: LensCall = { lens, system, user, attempt, model, tools: context.tools, options };
+	const who = /lente «([a-z_]+)»|verificador «([a-z_]+)»/.exec(system), lens = who?.[1] ?? who?.[2] ?? "?", attempt = world.lensCalls.filter((call) => call.lens === lens).length + 1;
+	const call: LensCall = { lens, system, user, attempt, model, tools: context.tools, options, messages: [...context.messages] };
 	world.lensCalls.push(call);
-	const message = (text: string, error?: string): AssistantMessage => ({
-		role: "assistant", content: [{ type: "text", text }], api: "openai-completions", provider: "fake", model: "orquestador", stopReason: error ? "error" : "stop", ...(error ? { errorMessage: error } : {}), timestamp: Date.now(),
+	const message = (parts: AssistantMessage["content"], stopReason: AssistantMessage["stopReason"] = "stop", error?: string): AssistantMessage => ({
+		role: "assistant", content: parts, api: "openai-completions", provider: "fake", model: "orquestador", stopReason, ...(error ? { errorMessage: error } : {}), timestamp: Date.now(),
 		usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
 	});
 	void (async () => {
 		const reply = world.lens ? await world.lens(call) : new Error("sin lente falso");
 		if (reply === HANG) return;
-		if (reply instanceof Error) stream.push({ type: "error", reason: "error", error: message("", reply.message) });
-		else stream.push({ type: "done", reason: "stop", message: message(reply) });
+		if (reply instanceof Error) stream.push({ type: "error", reason: "error", error: message([{ type: "text", text: "" }], "error", reply.message) });
+		else if (typeof reply === "string") stream.push({ type: "done", reason: "stop", message: message([{ type: "text", text: reply }]) });
+		else if ("cut" in reply) stream.push({ type: "done", reason: "length", message: message([{ type: "text", text: reply.cut }], "length") });
+		else stream.push({ type: "done", reason: "toolUse", message: message(reply.toolUse.map((use, index) => ({ type: "toolCall" as const, id: `t${call.attempt}-${index}`, name: use.name, arguments: use.arguments as never })), "toolUse") });
 	})();
 	return stream;
 }

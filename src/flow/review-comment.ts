@@ -1,10 +1,11 @@
 // Lo que OMI Flow publica en GitHub por cada ronda de `pr` (#143): el comentario de la ronda y la respuesta a cada comentario de una
 // persona. Todo texto de un lente, del Implementador o de una persona pasa primero por redact (secretos) y después por
 // markdown.ts: en GitHub nada queda activo. Cada comentario lleva su marcador en la primera línea: OMI lo busca antes de publicar
-// (un corte no duplica) y nunca cuenta uno suyo como hallazgo.
-import { opensRound, redact, where } from "./findings.ts";
+// (un corte no duplica) y nunca cuenta uno suyo como hallazgo. Con el verificador (#150), cada hallazgo dice qué lentes lo vieron y por
+// qué cambió su severidad, y lo descartado va aparte con su motivo.
+import { lensesOf, opensRound, redact, where } from "./findings.ts";
 import { code, prose } from "./markdown.ts";
-import type { Finding, Round } from "./state.ts";
+import type { Discarded, Finding, Round } from "./state.ts";
 import { clipText } from "./words.ts";
 
 export const ROUND_MARKER = (number: number) => `<!-- omi-flow:round:${number} -->`;
@@ -20,11 +21,26 @@ export const publishable = (value: string, max = 1500): string => prose(clipText
 const MAX_LISTED = 60;
 /** GitHub rechaza un comentario o un cuerpo de más de 65 536 caracteres: lo que OMI publica queda debajo de esto. */
 export const GITHUB_TEXT_LIMIT = 60_000;
-/** Un hallazgo como ítem de lista. Ej.: «- **medium** · `security` · `src/a.ts:12` — falta validar el input». */
+/** Qué lentes vieron algo. Ej.: ["security"] → «`security`»; dos o más → «lo vieron `consistency`, `quality`». */
+const seenBy = (lenses: readonly string[]) => lenses.length > 1 ? `lo vieron ${lenses.map(code).join(", ")}` : code(lenses[0] ?? "?");
+/** Un hallazgo como ítem de lista. Ej.: «- **medium** · `security` · `src/a.ts:12` — falta validar el input». Si el verificador le cambió
+ * la severidad: «- **medium** (era `critical`: es una frase de los docs) · lo vieron `consistency`, `security` · …». */
 export function findingLine(finding: Finding): string {
-	const from = finding.comment ? `comentario de ${code(`@${finding.comment.author}`)}` : code(finding.source), place = where(finding);
-	return `- **${finding.severity}** · ${from}${place ? ` · ${code(place)}` : ""} — ${publishable(finding.text)}`;
+	const from = finding.comment ? `comentario de ${code(`@${finding.comment.author}`)}` : seenBy(lensesOf(finding)), place = where(finding);
+	const change = finding.change ? ` (era ${code(finding.change.from)}: ${publishable(finding.change.why, 300)})` : "";
+	return `- **${finding.severity}**${change} · ${from}${place ? ` · ${code(place)}` : ""} — ${publishable(finding.text)}`;
 }
+/** Lo que descartó el verificador, con el motivo. Ej.: «- **low** · `quality` · `src/a.ts:3` — texto · **descartado**: el archivo no existe». */
+export function discardedLine(item: Discarded): string {
+	const place = where(item);
+	return `- **${item.severity}** · ${seenBy(item.lenses)}${place ? ` · ${code(place)}` : ""} — ${publishable(item.text, 300)} · **descartado**: ${publishable(item.reason, 300)}`;
+}
+/** Cuánto de lo descartado entra, como mucho, en el comentario de la ronda y en el cuerpo del PR: el mismo tope (hasta `MAX_LISTED`
+ * ítems y estos caracteres) en los dos, así el cuerpo nunca muestra más de lo que muestra el comentario. */
+export const DISCARDED_BUDGET = 8_000;
+/** Lo descartado como lista, en a lo sumo `budget` caracteres (nunca más que `DISCARDED_BUDGET`); si no entra todo, la última dice cuánto falta. */
+export const discardedList = (items: readonly Discarded[], budget = DISCARDED_BUDGET): string[] =>
+	fit(items.map(discardedLine), Math.min(budget, DISCARDED_BUDGET), (left) => `- … y ${left} más`, MAX_LISTED);
 /** Hasta `max` líneas que entran en `budget` caracteres, contando el salto de cada una. Si no entran todas, la última dice
  * cuántas quedaron afuera: `more(n)`, que siempre entra. Ej.: 200 hallazgos largos → los que entran y «- … y 170 más». */
 export function fit(lines: readonly string[], budget: number, more: (left: number) => string, max = Number.POSITIVE_INFINITY): string[] {
@@ -39,22 +55,25 @@ export function fit(lines: readonly string[], budget: number, more: (left: numbe
 }
 const listed = (findings: readonly Finding[], budget: number): string[] => fit(findings.map(findingLine), budget, (left) => `- … y ${left} más`, MAX_LISTED);
 
-/** El comentario de una ronda: los hallazgos de todos los lentes y de las personas, lo que quedó anotado y los lentes sin resultado.
+/** El comentario de una ronda: los hallazgos de todos los lentes (ya verificados: sin repetidos y con qué lentes los vieron) y de las
+ * personas, lo que quedó anotado, lo que el verificador descartó y los lentes sin resultado. Si el verificador no dio resultado, lo dice.
  * Con la última revisión no se corrige nada: lo que se mergea es lo que se revisó. */
 export function roundComment(round: Round, max: number): string {
-	// Cada lista tiene su parte de GITHUB_TEXT_LIMIT: 36 000 + 14 000 + 8 000, más los títulos.
-	const opening = round.findings.filter(opensRound), noted = round.findings.filter((finding) => !opensRound(finding)), last = round.number >= max;
+	// Cada lista tiene su parte de GITHUB_TEXT_LIMIT: 32 000 + 12 000 + 8 000 + 6 000, más los títulos.
+	const opening = round.findings.filter(opensRound), noted = round.findings.filter((finding) => !opensRound(finding)), last = round.number >= max, dropped = round.discarded ?? [];
 	const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 	return [
 		ROUND_MARKER(round.number),
 		`### Revisión de OMI Flow · ronda ${round.number} de ${max}`,
 		`Commit revisado: ${code(round.commit.slice(0, 7))}.`, "",
+		...(round.unverified ? [`**Sin verificar**: el verificador no dio resultado (${publishable(round.unverified, 300)}). Los hallazgos van como los dieron los lentes, con repetidos y con su severidad original.`, ""] : []),
 		...(opening.length
 			? [last ? `**${plural(opening.length, "hallazgo queda", "hallazgos quedan")} sin corregir**: es la última revisión y sólo anota, así lo que se mergea es lo que se revisó.`
-				: `**${plural(opening.length, "hallazgo abre", "hallazgos abren")} ronda**: el Implementador ${opening.length === 1 ? "lo corrige" : "los corrige"}.`, ...listed(opening, 36_000), ""]
+				: `**${plural(opening.length, "hallazgo abre", "hallazgos abren")} ronda**: el Implementador ${opening.length === 1 ? "lo corrige" : "los corrige"}.`, ...listed(opening, 32_000), ""]
 			: ["No hay hallazgos que abran ronda.", ""]),
-		...(noted.length ? ["**Anotados** (no abren ronda):", ...listed(noted, 14_000), ""] : []),
-		...(round.missing.length ? ["**Lentes sin resultado** (no frenan la revisión):", ...fit(round.missing.map((miss) => `- ${code(miss.lens)}: ${publishable(miss.reason, 300)}`), 8_000, (left) => `- … y ${left} más`), ""] : []),
+		...(noted.length ? ["**Anotados** (no abren ronda):", ...listed(noted, 12_000), ""] : []),
+		...(dropped.length ? ["**Descartados por el verificador** (no abren ronda):", ...discardedList(dropped), ""] : []),
+		...(round.missing.length ? ["**Lentes sin resultado** (no frenan la revisión):", ...fit(round.missing.map((miss) => `- ${code(miss.lens)}: ${publishable(miss.reason, 300)}`), 6_000, (left) => `- … y ${left} más`), ""] : []),
 		"<sub>Revisión de OMI Flow, con los lentes de `pr`.</sub>",
 	].join("\n");
 }

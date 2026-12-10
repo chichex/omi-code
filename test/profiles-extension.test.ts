@@ -1,5 +1,5 @@
 // #133 (Fase 0 de OMI Flow): OMI carga los perfiles sin el harness. La tabla muestra el Orquestador, desde la Fase 1 el
-// Implementador y desde la Fase 3 una fila por lente de `pr`; lo guardado en las otras filas se conserva, el Orquestador es el
+// Implementador, desde la Fase 3 una fila por lente de `pr` y, desde #150, la del verificador; lo guardado en las otras filas se conserva, el Orquestador es el
 // modelo del chat y no hay comandos ni tools del harness.
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -41,13 +41,13 @@ test("omi-profiles: la tabla muestra el Orquestador, el Implementador (que toma 
 	await f.attach(); await f.settled();
 	// La subvista de OMI › p: el estado y la grilla, sin trabajo activo.
 	const view = sessionProfileView(f.file)!;
-	assert.deepEqual(view.rows.map((row) => row.key), ["orchestrator", "implementer", "pr.consistency", "pr.quality", "pr.breaking_changes", "pr.best_practices", "pr.security"]);
-	assert.deepEqual(view.rows.slice(2).map((row) => row.label), ["pr · consistency", "pr · quality", "pr · breaking_changes", "pr · best_practices", "pr · security"]);
+	assert.deepEqual(view.rows.map((row) => row.key), ["orchestrator", "implementer", "pr.consistency", "pr.quality", "pr.breaking_changes", "pr.best_practices", "pr.security", "pr.verificador"]);
+	assert.deepEqual(view.rows.slice(2).map((row) => row.label), ["pr · consistency", "pr · quality", "pr · breaking_changes", "pr · best_practices", "pr · security", "pr · verificador"]);
 	// Enter sobre la celda del Orquestador: uno/same/model con el effort que propone el selector; Ctrl+S guarda.
 	await f.edit([K.enter, "u", "n", "o", K.enter, K.enter, K.save]);
 	const screen = f.profileScreens.at(-1)![0]!;
 	assert.match(screen, /Orquestador/); assert.match(screen, /Implementador/); assert.match(screen, /Implementador\s+│ model/, "el Implementador ya trae lo de Implementar");
-	assert.match(screen, /pr · breaking_changes\s+│/, "la etiqueta más larga entra entera"); assert.match(screen, /pr · security\s+│/);
+	assert.match(screen, /pr · breaking_changes\s+│/, "la etiqueta más larga entra entera"); assert.match(screen, /pr · security\s+│/); assert.match(screen, /pr · verificador\s+│/, "el verificador de #150 tiene su fila, vacía");
 	for (const gone of [/Implementar/, /Verificar/, /Review local/]) assert.doesNotMatch(screen, gone);
 	const saved = (await f.store.readCatalog()).profiles[0]!;
 	assert.deepEqual(saved.orchestrator, { provider: "uno", id: "same/model", thinking: "medium" });
@@ -63,7 +63,7 @@ test("omi-profiles: lo que estaba en Review local pasa a todas las filas pr · <
 	await f.store.saveCatalog({ version: 1, defaultProfile: "Rápido", profiles: [{ name: "Rápido", models: { reviewLocal: review, "pr.quality": { provider: "uno", id: "same/model" } } }] });
 	await f.attach(); await f.settled();
 	const view = sessionProfileView(f.file)!, profile = view.catalog.profiles[0]!;
-	assert.deepEqual(view.rows.slice(2).map((row) => [row.key, profile.models[row.key]]), [["pr.consistency", review], ["pr.quality", { provider: "uno", id: "same/model" }], ["pr.breaking_changes", review], ["pr.best_practices", review], ["pr.security", review]], "la que ya estaba elegida gana");
+	assert.deepEqual(view.rows.slice(2).map((row) => [row.key, profile.models[row.key]]), [["pr.consistency", review], ["pr.quality", { provider: "uno", id: "same/model" }], ["pr.breaking_changes", review], ["pr.best_practices", review], ["pr.security", review], ["pr.verificador", undefined]], "la que ya estaba elegida gana, y Review local no alimenta al verificador: no es un lente");
 	assert.equal(profile.models.reviewLocal, undefined, "Review local se borró después de copiarse a todas");
 	assert.equal((await f.store.readCatalog()).profiles[0]!.models.reviewLocal, undefined);
 });

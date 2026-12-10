@@ -8,6 +8,9 @@ export const SEVERITIES = ["critical", "high", "medium", "low", "unknown"] as co
 export type Severity = (typeof SEVERITIES)[number];
 /** La fuente de un hallazgo que sale del comentario de una persona. */
 export const PERSON = "persona";
+export const isSeverity = (value: unknown): value is Severity => typeof value === "string" && (SEVERITIES as readonly string[]).includes(value);
+/** Los lentes que vieron un hallazgo: los que juntó el verificador (#150) o, sin él, el suyo. Ej.: ["consistency", "quality"]. */
+export const lensesOf = (finding: Pick<Finding, "source" | "lenses">): readonly string[] => finding.lenses?.length ? finding.lenses : [finding.source];
 
 /** Un `low` se anota y no abre ronda. Todo lo demás sí, también `unknown` y el comentario de una persona, que no trae severidad
  * hasta que el Implementador la asigna. */
@@ -63,7 +66,8 @@ export const REPLY_FORMAT = [
 	'Sin hallazgos, {"findings":[]}. Hasta 20 hallazgos, los que más importan; uno por problema, con el archivo y la línea cuando se puedan ubicar.',
 ].join("\n");
 
-function jsonOf(raw: string): unknown {
+/** El JSON de la respuesta de un modelo: pelado, en una cerca de código o entre llaves dentro de un texto. */
+export function jsonOf(raw: string): unknown {
 	const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(raw)?.[1];
 	for (const candidate of [raw.trim(), fenced, raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1)]) {
 		if (!candidate) continue;
