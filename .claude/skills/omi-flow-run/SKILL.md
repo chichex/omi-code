@@ -1,0 +1,130 @@
+---
+name: omi-flow-run
+description: Corre un pedido de omi-code con OMI Flow (`/omi-flow #N`) en una pestaña de rex y lo lleva del issue al merge. Vigila el flujo, contesta solo las preguntas de rutina, consulta a la persona las que importan, suma el Claude Review como indicación del Implementador y, al final, propone issues con lo que falló de OMI. Usalo siempre que pidan correr, implementar o resolver un issue «con omi», «con el flow», «en rex» o con `/omi-flow #N`, por ejemplo «corré el 150», «hacé el #151 con omi» o «probemos omi con este issue», aunque no nombren el skill.
+---
+
+# Correr un pedido con OMI Flow en rex
+
+OMI hace el pedido: implementa, abre el PR, revisa con sus lentes, corrige y mergea. Vos lo manejás desde afuera, en una pestaña
+de rex. Contestás lo rutinario, le traés a la persona las decisiones que importan, sumás el Claude Review y anotás lo que falla de
+OMI. Así cada pedido avanza el repo y además da feedback sobre la herramienta. Ese doble propósito es la razón de este skill.
+
+Los scripts están en `scripts/`, al lado de este archivo. Correlos desde la raíz del repo principal
+(`/home/chiche/workspace/omi-code`).
+
+## 1. Antes de arrancar
+
+- **El repo principal tiene que estar limpio** (`git status --short` vacío). El flujo copia al worktree nuevo lo que no está
+  commiteado en el repo principal: un archivo a medio hacer terminaría en el PR.
+- **OMI al día.** Compará `omi --version` con `gh release view --repo chichex/omi-code --json tagName`. Si está atrás, corré
+  `omi upgrade` y decilo. El flujo corre con la versión de OMI de la pestaña: una vieja no tiene lo último del flujo.
+- **El issue.** Tiene que estar abierto, y no ser #133: el PR diría `Closes #133` y cerraría la spec.
+- **Un flujo anterior.** Si ya hay estado (`scripts/flow-state.py N`), no arranques otro. Mirá dónde quedó. Una pausa en una
+  pregunta se retoma con `/omi-flow #N`, y retomar es el sí a esa pregunta: no lo hagas sin la persona si la pregunta era suya
+  (ver la tabla).
+
+## 2. Arrancar
+
+```bash
+rex window new omi-flow-N -c /home/chiche/workspace/omi-code --interactive --json -- omi
+```
+
+- El JSON trae `block_ids[0]`: es el block de todo lo que sigue. Anotalo.
+- Esperá a que la pantalla muestre `Enter enviar` (`rex capture -b BLOCK --trim`).
+- Mandá `rex send -b BLOCK '/omi-flow #N'` y después `rex send-key -b BLOCK enter`.
+- `/omi-flow #N` es el sí a implementar: no pregunta. Arranca con el setup y los gates sobre la base.
+
+## 3. Vigilar
+
+Corré `scripts/watch.sh BLOCK N` en background. Avisa cuando el flujo pide una decisión, se pausa o termina, y deja el
+estado y la pantalla. No mires la pantalla a cada rato: sólo gasta contexto. Después de contestar, volvé a correr `watch.sh`.
+
+Mientras vigilás, anotá en una bitácora lo que veas raro de OMI, con su evidencia: qué pasó, dónde se ve (estado, pantalla, PR) y
+qué esperabas. Es la materia prima del paso 7.
+
+## 4. Qué hacer en cada parada
+
+| Parada | Quién decide | Qué hacer |
+|---|---|---|
+| «¿Abro el PR draft?» | Vos | Mirá el commit (`git log`/`git diff --stat` en el worktree) y contestá **Sí**. Cuando aparezca el PR, dispará el Claude Review (paso 5). |
+| «¿Reviso el PR?» | Vos | **Sí**. La ronda 1 conviene siempre; la última sólo anota, así que tampoco cuesta nada. |
+| «¿Lo corrijo?» | La persona | Consultala (paso 6). En la ronda 1, esperá antes a que termine el Claude Review. |
+| «¿Mergeo el PR?» | La persona | Consultala, con las rondas, lo corregido y el CI. |
+| «¿Implemento el pedido?» | La persona | Sólo aparece al retomar algo raro: consultá. |
+| Una pregunta del Implementador (`omi_ask`) | La persona | Es una duda de diseño: pasásela tal cual, con tu recomendación. |
+| Pausa | La persona | Leé el motivo (`flow-state.py N`) y explicá qué pasó y qué proponés. No retomes sin su sí. |
+| Terminado | Vos | Seguí con el paso 8. |
+
+Para contestar, usá `scripts/answer.py`, que verifica la pregunta antes de tocar nada:
+
+```bash
+scripts/answer.py BLOCK --expect "¿Abro el PR draft?" --option "Sí"
+scripts/answer.py BLOCK --expect "¿Lo corrijo?" --option "Sí, con una indicación" --text "…"
+```
+
+Las opciones desde la v0.51.0 son **Sí**, **Sí, con una indicación** y **No**. **No** pausa, salvo en «¿Reviso el PR?», donde
+saltea la revisión. **Esc** pausa siempre. Una pestaña con una versión anterior dice Seguir, Comentar, Saltar y Pausar.
+
+## 5. Claude Review
+
+El Claude Review lee el repo entero; los lentes de OMI sólo ven el diff. Juntos encuentran más que cada uno por separado.
+
+- **Disparalo una vez, cuando se abre el PR:** `gh workflow run claude-review.yml --repo chichex/omi-code -f pr=<PR>`. Anotá el
+  run (`gh run list --workflow claude-review.yml --limit 1`) y esperalo en background (`gh run watch <run> --exit-status`).
+- **Sus hallazgos entran por el Implementador.** En «¿Lo corrijo?» de la ronda 1, contestá **Sí, con una indicación** con lo
+  accionable del Claude Review, en una línea. Ejemplo: «Además de los hallazgos de los lentes, corregí lo que encontró Claude
+  Review en el PR #149: (1) … (2) …». Así el commit lo hace el flujo y `merge` puede mergear.
+- **No corrijas a mano en la rama del flujo.** Un commit tuyo mueve el HEAD, y `merge` mergea sólo el commit que pasó sus gates
+  (decisión 33 de #133). El flujo se pausaría y el merge terminaría en GitHub.
+- **No lo vuelvas a correr después de la ronda 1.** Lo que encuentre ya no tiene una ronda que lo corrija.
+- **Sus comentarios se responden al final** (paso 8), no durante el flujo: OMI lee como pedidos las respuestas de la persona en
+  el PR (#151) y les contesta «No lo cambio».
+
+## 6. Cómo consultar a la persona
+
+Que pueda decidir sin abrir nada:
+
+- La pregunta, como la muestra OMI, en un bloque de texto.
+- Lo que hace falta para decidir:
+  - En «¿Lo corrijo?», los hallazgos agrupados por problema (los lentes repiten: 9 hallazgos pueden ser 3 problemas), junto con
+    lo que dijo el Claude Review.
+  - En «¿Mergeo el PR?», las rondas, qué se corrigió y el CI.
+- Las opciones, qué hace cada una y cuál recomendás, con el porqué.
+- Una pregunta cerrada al final. Ejemplo: «¿Contesto **Sí, con una indicación** con lo de Claude Review?».
+
+Contestá sólo después de su sí. Su sí vale para esa pregunta, no para las que siguen.
+
+## 7. Feedback sobre OMI
+
+Al terminar el flujo, mostrale a la persona la bitácora: cada problema con su evidencia y qué issue abrirías. Ejemplos de lo que
+vale anotar:
+
+- Un bug: «la ronda 2 tomó como pedidos 4 respuestas que decían "Corregido"».
+- Ruido: «5 lentes dieron el mismo hallazgo».
+- Una severidad que no se sostiene: «`critical` para una frase de los docs».
+- Un texto confuso, una espera larga, algo que tuviste que hacer a mano.
+
+Abrí sólo los issues que elija. Antes de abrir uno, buscá si ya existe (`gh issue list --search …`): si existe, sumale la
+evidencia en un comentario. Un issue nuevo sigue el formato de la casa, como #148, #150 o #151:
+
+- «Sale de …»: el flujo y el PR donde se vio.
+- **Qué pasa**, con la evidencia.
+- **Qué tiene que pasar**, con ejemplos.
+- **Decisiones (vetables).**
+- **Dónde va.**
+- **Cuándo.**
+
+## 8. Al terminar
+
+1. **Confirmá el merge:** `gh pr view <PR> --json state,mergeCommit` y el estado `done` del flujo. El flujo ya borró su worktree.
+2. **El release:** esperá el workflow `Release` de `main` y anotá la versión (`gh release list --limit 1`).
+3. **Respondé los comentarios del Claude Review.** Uno por hilo: qué cambió y en qué commit, verificado contra el diff.
+   ```bash
+   gh api repos/chichex/omi-code/pulls/<PR>/comments/<id>/replies --method POST --input - <<< '{"body":"Corregido en abc1234: …"}'
+   ```
+4. **Limpieza:**
+   - La rama del flujo, local y en GitHub, si su commit es el head del PR mergeado (`git branch -D`, `git push origin --delete`).
+   - La pestaña: `rex window ls` para el id, y `rex window close <id>`.
+5. **`omi upgrade`**, para que el próximo flujo corra con lo que se acaba de mergear.
+6. **Proponé actualizar #133** si el pedido era una fase o cambió algo de la spec. No lo hagas sin el sí de la persona.
+7. **El reporte:** qué se mergeó, la versión, lo que quedó pendiente y la bitácora del paso 7.
