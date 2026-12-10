@@ -5,7 +5,7 @@
 // qué cambió su severidad, y lo descartado va aparte con su motivo.
 import { lensesOf, opensRound, redact, where } from "./findings.ts";
 import { code, prose } from "./markdown.ts";
-import type { Discarded, Finding, Round } from "./state.ts";
+import type { Discarded, Finding, Round, Unasked } from "./state.ts";
 import { clipText } from "./words.ts";
 
 export const ROUND_MARKER = (number: number) => `<!-- omi-flow:round:${number} -->`;
@@ -56,28 +56,46 @@ export function fit(lines: readonly string[], budget: number, more: (left: numbe
 /** Los comentarios de personas que el verificador clasificó como que no piden nada (#151): no entran en la ronda. Ej.: 2 → «2 comentarios no
  * piden nada: no entran en la ronda.» */
 export const unaskedLine = (count: number): string => count === 1 ? "1 comentario no pide nada: no entra en la ronda." : `${count} comentarios no piden nada: no entran en la ronda.`;
+// El link lo arma OMI con el repo y el id del comentario: si el estado trae otra cosa, va sin link.
+const COMMENT_URL = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(?:pull|issues)\/\d+#[a-z_-]+\d+$/;
+/** Un comentario que no entró, como ítem de lista: quién, dónde, un extracto corto y la clase que le dio el modelo, así un error se ve.
+ * Ej.: «- `@maria` · [comentario](https://github.com/o/r/pull/7#issuecomment-9) · «Corregido en abc1234…» · **informa**». */
+export const unaskedItem = (item: Unasked): string =>
+	`- ${code(`@${item.author}`)} · ${COMMENT_URL.test(item.url) ? `[comentario](${item.url})` : "comentario"} · «${publishable(item.excerpt, 140)}» · **${item.class}**`;
+/** Los comentarios que no entraron, en a lo sumo `budget` caracteres; si no entran todos, la última dice cuántos faltan. */
+export const unaskedList = (items: readonly Unasked[], budget: number): string[] => fit(items.map(unaskedItem), budget, (left) => `- … y ${left} más`, MAX_LISTED);
+/** Qué pasó con lo que el verificador no dio resultado, según lo que se le mandó: los hallazgos de los lentes van como los dieron y los
+ * comentarios de personas entran sin clasificar. Sin hallazgos en la ronda, se dice lo de los lentes. */
+export function unverifiedTail(round: Pick<Round, "findings">, short: boolean): string {
+	const people = round.findings.some((finding) => finding.comment), lens = !people || round.findings.some((finding) => !finding.comment);
+	const kept = short ? "los hallazgos van como los dieron los lentes" : "Los hallazgos van como los dieron los lentes, con repetidos y con su severidad original";
+	const entered = "los comentarios de personas entraron sin clasificar";
+	if (lens && people) return short ? `${kept} y ${entered}.` : `${kept}, y ${entered}.`;
+	if (lens) return `${kept}.`;
+	return short ? `${entered}.` : "Los comentarios de personas entraron sin clasificar: ante la duda, entran todos.";
+}
 const listed = (findings: readonly Finding[], budget: number): string[] => fit(findings.map(findingLine), budget, (left) => `- … y ${left} más`, MAX_LISTED);
 
 /** El comentario de una ronda: los hallazgos de todos los lentes (ya verificados: sin repetidos y con qué lentes los vieron) y de las
- * personas, lo que quedó anotado, lo que el verificador descartó, cuántos comentarios no piden nada y los lentes sin resultado. Si el verificador no dio resultado, lo dice.
+ * personas, lo que quedó anotado, lo que el verificador descartó, los comentarios que no piden nada (uno por línea) y los lentes sin resultado. Si el verificador no dio resultado, lo dice.
  * Con la última revisión no se corrige nada: lo que se mergea es lo que se revisó. */
 export function roundComment(round: Round, max: number): string {
-	// Cada lista tiene su parte de GITHUB_TEXT_LIMIT: 32 000 + 12 000 + 8 000 + 6 000, más los títulos.
-	const opening = round.findings.filter(opensRound), noted = round.findings.filter((finding) => !opensRound(finding)), last = round.number >= max, dropped = round.discarded ?? [];
+	// Cada lista tiene su parte de GITHUB_TEXT_LIMIT: 32 000 + 11 000 + 8 000 + 3 000 + 5 000, más los títulos.
+	const opening = round.findings.filter(opensRound), noted = round.findings.filter((finding) => !opensRound(finding)), last = round.number >= max, dropped = round.discarded ?? [], unasked = round.unasked ?? [];
 	const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 	return [
 		ROUND_MARKER(round.number),
 		`### Revisión de OMI Flow · ronda ${round.number} de ${max}`,
 		`Commit revisado: ${code(round.commit.slice(0, 7))}.`, "",
-		...(round.unverified ? [`**Sin verificar**: el verificador no dio resultado (${publishable(round.unverified, 300)}). Los hallazgos van como los dieron los lentes, con repetidos y con su severidad original.`, ""] : []),
+		...(round.unverified ? [`**Sin verificar**: el verificador no dio resultado (${publishable(round.unverified, 300)}). ${unverifiedTail(round, false)}`, ""] : []),
 		...(opening.length
 			? [last ? `**${plural(opening.length, "hallazgo queda", "hallazgos quedan")} sin corregir**: es la última revisión y sólo anota, así lo que se mergea es lo que se revisó.`
 				: `**${plural(opening.length, "hallazgo abre", "hallazgos abren")} ronda**: el Implementador ${opening.length === 1 ? "lo corrige" : "los corrige"}.`, ...listed(opening, 32_000), ""]
 			: ["No hay hallazgos que abran ronda.", ""]),
-		...(noted.length ? ["**Anotados** (no abren ronda):", ...listed(noted, 12_000), ""] : []),
+		...(noted.length ? ["**Anotados** (no abren ronda):", ...listed(noted, 11_000), ""] : []),
 		...(dropped.length ? ["**Descartados por el verificador** (no abren ronda):", ...discardedList(dropped), ""] : []),
-		...(round.unasked ? [unaskedLine(round.unasked), ""] : []),
-		...(round.missing.length ? ["**Lentes sin resultado** (no frenan la revisión):", ...fit(round.missing.map((miss) => `- ${code(miss.lens)}: ${publishable(miss.reason, 300)}`), 6_000, (left) => `- … y ${left} más`), ""] : []),
+		...(unasked.length ? [`${unaskedLine(unasked.length)} Si alguno sí pedía algo, repetilo en un comentario nuevo y entra.`, ...unaskedList(unasked, 3_000), ""] : []),
+		...(round.missing.length ? ["**Lentes sin resultado** (no frenan la revisión):", ...fit(round.missing.map((miss) => `- ${code(miss.lens)}: ${publishable(miss.reason, 300)}`), 5_000, (left) => `- … y ${left} más`), ""] : []),
 		"<sub>Revisión de OMI Flow, con los lentes de `pr`.</sub>",
 	].join("\n");
 }
