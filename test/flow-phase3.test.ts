@@ -271,7 +271,7 @@ test("flow_fase3: un comentario tardío después del sí a merge vuelve a pr, y 
 	const f = await flowFixture(t, { flow, model: MODEL });
 	person(f, "maria", "maintain");
 	f.world.lens = () => NONE;
-	f.session.answers.push("Seguir", "Seguir");
+	f.session.answers.push("Sí", "Sí");
 	// Llega con el sí a merge ya dado, al pasar el PR a listo: merge la ve antes del PUT (review de #147).
 	let late = false;
 	f.world.onCall = (args) => { if (!late && args[0] === "pr" && args[1] === "ready") { late = true; f.world.comments.push({ id: 6200, kind: "pr", number: 100, login: "maria", body: "falta documentar el cambio" }); } };
@@ -385,15 +385,15 @@ test("flow_fase3: un marcador de OMI en el comentario de otra persona no cuenta:
 	assert.equal(replies(f).filter((c) => c.login === "omi-user").length, 1, "y respondió el comentario");
 });
 
-test("flow_fase3: con auto_review en false pregunta antes de cada revisión; Saltar sigue a merge sin revisar", async (t) => {
+test("flow_fase3: con auto_review en false pregunta antes de cada revisión; No sigue a merge sin revisar", async (t) => {
 	const f = await flowFixture(t, { flow: withLenses({ auto_review: false }), model: MODEL });
-	f.session.answers.push("Saltar");
+	f.session.answers.push("No");
 	f.world.lens = () => new Error("no tendría que revisar");
 	const d = drive(f);
 	await implement(f, d);
 	await status(d, "done");
-	assert.deepEqual(f.selects.at(-1)!.options, ["Seguir", "Saltar", "Pausar"]);
-	assert.match(f.selects.at(-1)!.title, /^Revisión · issue #42 · ronda 1 de 2\nPR #100 · [0-9a-f]{7}\nLentes: consistency, security\n¿Reviso el PR\?$/);
+	assert.deepEqual(f.selects.at(-1)!.options, ["Sí", "No"]);
+	assert.match(f.selects.at(-1)!.title, /^Revisión · issue #42 · ronda 1 de 2\nPR #100 · [0-9a-f]{7}\nLentes: consistency, security\n¿Reviso el PR\?\nEsc pausa$/);
 	const state = (await d.state())!;
 	assert.equal(f.world.lensCalls.length, 0); assert.equal(f.world.comments.length, 0, "no publicó nada");
 	assert.deepEqual(state.rounds!.map((r) => [r.number, r.skipped]), [[1, true]]);
@@ -401,15 +401,15 @@ test("flow_fase3: con auto_review en false pregunta antes de cada revisión; Sal
 	assert.ok(f.notes.some((n) => /ronda 1 salteada: sigue a merge sin revisar/.test(n.message)));
 });
 
-test("flow_fase3: con auto_fix en false pregunta antes de cada corrección; Comentar le pasa una indicación al Implementador", async (t) => {
+test("flow_fase3: con auto_fix en false pregunta antes de cada corrección; Sí, con una indicación se la pasa al Implementador", async (t) => {
 	const f = await flowFixture(t, { flow: withLenses({ auto_fix: false }), model: MODEL });
-	f.session.answers.push("Comentar"); f.session.inputs.push("usá un helper para validar");
+	f.session.answers.push("Sí, con una indicación"); f.session.inputs.push("usá un helper para validar");
 	f.world.lens = ({ lens, attempt }) => lens === "security" && attempt === 1 ? MEDIUM : NONE;
 	const d = drive(f);
 	await implement(f, d);
 	await until(() => f.sent.length === 2, "la corrección");
-	assert.deepEqual(f.selects.at(-1)!.options, ["Seguir", "Comentar", "Pausar"]);
-	assert.match(f.selects.at(-1)!.title, /^Corrección · issue #42 · ronda 1 de 2\n1 hallazgo abre ronda\n¿Lo corrijo\?$/);
+	assert.deepEqual(f.selects.at(-1)!.options, ["Sí", "Sí, con una indicación", "No"]);
+	assert.match(f.selects.at(-1)!.title, /^Corrección · issue #42 · ronda 1 de 2\n1 hallazgo abre ronda\n¿Lo corrijo\?\nEsc pausa$/);
 	assert.match(f.sent[1]!.content, /## Indicaciones de la persona\n- usá un helper para validar/);
 	assert.ok(f.prompts.includes("input: Tu indicación para el Implementador (la recibe en la corrección)"));
 	const state = (await d.state())!;
@@ -425,27 +425,27 @@ test("flow_fase3: con auto_fix en false pregunta antes de cada corrección; Come
 	await status(e, "done");
 });
 
-test("flow_fase3: Pausar deja el flujo quieto y /omi-flow lo retoma en la misma ronda, sin volver a preguntar", async (t) => {
-	// Antes de revisar.
+test("flow_fase3: Esc y No pausan, según la pregunta, y /omi-flow retoma en la misma ronda sin volver a preguntar", async (t) => {
+	// Antes de revisar: No saltea (es optativa), así que para pausar queda Esc, que cierra la pregunta.
 	const f = await flowFixture(t, { flow: withLenses({ auto_review: false }), model: MODEL });
-	f.session.answers.push("Pausar");
+	f.session.answers.push(undefined);
 	f.world.lens = () => NONE;
 	const d = drive(f);
 	await implement(f, d);
 	await status(d, "paused");
-	assert.equal((await d.state())!.reason, "Pausado por la persona"); assert.equal(f.world.lensCalls.length, 0); assert.equal((await d.state())!.rounds, undefined);
+	assert.equal((await d.state())!.reason, "Se cerró la confirmación sin elegir"); assert.equal(f.world.lensCalls.length, 0); assert.equal((await d.state())!.rounds, undefined);
 	await d.command("");
 	await status(d, "done");
 	assert.equal(f.selects.length, 1, "retomar es el sí a esa pregunta"); assert.equal(f.world.lensCalls.length, 2); assert.equal((await d.state())!.rounds!.length, 1);
-	// Antes de corregir.
+	// Antes de corregir: sin la corrección el flujo no sigue, así que No pausa.
 	const g = await flowFixture(t, { flow: withLenses({ auto_fix: false }), model: MODEL });
-	g.session.answers.push("Pausar");
+	g.session.answers.push("No");
 	g.world.lens = ({ lens, attempt }) => lens === "security" && attempt === 1 ? MEDIUM : NONE;
 	const e = drive(g);
 	await implement(g, e);
 	await status(e, "paused");
 	const paused = (await e.state())!;
-	assert.equal(paused.rounds![0]!.stage, "found"); assert.equal(paused.rounds![0]!.commented, true); assert.equal(g.sent.length, 1);
+	assert.equal(paused.reason, "Pausado por la persona"); assert.equal(paused.rounds![0]!.stage, "found"); assert.equal(paused.rounds![0]!.commented, true); assert.equal(g.sent.length, 1);
 	await e.command("");
 	await until(() => g.sent.length === 2, "la corrección");
 	assert.equal(g.selects.length, 1, "no vuelve a preguntar"); assert.equal(rounds(g).length, 1, "ni a publicar la ronda");
@@ -608,7 +608,8 @@ test("flow_fase3: una corrección sin cambios no commitea: se responde lo anotad
 
 test("flow_fase3: si el PR se mergeó en GitHub mientras el flujo estaba pausado antes de revisar, pr no revisa y merge lo ve", async (t) => {
 	const f = await flowFixture(t, { flow: withLenses({ auto_review: false }), model: MODEL });
-	f.session.answers.push("Pausar");
+	// Esc: No saltearía la revisión.
+	f.session.answers.push(undefined);
 	f.world.lens = () => NONE;
 	const d = drive(f);
 	await implement(f, d);

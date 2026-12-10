@@ -55,7 +55,7 @@ test("flow_entrada: un link de otro repo o de un PR no crea ni retoma nada y dic
 	assert.equal(await d.state(), undefined, "no arrancó nada");
 	assert.equal(created(f), 0);
 	// Con el flujo pausado antes del PR, el link de otro repo tampoco lo retoma.
-	f.session.answers.push("Pausar");
+	f.session.answers.push("No");
 	await d.command("#42");
 	await until(() => f.sent.length === 1, "el arranque");
 	await d.call("write", { path: "value.txt", content: "2\n" });
@@ -128,7 +128,7 @@ test("flow_entrada: una confirmación baja el panel mientras pregunta y lo vuelv
 	const ui = (f.ctx as unknown as { ui: ExtensionContext["ui"] }).ui;
 	const select = ui.select.bind(ui);
 	Object.assign(ui, { select: (title: string, options: string[]) => { shownWhileAsking.push(open(f).length); return select(title, options); } });
-	f.session.answers.push("Seguir");
+	f.session.answers.push("Sí");
 	await d.command("#42");
 	await until(() => f.sent.length === 1, "el arranque");
 	assert.equal(open(f).length, 1);
@@ -194,7 +194,7 @@ test("flow_entrada: /omi-flow es el sí de un step sólo si la pausa salió de s
 	open(f).at(-1)!.press("\x1b");
 	await paused("Pausado con Esc");
 	await d.settle();
-	f.session.answers.push("Pausar");
+	f.session.answers.push("No");
 	await d.command("");
 	await until(() => f.selects.length === 1, "la pregunta de pr");
 	assert.match(f.selects[0]!.title, /^PR draft · issue #42/);
@@ -217,7 +217,7 @@ test("flow_entrada: una confirmación del flujo espera a que se cierre el campo 
 	await until(() => f.prompts.at(-1) === "input: Tu indicación para el flujo", "el campo abierto");
 	await d.call("write", { path: "value.txt", content: "2\n" });
 	await d.call("omi_flow_done", { message: "fix: value vale 2", summary: "Listo." });
-	f.session.answers.push("Seguir");
+	f.session.answers.push("Sí");
 	await d.settle();
 	await new Promise((resolve) => setTimeout(resolve, 300));
 	assert.equal(f.selects.length, 0, "«¿Abro el PR draft?» espera en la fila");

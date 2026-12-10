@@ -35,7 +35,7 @@ Una sesión tiene un solo flujo a la vez. Mientras corre, un panel tapa el edito
 Con el panel no se escribe en el chat, no corren comandos y no se abren otras vistas; el chat de arriba se sigue viendo.
 Sólo responden dos teclas:
 
-- **Esc** pausa el flujo, como **Pausar**. Si el Implementador tiene el turno, lo corta. Vuelve el editor y `/omi-flow` lo retoma.
+- **Esc** pausa el flujo, como el **No** a una pregunta. Si el Implementador tiene el turno, lo corta. Vuelve el editor y `/omi-flow` lo retoma.
   Si la pausa no se puede guardar (por ejemplo, porque otro proceso tiene el estado del flujo), la sesión lo suelta como
   `/omi-flow stop`: vuelve al repo principal y avisa por qué.
 - **c** pide una indicación. Le llega al Implementador si está trabajando, o al step siguiente si OMI corre algo por su
@@ -83,7 +83,7 @@ no existen (`triage`, `plan`, `ship` y los steps propios) se saltean con un avis
   1. Mira el PR. Si ya está mergeado (en GitHub, o por un corte entre el merge y el guardado), el step termina bien y anota el
      commit del merge, sin volver a mergear. Si se cerró sin merge, el flujo termina con ese motivo, sin error. Si avanzó a
      otro HEAD, pausa: OMI mergea sólo el commit que pasó los gates.
-  2. Con `auto: false`, pregunta **Seguir** o **Pausar**, salvo que ya tenga tu sí (ver Perillas). El sí queda guardado: un
+  2. Con `auto: false`, pregunta **Sí** o **No** (pausa), salvo que ya tenga tu sí (ver Perillas). El sí queda guardado: un
      corte durante la espera no vuelve a preguntar.
   3. Pasa el PR draft a listo.
   4. Espera el CI hasta 30 min, mirando cada 20 s. Un check en rojo pausa enseguida con los que fallaron; el plazo vencido, con
@@ -165,13 +165,25 @@ no duplica nada.
 
 ## Perillas y pausas
 
-- Con `"auto": false`, OMI pregunta antes del step: **Seguir**, **Comentar** (una indicación para el step) o **Pausar**.
+- Con `"auto": false`, OMI pregunta antes del step: **Sí**, **Sí, con una indicación** (para el step) o **No**.
+- Toda pregunta es de sí o no, y dice abajo «Esc pausa»:
+
+  ```text
+  ¿Mergeo el PR?
+  Esc pausa
+  → Sí
+    No
+  ```
+
+  - **Sí** hace lo que se pregunta. **Sí, con una indicación** lo hace y le suma un texto tuyo; se ofrece antes de `implementation` y de cada corrección.
+  - **No** no lo hace. Si el flujo no puede seguir sin eso, pausa: `/omi-flow #N` lo retoma y es el sí a esa pregunta. Si es optativo (la revisión de `auto_review`), lo saltea.
+  - **Esc** pausa en cualquier pregunta, optativa o no.
 - En `pr`, `auto` sigue siendo la confirmación antes de abrir el PR. Con lentes, dos perillas más preguntan en cada ronda:
 
   | Perilla en `false` | Cuándo pregunta | Opciones |
   |---|---|---|
-  | `auto_review` | Antes de cada revisión | **Seguir**, **Saltar** (sigue a `merge` sin revisar) o **Pausar** |
-  | `auto_fix` | Antes de cada corrección | **Seguir**, **Comentar** (una indicación para el Implementador) o **Pausar** |
+  | `auto_review` | Antes de cada revisión | **Sí** o **No** (sigue a `merge` sin revisar; para pausar, **Esc**) |
+  | `auto_fix` | Antes de cada corrección | **Sí**, **Sí, con una indicación** (para el Implementador) o **No** (pausa) |
 
   Retomar con `/omi-flow` una pausa en esas preguntas es el sí a esa pregunta.
 - Un step con `auto: false` no pregunta si ya tiene tu sí. Hay dos formas de darlo:

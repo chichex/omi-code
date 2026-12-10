@@ -37,7 +37,7 @@ const FindingSchema = Type.Object({
 /** Una ronda de `pr`: revisar y, si no es la última, corregir. `commit` es el revisado. `stage` dice en qué parte quedó:
  * `review` (la persona ya dijo que sí y los lentes corren), `found` (hallazgos guardados; falta publicar el comentario y decidir),
  * `fixing` (corrige el Implementador), `fixed` (hay commit; falta empujarlo), `pushed` (falta el cuerpo y las respuestas) y
- * `done`. `skipped`: la persona eligió Saltar la revisión. */
+ * `done`. `skipped`: la persona respondió No a «¿Reviso el PR?». */
 const RoundSchema = Type.Object({
 	number: Type.Integer({ minimum: 1 }), commit: Sha(),
 	stage: Type.Union([Type.Literal("review"), Type.Literal("found"), Type.Literal("fixing"), Type.Literal("fixed"), Type.Literal("pushed"), Type.Literal("done")]),
@@ -65,7 +65,7 @@ const StateSchema = Type.Object({
 	step: Text(64), stage: Type.Union([Type.Literal("pending"), Type.Literal("working")]),
 	/** Por qué está pausado, o cómo terminó. */
 	reason: Type.Optional(Text(4000)),
-	/** El step con `auto: false` que ya tiene el sí de la persona (Seguir, o el /omi-flow que lo pidió): retomarlo no pregunta. */
+	/** El step con `auto: false` que ya tiene el sí de la persona (Sí, o el /omi-flow que lo pidió): retomarlo no pregunta. */
 	approved: Type.Optional(Text(64)),
 	attempts: Type.Integer({ minimum: 0 }),
 	/** Los gates antes de tocar código y la última corrida al cerrar. */
@@ -84,7 +84,7 @@ const StateSchema = Type.Object({
 	handled: Type.Optional(Type.Array(Text(64), { maxItems: 5000 })),
 	/** El merge del PR: el commit que dejó en main y cuándo. Lo recibe `ship`. */
 	merge: Type.Optional(Type.Object({ commit: Sha(), at: Text(64) }, { additionalProperties: false })),
-	/** Lo que la persona escribió para el flujo (Comentar, o mientras corría) y el step que lo recibe. `round`: la ronda de `pr`
+	/** Lo que la persona escribió para el flujo (Sí, con una indicación, o mientras corría) y el step que lo recibe. `round`: la ronda de `pr`
 	 * cuya corrección la recibió; si la corrección se retoma, se le vuelve a dar. */
 	indications: Type.Array(Type.Object({ at: Text(64), step: Text(64), text: Text(8000), delivered: Type.Boolean(), round: Type.Optional(Type.Integer({ minimum: 1 })) }, { additionalProperties: false }), { maxItems: 100 }),
 	skipped: Type.Array(Type.Object({ step: Text(64), reason: Text(500) }, { additionalProperties: false }), { maxItems: 20 }),

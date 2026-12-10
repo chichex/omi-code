@@ -190,7 +190,7 @@ export class FlowSession {
 
 	/** Corre `run` con el panel bajado: una pregunta de OMI a la persona, o la pausa con Esc. Van de a una y arrancan cuando
 	 * Pi ya sacó de su pila el panel y la anterior. Si no, la nueva queda anidada (el workspace y Herdr no ven su título) y le
-	 * saca el foco a la de abajo: el Enter de la indicación de c elegiría «Seguir» en una confirmación (#146).
+	 * saca el foco a la de abajo: el Enter de la indicación de c elegiría «Sí» en una confirmación (#146).
 	 * restart: el flujo esperó la respuesta, así que el reloj de lo que sigue arranca de cero. */
 	async withoutPanel<T>(ctx: ExtensionContext, run: () => Promise<T>, restart = false): Promise<T> {
 		this.prompts++; this.show(ctx);

@@ -132,7 +132,7 @@ async function advance(session: FlowSession, ctx: ExtensionContext, signal: Abor
 			continue;
 		}
 		if (run.kind === "pass") { await session.save((s) => moveOn(s, config)); continue; }
-		// El sí de la persona a un step con `auto: false` es su Seguir, o el /omi-flow que lo pidió. Vale para el primer step
+		// El sí de la persona a un step con `auto: false` es su Sí, o el /omi-flow que lo pidió. Vale para el primer step
 		// que hace algo, y se guarda: reintentar un fallo de ese step no vuelve a preguntar. Los que siguen preguntan.
 		const ask = !step.settings.auto && !requested && state.approved !== step.id;
 		if (!step.settings.auto && !ask && state.approved !== step.id) await session.save((s) => { s.approved = step.id; });
@@ -174,7 +174,7 @@ async function implementation(session: FlowSession, ctx: ExtensionContext, step:
 	let state = session.current();
 	const resumed = state.stage === "working";
 	if (!resumed) {
-		if (ask && !await confirm(session, ctx, "implementation", `Implementación · issue #${state.issue.number}\n${state.issue.title}\n¿Implemento el pedido?`, ["Seguir", "Comentar", "Pausar"], signal)) return;
+		if (ask && !await confirm(session, ctx, "implementation", `Implementación · issue #${state.issue.number}\n${state.issue.title}\n¿Implemento el pedido?`, { note: true }, signal)) return;
 		// Setup y gates de base pueden tardar minutos: cada comando se ve en el chat y en el pie, no sólo en la línea de estado.
 		const total = (step.settings.setup ?? []).length + (step.settings.gates ?? []).length;
 		// El panel, con sus teclas, sólo está en la TUI; en RPC y JSON lo escrito se sigue anotando.
@@ -200,7 +200,7 @@ async function implementation(session: FlowSession, ctx: ExtensionContext, step:
 	const model = await session.enterImplementer(ctx);
 	if (signal.aborted) { await session.leaveImplementer(ctx); signal.throwIfAborted(); }
 	ctx.ui.notify(`Flujo #${state.issue.number} · implementation · ${model}`, "info");
-	// Lo que la persona escribió antes (Comentar, o mientras OMI corría el setup) le llega a este step, también lo que
+	// Lo que la persona escribió antes (Sí, con una indicación, o mientras OMI corría el setup) le llega a este step, también lo que
 	// anotó hasta recién: el arranque sale del estado ya marcado.
 	const marked = await session.save((s) => { for (const i of s.indications) if (!i.delivered) { i.delivered = true; i.step = "implementation"; } });
 	session.pi.sendMessage({ customType: FLOW_MESSAGE, content: implementationKickoff(marked, session.config(marked), resumed), display: true }, { triggerTurn: true });
@@ -225,7 +225,7 @@ async function openPullRequest(session: FlowSession, ctx: ExtensionContext, step
 	if (!commit) { await session.pause(ctx, "No hay un commit de implementation para publicar"); return false; }
 	const told = state.indications.filter((i) => i.step === "implementation").length;
 	const mentions = told ? `\nEl cuerpo incluye ${told === 1 ? "tu indicación" : `tus ${told} indicaciones`}.` : "";
-	if (ask && !await confirm(session, ctx, "pr", `PR draft · issue #${state.issue.number}\nGates en verde · ${commit.sha.slice(0, 7)} ${terminalSafe(commit.message)}${mentions}\n¿Abro el PR draft?`, ["Seguir", "Pausar"], signal)) return false;
+	if (ask && !await confirm(session, ctx, "pr", `PR draft · issue #${state.issue.number}\nGates en verde · ${commit.sha.slice(0, 7)} ${terminalSafe(commit.message)}${mentions}\n¿Abro el PR draft?`, {}, signal)) return false;
 	session.working(ctx, "publicando el PR draft", "publico la rama y abro el PR draft.");
 	const git = { runner: session.runner, signal };
 	await assertBranch(git, state.worktree, state.branch);
@@ -259,7 +259,7 @@ async function mergePullRequest(session: FlowSession, ctx: ExtensionContext, ste
 	if (await lateComments(session, ctx, signal)) return true;
 	if (state.stage !== "working") {
 		const limit = minutes(session.ci.limitMs);
-		if (ask && !await confirm(session, ctx, "merge", `Merge · issue #${state.issue.number}\nPR #${pr.number} · ${commit.sha.slice(0, 7)} ${terminalSafe(commit.message)}\n${pull.isDraft ? "Lo paso a listo, espero" : "Espero"} el CI (hasta ${limit} min) y lo mergeo con ${method}.\n¿Mergeo el PR?`, ["Seguir", "Pausar"], signal)) return false;
+		if (ask && !await confirm(session, ctx, "merge", `Merge · issue #${state.issue.number}\nPR #${pr.number} · ${commit.sha.slice(0, 7)} ${terminalSafe(commit.message)}\n${pull.isDraft ? "Lo paso a listo, espero" : "Espero"} el CI (hasta ${limit} min) y lo mergeo con ${method}.\n¿Mergeo el PR?`, {}, signal)) return false;
 		// Con el sí guardado, un corte durante la espera no vuelve a preguntar.
 		await session.save((s) => { s.stage = "working"; });
 	}
