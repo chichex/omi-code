@@ -52,8 +52,21 @@ qué esperabas. Es la materia prima del paso 7.
 | «¿Mergeo el PR?» | La persona | Consultala, con las rondas, lo corregido y el CI. |
 | «¿Implemento el pedido?» | La persona | Sólo aparece al retomar algo raro: consultá. |
 | Una pregunta del Implementador (`omi_ask`) | La persona | Es una duda de diseño: pasásela tal cual, con tu recomendación. |
-| Pausa | La persona | Leé el motivo (`flow-state.py N`) y explicá qué pasó y qué proponés. No retomes sin su sí. |
+| Pausa por un error pasajero, después de un sí | Vos, una vez | Ver abajo. Si vuelve a fallar, es de la persona. |
+| Cualquier otra pausa | La persona | Leé el motivo (`flow-state.py N`) y explicá qué pasó y qué proponés. No retomes sin su sí. |
 | Terminado | Vos | Seguí con el paso 8. |
+
+**Una pausa por un error pasajero la retomás vos, una sola vez**, si se cumplen las tres cosas:
+- **El error es pasajero.** El motivo dice HTTP 500, 502, 503 o 504, `timeout`, `connection reset` o `secondary rate limit`.
+  Un 4xx, un gate que falla o un conflicto no lo son.
+- **El step ya tenía su sí.** La primera línea de `flow-state.py N` dice `aprobado <step>` con el step actual. Si no, retomar
+  sería el sí a su pregunta (decisión 39 de #133), y esa decisión puede no ser tuya.
+- **No es una pausa con Esc ni un No.** Esas las pidió alguien.
+
+Ejemplo: en #150, `gh pr create` devolvió un 503 después del Sí a «¿Abro el PR draft?». El estado decía `step pr · aprobado pr`.
+Antes de retomar, mirá que lo que falló no haya llegado igual (`gh pr list --head <rama>`). Después retomá con
+`/omi-flow #N` y avisale a la persona qué pasó. Si el mismo error vuelve, consultala: ya no es pasajero. Cuando OMI reintente
+solo (#155), esta regla casi no va a hacer falta.
 
 Para contestar, usá `scripts/answer.py`, que verifica la pregunta antes de tocar nada:
 
