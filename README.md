@@ -53,7 +53,7 @@ Una instalación nueva trae estas integraciones **en la distribución de OMI**, 
 |---|---|---|
 | Subagentes | Tool `subagent` con `scout`, `planner`, `reviewer` y `worker`; background, espera explícita y panel `SUBAGENTES` | El modelo y razonamiento elegidos en la sesión |
 | Perfiles | Tabla de perfiles de modelos en OMI › `p`: el Orquestador es el modelo del chat y el Implementador, el de [OMI Flow](#omi-flow) | Los modelos que ya tengas configurados |
-| OMI Flow | `/omi-flow #N` o `/omi-flow <pedido>`: worktree del issue, Implementador sin bash y PR draft con los gates en verde. Nada arranca solo | `gh` instalado y autenticado |
+| OMI Flow | `/omi-flow #N` o `/omi-flow <pedido>`: worktree del issue, Implementador sin bash, PR con los gates en verde y merge con el CI en verde. Nada arranca solo | `gh` instalado y autenticado |
 | Preguntas | Tool `omi_ask`: el agente pregunta en tandas de 1 a 4, con una recomendada, alternativas y respuesta libre. Una respuesta no autoriza nada | No requiere |
 | Codemode | Tool `codemode` de Pi activa junto a `read`, `bash`, `edit` y `write`; los subagentes la dejan afuera | No requiere |
 | Claude Bridge | Catálogo `claude-bridge/...` con `pi-claude-bridge@0.13.0` (parcheado) incluido; requiere ejecutable externo | Claude Code con `claude auth login` o `CLAUDE_CODE_OAUTH_TOKEN` |
@@ -296,7 +296,7 @@ si cambia su contrato, conserva la vista base y avisa. No parchea archivos de `n
 ### OMI Flow
 
 El flujo de desarrollo de OMI ([#133](https://github.com/chichex/omi-code/issues/133)). El chat es libre: nada arranca solo y el agente no tiene una tool
-para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual. Se construye por fases; hoy corre del pedido al PR draft.
+para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual. Se construye por fases; hoy corre del pedido al merge.
 
 | Comando | Qué hace |
 |---|---|
@@ -308,7 +308,8 @@ para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual
 
 - **Worktree.** Sale de `origin/main` después de un `fetch`, en `<repo>-worktrees/omi-<N>` con la rama `omi/<N>-<slug>`. Si el repo principal tiene
   cambios sin commitear, los lleva al worktree y avisa. Mientras dura el flujo, `read`, `edit`, `write`, `grep`, `find`, `ls` y `bash` trabajan ahí y las
-  tools de archivos rechazan rutas de afuera, también las absolutas. Al terminar, la sesión vuelve al repo principal; el worktree queda hasta el merge.
+  tools de archivos rechazan rutas de afuera, también las absolutas. Al terminar, la sesión vuelve al repo principal y, si el PR se mergeó o se cerró,
+  borra el worktree; la rama queda. Si el worktree tiene cambios que no son del flujo, no lo borra y avisa con la ruta. Sin `merge`, el worktree queda.
 - **`implementation`.** OMI corre `setup` y los `gates` una vez antes de tocar código; pueden tardar minutos, y el chat y el pie muestran qué comando
   corre («npm test (3 de 3)»). Con un flujo atado, la bienvenida, el pie y la lateral muestran su worktree. Después trabaja el **Implementador**, con el modelo de su fila en
   Perfiles: lee y edita el worktree, sin bash. `omi_flow_gates` corre los gates, `omi_flow_git` muestra status, diff y log, y `omi_flow_done` cierra el step.
@@ -317,12 +318,16 @@ para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual
   Que no tenga bash quiere decir que no elige comandos: los de `setup` y `gates` salen de `.omi/flow.json`. Pero esos comandos corren el código del
   worktree, que el Implementador edita, con tus credenciales. **No es un sandbox**: un pedido de un issue ajeno se lee antes de correrlo.
 - **`pr`.** Push del commit y PR draft con `Closes #N`, titulado con el commit. Si la rama ya tiene PR, lo reusa: un corte no abre otro.
+- **`merge`.** Pasa el PR a listo, espera el CI hasta 30 min y mergea con el `method` de settings (`squash`, `merge` o `rebase`) sólo el commit que
+  pasó los gates, nunca con bypass de admin. Un check en rojo, el plazo vencido, un PR que avanzó a otro HEAD o un merge que GitHub rechaza (protección,
+  conflictos, permisos) pausan con el motivo. Un merge hecho en GitHub cuenta, y un PR cerrado sin merge termina el flujo. Antes de tocar GitHub mira el
+  PR: un corte no mergea dos veces. El flujo termina con el merge.
 - **Perillas.** Con `"auto": false`, OMI pregunta antes del step: **Seguir**, **Comentar** (una indicación para el step) o **Pausar**. Todo fallo pausa con
   el motivo; `/omi-flow` reintenta ese step. Mientras corre, lo que escribís le llega al flujo como indicación y va en el cuerpo del PR. Con el flujo
   pausado el chat es libre, sobre el worktree.
 - **Estado.** Vive en `<git-common-dir>/omi/flow/<N>.json`, con lock. Cerrar OMI no pierde nada: `/omi-flow #N` sigue donde estaba.
 - **`.omi/flow.json`.** Dice qué steps corren y con qué perillas; se lee de `origin/main`, fijado al arrancar. Sin archivo vale el default, que pide
-  confirmación en todo. Los steps que todavía no existen (`triage`, `plan`, `merge`, `ship` y los propios) se saltean con un aviso. El de este repo:
+  confirmación en todo. Los steps que todavía no existen (`triage`, `plan`, `ship` y los propios) se saltean con un aviso. El de este repo:
 
 ```json
 {
@@ -331,7 +336,8 @@ para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual
     { "id": "disambiguation" },
     { "id": "implementation",
       "settings": { "auto": false, "setup": ["npm ci"], "gates": ["npm run typecheck", "npm test"], "max_attempts": 3 } },
-    { "id": "pr", "settings": { "auto": false } }
+    { "id": "pr", "settings": { "auto": false } },
+    { "id": "merge", "settings": { "auto": false, "method": "squash" } }
   ]
 }
 ```

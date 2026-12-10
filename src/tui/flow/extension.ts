@@ -78,7 +78,9 @@ function registerTurns(pi: ExtensionAPI, session: FlowSession): void {
 		if (session.hostBusy || session.driving) {
 			const failed = await record(session, event.text, false);
 			const doing = session.doing ? ` OMI sigue con lo suyo: ${terminalSafe(session.doing)}.` : "";
-			ctx.ui.notify(failed ? `No se pudo anotar tu indicación (${failed}): escribila de nuevo cuando el flujo te pregunte o con /omi-flow pausado.` : `Anotado para el flujo #${state.issue.number}: le llega al próximo step y va en el cuerpo del PR.${doing}`, failed ? "warning" : "info");
+			// Con el PR ya abierto, el cuerpo no cambia: la indicación queda en el estado del flujo.
+			const where = state.pr ? "queda en el estado del flujo" : "le llega al próximo step y va en el cuerpo del PR";
+			ctx.ui.notify(failed ? `No se pudo anotar tu indicación (${failed}): escribila de nuevo cuando el flujo te pregunte o con /omi-flow pausado.` : `Anotado para el flujo #${state.issue.number}: ${where}.${doing}`, failed ? "warning" : "info");
 			return { action: "handled" as const };
 		}
 	});

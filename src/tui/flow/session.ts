@@ -7,6 +7,7 @@ import { Type } from "typebox";
 import { Value } from "typebox/value";
 import type { Io } from "../../cli/io.ts";
 import { processRunner, type Runner } from "../../core/exec.ts";
+import { CI_POLICY, type CiPolicy } from "../../flow/ci-wait.ts";
 import { defaultFlowConfig, parseFlowConfig, type FlowConfig } from "../../flow/config.ts";
 import type { GateDeps } from "../../flow/gates.ts";
 import { processAlive, readFlowState, updateFlowState, type FlowState } from "../../flow/state.ts";
@@ -22,8 +23,8 @@ export const FLOW_ANCHOR = "omi-flow";
 export const FLOW_LOADOUT = "omi-flow-loadout";
 const AnchorSchema = Type.Object({ issue: Type.Integer({ minimum: 1 }), commonDir: Type.String(), released: Type.Optional(Type.Literal(true)) });
 
-/** runner, now y gates: puertos que sólo los tests reemplazan. */
-export interface FlowDeps { runner?: Runner; now?: () => string; gates?: Pick<GateDeps, "run" | "turn">; profiles: Pick<LocalProfiles, "readCatalog"> }
+/** runner, now, gates y ci: puertos que sólo los tests reemplazan. */
+export interface FlowDeps { runner?: Runner; now?: () => string; gates?: Pick<GateDeps, "run" | "turn">; ci?: CiPolicy; profiles: Pick<LocalProfiles, "readCatalog"> }
 
 export class FlowSession {
 	state: FlowState | undefined;
@@ -40,7 +41,7 @@ export class FlowSession {
 	private work: string | undefined;
 	controller = new AbortController();
 	readonly pi: ExtensionAPI; readonly io: Io; readonly link: FlowWorkspaceLink;
-	readonly runner: Runner; readonly now: () => string; readonly gates: Pick<GateDeps, "run" | "turn">;
+	readonly runner: Runner; readonly now: () => string; readonly gates: Pick<GateDeps, "run" | "turn">; readonly ci: CiPolicy;
 	readonly loadout: HeldLoadout; readonly model: ImplementerModel;
 	/** El trabajo de OMI que avanza el flujo, si hay uno en curso: uno a la vez. */
 	driving: Promise<void> | undefined;
@@ -51,7 +52,7 @@ export class FlowSession {
 	private context: ExtensionContext | undefined;
 	constructor(pi: ExtensionAPI, io: Io, link: FlowWorkspaceLink, flags: ConstructorParameters<typeof HeldLoadout>[1], deps: FlowDeps) {
 		this.pi = pi; this.io = io; this.link = link;
-		this.runner = deps.runner ?? processRunner; this.now = deps.now ?? (() => new Date().toISOString()); this.gates = deps.gates ?? {};
+		this.runner = deps.runner ?? processRunner; this.now = deps.now ?? (() => new Date().toISOString()); this.gates = deps.gates ?? {}; this.ci = deps.ci ?? CI_POLICY;
 		this.loadout = new HeldLoadout(pi, flags, FLOW_LOADOUT); this.model = new ImplementerModel(pi, deps.profiles, link);
 	}
 

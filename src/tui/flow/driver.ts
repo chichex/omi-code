@@ -1,13 +1,15 @@
 // Lo que OMI hace por su cuenta en un flujo (#133): arrancarlo (issue, base fijada, flow.json, worktree), avanzar de step
-// en step, pedir confirmación cuando `auto` es false y abrir el PR draft. El trabajo del Implementador corre como un turno
-// de la sesión; cuando lo cierra con omi_flow_done, la extensión vuelve a llamar a `drive`.
+// en step, pedir confirmación cuando `auto` es false, abrir el PR draft, mergearlo y, al terminar, borrar el worktree. El
+// trabajo del Implementador corre como un turno de la sesión; cuando lo cierra con omi_flow_done, la extensión vuelve a
+// llamar a `drive`.
 import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { parseFlowConfig, defaultFlowConfig, type FlowStep } from "../../flow/config.ts";
 import { green, runCommands, runLines } from "../../flow/gates.ts";
-import { assertBranch, carryChanges, changedFiles, ensureWorktree, fetchBase, flowBranch, flowWorktreePath, headOf, pushBranch, readFlowFile, remoteHead } from "../../flow/git.ts";
-import { createDraftPullRequest, createIssue, findPullRequest, readIssue, repoOf } from "../../flow/github.ts";
+import { listed, minutes, waitForCi } from "../../flow/ci-wait.ts";
+import { assertBranch, carryChanges, changedFiles, ensureWorktree, fetchBase, flowBranch, flowWorktreePath, headOf, pushBranch, readFlowFile, remoteHead, removeWorktree } from "../../flow/git.ts";
+import { createDraftPullRequest, createIssue, findPullRequest, markReady, mergePull, readIssue, readPull, repoOf, type PullView } from "../../flow/github.ts";
 import { pullRequestBody } from "../../flow/pr-body.ts";
 import { readFlowState, updateFlowState, type FlowState } from "../../flow/state.ts";
 import { moveOn, stepOf, stepRun } from "../../flow/steps.ts";
@@ -67,7 +69,14 @@ export async function begin(session: FlowSession, ctx: ExtensionContext, request
 
 /** Retoma un flujo: lo prepara si hace falta, lo toma para este proceso, ata la sesión y lo avanza. */
 export async function resume(session: FlowSession, ctx: ExtensionContext, state: FlowState, carryFrom?: string): Promise<void> {
-	if (state.status === "done") { ctx.ui.notify(statusText(state), "info"); return; }
+	if (state.status === "done") {
+		ctx.ui.notify(statusText(state), "info");
+		// Un corte entre guardar el final y borrar el worktree lo dejó: se borra ahora, con el mismo cuidado.
+		const left = ended(state) ? await cleanup(session, state) : undefined;
+		if (left?.removed) ctx.ui.notify(`Borré el worktree que había quedado: ${state.worktree}`, "info");
+		if (left?.warning) ctx.ui.notify(left.warning, "warning");
+		return;
+	}
 	const foreign = session.foreignOwner(state, ctx);
 	if (foreign) throw new Error(`El flujo #${state.issue.number} corre en ${foreign}. Seguilo ahí, o cerralo y volvé a /omi-flow #${state.issue.number}.`);
 	session.state = state;
@@ -107,14 +116,34 @@ async function advance(session: FlowSession, ctx: ExtensionContext, signal: Abor
 			ctx.ui.notify(`Flujo #${state.issue.number} · ${step.id} salteado: ${run.reason}.`, "info");
 		} else if (run.kind === "pass") await session.save((s) => moveOn(s, config));
 		else if (step.id === "implementation") { await implementation(session, ctx, step, signal); return; }
+		else if (step.id === "merge") { if (!await mergePullRequest(session, ctx, step, signal)) return; }
 		else if (!await openPullRequest(session, ctx, step, signal)) return;
 	}
 }
 
+/** El flujo terminó con el PR mergeado o cerrado: su worktree ya no espera nada. */
+const ended = (state: FlowState) => state.merge !== undefined || state.pr?.closed === true;
+
+/** La sesión vuelve al repo principal. Si el PR ya se mergeó o se cerró, borra el worktree; sin `merge` en el flujo, queda. */
 async function finish(session: FlowSession, ctx: ExtensionContext): Promise<void> {
 	const state = session.current();
-	ctx.ui.notify(`${statusText(state)}\nLa sesión vuelve al repo principal; el worktree queda hasta el merge.`, "info");
 	await session.unbind(ctx);
+	if (!ended(state)) { ctx.ui.notify(`${statusText(state)}\nLa sesión volvió al repo principal; el worktree queda.`, "info"); return; }
+	const left = await cleanup(session, state);
+	ctx.ui.notify(`${statusText(state)}\nLa sesión volvió al repo principal${left.removed ? ` y borré el worktree ${state.worktree}; la rama ${state.branch} queda.` : "."}`, "info");
+	if (left.warning) ctx.ui.notify(left.warning, "warning");
+}
+
+/** Borra el worktree del flujo si sólo tiene lo del flujo. Lo que dejaron el setup y los gates no cuenta como cambio de la
+ * persona; cualquier otra cosa lo deja en su lugar, con un aviso y la ruta. */
+async function cleanup(session: FlowSession, state: FlowState): Promise<{ removed: boolean; warning?: string }> {
+	// Sin señal: el flujo ya se soltó y su controller está cortado.
+	try {
+		const { removed, foreign } = await removeWorktree({ runner: session.runner }, state.mainRoot, { path: state.worktree, branch: state.branch, ignore: state.artifacts ?? [] });
+		if (!foreign.length) return { removed };
+		const files = terminalSafe(foreign.slice(0, 10).join(", ")) + (foreign.length > 10 ? "…" : "");
+		return { removed, warning: `No borré el worktree ${state.worktree}: tiene cambios que no son del flujo (${files}). Revisalos; para borrarlo, git worktree remove --force ${state.worktree}` };
+	} catch (error) { return { removed: false, warning: `No se pudo borrar el worktree ${state.worktree}: ${message(error)}` }; }
 }
 
 type Choice = "Seguir" | "Comentar" | "Pausar";
@@ -193,4 +222,86 @@ async function openPullRequest(session: FlowSession, ctx: ExtensionContext, step
 	session.working(ctx, undefined);
 	ctx.ui.notify(`Flujo #${state.issue.number} · PR draft #${opened.number}: ${opened.url}`, "info");
 	return true;
+}
+
+/** Lecturas del PR para confirmar el merge después del PUT: GitHub puede tardar en mostrarlo. */
+const CONFIRM_READS = 3;
+
+/** `merge`: PR a listo, espera del CI y merge del commit con los gates en verde, con el `method` de settings y sin bypass de
+ * admin. Antes de tocar GitHub mira el PR: un merge hecho afuera, o uno que un corte dejó sin guardar, cuenta y no se repite. */
+async function mergePullRequest(session: FlowSession, ctx: ExtensionContext, step: FlowStep, signal: AbortSignal): Promise<boolean> {
+	const state = session.current(), { commit, pr } = state;
+	if (!commit || !pr) { await session.pause(ctx, "No hay un PR del flujo para mergear"); return false; }
+	const gh = { runner: session.runner, signal }, root = state.mainRoot, method = step.settings.method ?? "squash";
+	const read = () => readPull(gh, root, state.repo, pr.number, state.branch);
+	session.working(ctx, `leyendo el PR #${pr.number}`);
+	let pull = await read();
+	const settled = await landed(session, ctx, pull, commit.sha);
+	if (settled !== undefined) return settled;
+	if (state.stage !== "working") {
+		const limit = minutes(session.ci.limitMs);
+		if (!step.settings.auto && !await confirm(session, ctx, "merge", `Merge · issue #${state.issue.number}\nPR #${pr.number} · ${commit.sha.slice(0, 7)} ${terminalSafe(commit.message)}\n${pull.isDraft ? "Lo paso a listo, espero" : "Espero"} el CI (hasta ${limit} min) y lo mergeo con ${method}.\n¿Mergeo el PR?`, ["Seguir", "Pausar"], signal)) return false;
+		// Con el sí guardado, un corte durante la espera no vuelve a preguntar.
+		await session.save((s) => { s.stage = "working"; });
+	}
+	if (pull.isDraft) {
+		session.working(ctx, `pasando el PR #${pr.number} a listo`, `paso el PR #${pr.number} a listo para revisar.`);
+		// Puede haber llegado igual: se mira antes de decir que falló.
+		try { await markReady(gh, root, state.repo, pr.number); }
+		catch (error) { signal.throwIfAborted(); if ((await read()).isDraft) throw error; }
+	}
+	session.working(ctx, `esperando el CI del PR #${pr.number}`, `espero el CI del PR #${pr.number}, hasta ${minutes(session.ci.limitMs)} min.`);
+	const ci = await waitForCi(session.ci, {
+		signal, read, stop: (p) => p.state !== "OPEN" || p.headSha !== commit.sha,
+		progress: (waiting, elapsed) => session.working(ctx, `CI del PR #${pr.number}: ${waiting} (${elapsed})`),
+	});
+	if (ci.outcome === "stopped") return await landed(session, ctx, ci.pull, commit.sha) ?? false;
+	if (ci.outcome === "failed") { await session.pause(ctx, `El CI del PR #${pr.number} está en rojo: ${ci.names.length > 1 ? "fallaron" : "falló"} ${listed(ci.names)}. Si es intermitente, volvé a correrlo en GitHub y seguí con /omi-flow. Un commit nuevo no se mergea desde el flujo: mergearlo en GitHub también cuenta.`); return false; }
+	if (ci.outcome === "expired") {
+		const what = ci.names.length ? `${ci.names.length > 1 ? "siguen pendientes" : "sigue pendiente"} ${listed(ci.names)}` : "GitHub no informó ningún check";
+		await session.pause(ctx, `El CI del PR #${pr.number} no terminó en ${minutes(session.ci.limitMs)} min: ${what}. /omi-flow vuelve a esperarlo.`);
+		return false;
+	}
+	session.working(ctx, `mergeando el PR #${pr.number}`, `${ci.outcome === "none" ? "el PR no tiene checks" : "CI en verde"}: mergeo el PR #${pr.number} con ${method}, en ${commit.sha.slice(0, 7)}.`);
+	let refused: string | undefined;
+	try { await mergePull(gh, root, state.repo, pr.number, commit.sha, method); }
+	catch (error) { signal.throwIfAborted(); refused = message(error); }
+	// Se confirma leyendo, nunca repitiendo el PUT: un resultado incierto se mira en el PR.
+	for (let attempt = 1; ; attempt++) {
+		const seen = await read().catch((error: unknown) => { signal.throwIfAborted(); if (attempt === CONFIRM_READS) throw error; return undefined; });
+		if (seen) pull = seen;
+		const known = seen && (seen.state === "CLOSED" || seen.headSha !== commit.sha || (seen.state === "MERGED" && seen.mergeCommit) || (seen.state === "OPEN" && refused));
+		if (known || attempt === CONFIRM_READS) break;
+		await session.ci.sleep(Math.min(session.ci.pollMs, 5000), signal);
+	}
+	const after = await landed(session, ctx, pull, commit.sha);
+	if (after !== undefined) return after;
+	await session.pause(ctx, refused
+		? `GitHub no mergeó el PR #${pr.number}: ${refused}\nRevisá la protección de la rama, los conflictos o tus permisos y seguí con /omi-flow; mergearlo en GitHub también cuenta.`
+		: `GitHub aceptó el merge del PR #${pr.number} pero todavía no lo muestra mergeado. /omi-flow lo vuelve a mirar antes de reintentar.`);
+	return false;
+}
+
+/** El PR ya no espera a OMI: mergeado (afuera, o antes de un corte), cerrado o en otro HEAD. true: el step terminó; false: el
+ * flujo se pausó; undefined: sigue abierto en el commit revisado. */
+async function landed(session: FlowSession, ctx: ExtensionContext, pull: PullView, sha: string): Promise<boolean | undefined> {
+	if (pull.state === "MERGED") {
+		const merged = pull.mergeCommit;
+		if (!merged) throw new Error(`GitHub dice que el PR #${pull.number} está mergeado pero no informa el commit del merge; /omi-flow lo vuelve a mirar`);
+		const saved = await session.save((s) => { s.merge = { commit: merged, at: pull.mergedAt ?? session.now() }; moveOn(s, session.config(s)); });
+		session.working(ctx, undefined);
+		ctx.ui.notify(`Flujo #${saved.issue.number} · PR #${pull.number} mergeado · ${merged.slice(0, 12)}`, "info");
+		return true;
+	}
+	if (pull.state === "CLOSED") {
+		// Termina sin error: cerrar el PR es una decisión, no un fallo. Los steps que seguían ya no tienen sobre qué correr.
+		await session.save((s) => { s.status = "done"; s.stage = "pending"; delete s.owner; if (s.pr) s.pr.closed = true; s.reason = `El PR #${pull.number} se cerró sin merge: ${pull.url}`; });
+		session.working(ctx, undefined);
+		return true;
+	}
+	if (pull.headSha !== sha) {
+		await session.pause(ctx, `El PR #${pull.number} avanzó a ${pull.headSha.slice(0, 12)}: OMI mergea sólo el commit que pasó los gates (${sha.slice(0, 12)}). Volvé la rama a ese commit y seguí con /omi-flow, o mergealo en GitHub: también cuenta.`);
+		return false;
+	}
+	return undefined;
 }

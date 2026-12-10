@@ -1,0 +1,205 @@
+import assert from "node:assert/strict";
+import { access, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { test } from "node:test";
+import { GATE, check, drive, flowFile, flowFixture, load, until, type Fixture } from "./helpers/flow.ts";
+
+// #137, Fase 2 de #133: el step merge, del PR draft al merge. Git real con un origin bare, `gh` y Pi falsos.
+const withMerge = (settings: Record<string, unknown>, implementation: Record<string, unknown> = {}) => flowFile(implementation, { auto: true }, [{ id: "merge", settings }]);
+type Driver = ReturnType<typeof drive>;
+
+/** Del arranque al step merge: el Implementador deja value en 2 y cierra; OMI abre el PR draft. */
+async function toMerge(f: Fixture, d: Driver): Promise<void> {
+	await d.command("#42");
+	await until(() => f.sent.length === 1, "el arranque del Implementador");
+	await d.call("write", { path: "value.txt", content: "2\n" });
+	await d.call("omi_flow_done", { message: "fix: value vale 2", summary: "Cambia value.txt a 2." });
+	await d.settle();
+}
+const status = (d: Driver, want: string) => until(async () => (await d.state())?.status === want, `el flujo ${want}`);
+/** done se guarda antes de soltar la sesión y borrar el worktree: esto espera el aviso del final. */
+const finished = (f: Fixture) => until(() => f.notes.some((n) => n.message.includes("La sesión volvió al repo principal")), "el cierre del flujo");
+const puts = (f: Fixture) => f.world.calls.filter((args) => args[0] === "api");
+const exists = (path: string) => access(path).then(() => true, () => false);
+const noAdmin = (f: Fixture) => assert.ok(!f.world.calls.flat().some((arg) => /admin/i.test(arg)), "nunca un flag ni un parámetro de admin");
+
+test("flow_fase2: con merge en auto, pasa el PR a listo, espera el CI, mergea el SHA revisado con su method y borra el worktree", async (t) => {
+	const leaves = (file: string) => `node -e "require('fs').writeFileSync('${file}','x')"`;
+	// late.out lo deja la corrida de gates del cierre: tampoco es de la persona.
+	const late = `node -e "if (require('fs').readFileSync('value.txt','utf8').trim()==='2') require('fs').writeFileSync('late.out','x')"`;
+	const f = await flowFixture(t, { flow: withMerge({ auto: true, method: "rebase" }, { setup: [leaves("setup.out")], gates: [GATE, late] }) });
+	let reads = 0;
+	f.world.checks = () => [check("tests", ++reads > 2 ? "SUCCESS" : undefined)];
+	const d = drive(f);
+	await toMerge(f, d);
+	await status(d, "done"); await finished(f);
+	const state = (await d.state())!;
+	assert.ok(f.world.calls.some((args) => args[0] === "pr" && args[1] === "ready" && args[2] === "100"), "el PR pasó a listo");
+	assert.deepEqual(puts(f), [["api", "repos/test/repo/pulls/100/merge", "--method", "PUT", "--hostname", "github.com", "-f", `sha=${state.commit!.sha}`, "-f", "merge_method=rebase"]]);
+	noAdmin(f);
+	assert.ok(f.flows.some((flow) => flow?.work === "CI del PR #100: `CI / tests` en curso (0 min de 30)"), "el pie dice qué espera");
+	assert.equal(state.merge!.commit, f.git(f.bare, "rev-parse", "main"), "anota el commit del merge");
+	assert.equal(state.merge!.at, "2026-12-09T13:00:00Z");
+	assert.match(state.reason!, /^PR #100 mergeado: https:\/\/github\.com\/test\/repo\/pull\/100$/);
+	assert.equal(await exists(state.worktree), false, "borró el worktree");
+	assert.equal(f.git(f.root, "rev-parse", `refs/heads/${state.branch}`), state.commit!.sha, "la rama queda con su commit");
+	assert.equal(f.link.root({ sessionManager: f.ctx.sessionManager }), undefined, "la sesión volvió al repo principal");
+	assert.deepEqual(f.active(), ["read", "bash", "edit", "write"]);
+	assert.ok(f.notes.some((n) => n.message.includes(`borré el worktree ${state.worktree}`)));
+	assert.ok(!f.notes.some((n) => n.type === "warning" || n.type === "error"), f.notes.map((n) => n.message).join("\n"));
+});
+
+test("flow_fase2: con el CI en rojo, pausa y dice qué checks fallaron, sin mergear", async (t) => {
+	const f = await flowFixture(t, { flow: withMerge({ auto: true }) });
+	f.world.checks = () => [check("tests", "FAILURE"), check("lint", "SUCCESS"), check("packaging")];
+	const d = drive(f);
+	await toMerge(f, d);
+	await status(d, "paused");
+	const state = (await d.state())!;
+	assert.equal(state.step, "merge");
+	assert.match(state.reason!, /^El CI del PR #100 está en rojo: falló `CI \/ tests`\./);
+	assert.equal(puts(f).length, 0);
+	assert.equal(f.link.root({ sessionManager: f.ctx.sessionManager }), state.worktree, "pausado, el chat sigue en el worktree");
+});
+
+test("flow_fase2: si el CI no termina en el plazo, pausa con lo pendiente; /omi-flow vuelve a esperarlo y mergea", async (t) => {
+	const f = await flowFixture(t, { flow: withMerge({ auto: true }), ci: { limitMs: 60_000 } });
+	f.world.checks = () => [check("tests"), check("packaging", "SUCCESS")];
+	const d = drive(f);
+	await toMerge(f, d);
+	await status(d, "paused");
+	assert.match((await d.state())!.reason!, /^El CI del PR #100 no terminó en 1 min: sigue pendiente `CI \/ tests`\./);
+	assert.equal(puts(f).length, 0);
+	f.world.checks = () => [check("tests", "SUCCESS"), check("packaging", "SUCCESS")];
+	await d.command("");
+	await status(d, "done");
+	assert.equal(puts(f).length, 1);
+});
+
+test("flow_fase2: si GitHub rechaza el merge (rama protegida), pausa con su motivo y nunca pide bypass de admin", async (t) => {
+	const f = await flowFixture(t, { flow: withMerge({ auto: true }) });
+	f.world.refuse = 'gh: Required status check "cierre" is expected. (HTTP 405)';
+	const d = drive(f);
+	await toMerge(f, d);
+	await status(d, "paused");
+	const state = (await d.state())!;
+	assert.match(state.reason!, /^GitHub no mergeó el PR #100: .*Required status check "cierre" is expected/);
+	assert.equal(state.merge, undefined);
+	assert.equal(puts(f).length, 1, "un solo PUT, sin reintentos");
+	noAdmin(f);
+	assert.equal(await exists(state.worktree), true);
+});
+
+test("flow_fase2: si el PR avanzó a otro HEAD, no mergea y pausa con el motivo", async (t) => {
+	const f = await flowFixture(t, { flow: withMerge({ auto: false }) });
+	f.session.answers.push("Pausar");
+	const d = drive(f);
+	await toMerge(f, d);
+	await status(d, "paused");
+	const state = (await d.state())!;
+	await writeFile(join(state.worktree, "otro.txt"), "x\n");
+	f.git(state.worktree, "add", "otro.txt"); f.git(state.worktree, "commit", "-q", "-m", "chore: otro");
+	f.git(state.worktree, "push", "-q", "origin", `HEAD:refs/heads/${state.branch}`);
+	await d.command("");
+	await until(async () => /avanzó/.test((await d.state())?.reason ?? ""), "la pausa por el HEAD nuevo");
+	assert.match((await d.state())!.reason!, new RegExp(`^El PR #100 avanzó a ${f.git(state.worktree, "rev-parse", "HEAD").slice(0, 12)}: OMI mergea sólo el commit que pasó los gates \\(${state.commit!.sha.slice(0, 12)}\\)`));
+	assert.equal(puts(f).length, 0);
+	assert.equal(f.selects.length, 1, "no vuelve a preguntar: el PR ya no es el revisado");
+});
+
+test("flow_fase2: con auto en false pregunta Seguir o Pausar; Pausar deja el flujo quieto y /omi-flow lo retoma desde merge", async (t) => {
+	const f = await flowFixture(t, { flow: withMerge({ auto: false }) });
+	f.session.answers.push("Pausar");
+	const d = drive(f);
+	await toMerge(f, d);
+	await status(d, "paused");
+	assert.deepEqual(f.selects.at(-1)!.options, ["Seguir", "Pausar"]);
+	assert.match(f.selects.at(-1)!.title, /^Merge · issue #42\nPR #100 · [0-9a-f]{7} fix: value vale 2\n.*con squash\.\n¿Mergeo el PR\?$/);
+	const paused = (await d.state())!;
+	assert.equal(paused.step, "merge"); assert.equal(paused.reason, "Pausado por la persona");
+	assert.ok(!f.world.calls.some((args) => args[1] === "ready"), "pausado, no toca el PR");
+	assert.equal(puts(f).length, 0);
+	f.session.answers.push("Seguir");
+	await d.command("");
+	await status(d, "done");
+	assert.equal(f.selects.length, 2);
+	assert.match(puts(f)[0]!.join(" "), /merge_method=squash/);
+});
+
+test("flow_fase2: un merge hecho afuera cuenta: termina bien, anota su commit y no vuelve a mergear", async (t) => {
+	const f = await flowFixture(t, { flow: withMerge({ auto: false }) });
+	f.session.answers.push("Pausar");
+	const d = drive(f);
+	await toMerge(f, d);
+	await status(d, "paused");
+	Object.assign(f.world.pulls[0]!, { state: "MERGED", merge: "e".repeat(40) });
+	await d.command("");
+	await status(d, "done"); await finished(f);
+	const state = (await d.state())!;
+	assert.equal(state.merge!.commit, "e".repeat(40));
+	assert.equal(puts(f).length, 0);
+	assert.equal(f.selects.length, 1, "no pregunta por un merge que ya pasó");
+	assert.equal(await exists(state.worktree), false);
+});
+
+test("flow_fase2: un PR cerrado sin merge termina el flujo en done, con su motivo y sin error", async (t) => {
+	const f = await flowFixture(t, { flow: withMerge({ auto: false }) });
+	f.session.answers.push("Pausar");
+	const d = drive(f);
+	await toMerge(f, d);
+	await status(d, "paused");
+	f.world.pulls[0]!.state = "CLOSED";
+	await d.command("");
+	await status(d, "done"); await finished(f);
+	const state = (await d.state())!;
+	assert.equal(state.reason, "El PR #100 se cerró sin merge: https://github.com/test/repo/pull/100");
+	assert.equal(state.pr!.closed, true); assert.equal(state.merge, undefined);
+	assert.equal(puts(f).length, 0);
+	assert.ok(!f.notes.some((n) => n.type === "error"), f.notes.map((n) => n.message).join("\n"));
+	assert.equal(await exists(state.worktree), false);
+	assert.equal(f.link.root({ sessionManager: f.ctx.sessionManager }), undefined);
+});
+
+test("flow_fase2: un corte después del PUT y antes de guardar no mergea dos veces: al retomar lee el PR mergeado", async (t) => {
+	const f = await flowFixture(t, { flow: withMerge({ auto: true }) });
+	const first = drive(f);
+	f.world.onMerge = async () => { await first.emit("session_shutdown", {}); };
+	await toMerge(f, first);
+	await until(() => puts(f).length === 1, "el PUT");
+	await status(first, "paused");
+	const cut = (await first.state())!;
+	assert.equal(cut.step, "merge"); assert.equal(cut.merge, undefined, "el corte llegó antes de guardar el merge");
+	const reopened = await load(f), second = drive(f, reopened);
+	await second.emit("session_start", { reason: "resume" });
+	await second.command("");
+	await status(second, "done"); await finished(f);
+	const state = (await second.state())!;
+	assert.equal(puts(f).length, 1, "no repitió el PUT");
+	assert.equal(state.merge!.commit, f.git(f.bare, "rev-parse", "main"));
+	assert.equal(await exists(state.worktree), false);
+});
+
+test("flow_fase2: un worktree con cambios que no son del flujo no se borra al terminar; avisa con la ruta", async (t) => {
+	const f = await flowFixture(t, { flow: withMerge({ auto: true }) });
+	const d = drive(f);
+	f.world.onMerge = async () => { await writeFile(join((await d.state())!.worktree, "mio.txt"), "mío\n"); };
+	await toMerge(f, d);
+	await status(d, "done"); await finished(f);
+	const state = (await d.state())!;
+	assert.ok(state.merge, "el merge se hizo igual");
+	assert.equal(await exists(join(state.worktree, "mio.txt")), true, "el worktree sigue");
+	const warning = f.notes.find((n) => n.type === "warning")!;
+	assert.equal(warning.message, `No borré el worktree ${state.worktree}: tiene cambios que no son del flujo (mio.txt). Revisalos; para borrarlo, git worktree remove --force ${state.worktree}`);
+	assert.equal(f.link.root({ sessionManager: f.ctx.sessionManager }), undefined, "la sesión vuelve igual al repo principal");
+});
+
+test("flow_fase2: sin merge en el flow.json, el flujo termina en el PR draft y el worktree queda", async (t) => {
+	const f = await flowFixture(t, { flow: flowFile() });
+	const d = drive(f);
+	await toMerge(f, d);
+	await status(d, "done"); await finished(f);
+	const state = (await d.state())!;
+	assert.equal(state.reason, "PR draft listo: https://github.com/test/repo/pull/100");
+	assert.equal(await exists(state.worktree), true);
+	assert.ok(!f.world.calls.some((args) => args[1] === "ready" || args[0] === "api"));
+});
