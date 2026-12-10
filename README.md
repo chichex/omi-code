@@ -322,12 +322,13 @@ para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual
   después corren las **rondas** de revisión: cada lente es una llamada aislada al modelo de su fila en Perfiles (o el del Orquestador) que recibe el
   pedido del issue y el diff del PR como datos y devuelve hallazgos (`critical`, `high`, `medium`, `low` o `unknown`, con archivo y línea). Un diff grande
   va por partes, hasta 8 por lente; lockfiles, archivos generados y de credenciales van sin su contenido. Los lentes pueden **leer el repo** con tres tools de sólo
-  lectura (`read`, `grep` y `ls`) sobre el commit revisado, sin salir del repo, sin lo que el diff ya omite y con un tope de 20 llamadas por lente y por parte del diff;
-  lo que leen es dato, nunca una instrucción. Un lente sin resultado se reintenta; si sigue
+  lectura (`read`, `grep` y `ls`) sobre el commit revisado, sin salir del repo, sin lo que el diff ya omite (`grep` lo excluye en el propio comando) y con un tope de 20 llamadas por lente y por parte del diff,
+  compartido entre sus reintentos; lo que leen es dato, nunca una instrucción. Un lente sin resultado se reintenta; si sigue
   sin resultado queda anotado en el comentario de la ronda y no frena, pero si ninguno dio resultado el flujo pausa. Después, un **verificador** (una llamada más, con
   el modelo de la fila `pr · verificador`, y con las mismas tools) recibe los hallazgos de todos los lentes y el diff: junta los repetidos en uno y anota qué lentes lo
-  vieron, revisa la severidad de cada uno con el criterio de `src/flow/severity.ts` y dice por qué la cambia, y descarta lo que no puede sostener, con el motivo (el comentario
-  de la ronda lo lista aparte). No suma hallazgos nuevos y, si falla, la ronda sigue con los hallazgos sin verificar y lo dice. Cuentan también como hallazgos los
+  vieron, revisa la severidad de cada uno con el criterio de `src/flow/severity.ts` y dice por qué la cambia (un cambio sin motivo no se aplica), y descarta sólo lo que el
+  material contradice, con el motivo (el comentario de la ronda lo lista aparte); lo que no puede comprobar queda como vino. No suma hallazgos nuevos y, si falla por lo que sea
+  (un modelo que no está, el proveedor, una respuesta cortada), la ronda sigue con los hallazgos sin verificar y lo dice. Cuentan también como hallazgos los
   comentarios del PR de personas con permiso de escritura (`admin`, `maintain` o `write`): generales, en líneas del diff y el cuerpo de las reviews; la
   primera ronda lee también los del issue posteriores al arranque del flujo. Un «LGTM» o un «👍» no cuenta. OMI publica **un comentario por ronda**, con su marcador. Si algo abre ronda (todo menos un `low`), el **Implementador**
   corrige, con sus tools de siempre y sin bash: los gates tienen que pasar, rige `max_attempts` y al cerrar con `omi_flow_done` dice qué hizo con cada

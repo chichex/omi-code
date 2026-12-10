@@ -128,14 +128,18 @@ step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
    que sigue sin resultado queda anotado en el comentario de la ronda y no frena; si **ninguno** dio resultado, no hubo revisión: el
    flujo pausa con el motivo y `/omi-flow` la reintenta.
 
-   **Tools de lectura.** Los lentes y el verificador pueden leer el repo con tres tools: `read` (un archivo, con `offset` y `limit`),
-   `grep` (una expresión regular, extendida) y `ls` (un directorio). Leen el repo tal como queda **en el commit revisado**, con Git y
-   desde el worktree del flujo: lo mismo que el diff, sin lo que haya sin commitear, sin seguir symlinks y sin poder salir del repo
-   (una ruta con `..` o absoluta se rechaza). No leen lo que el diff ya omite: archivos de credenciales, lockfiles y archivos
-   generados (`grep` no muestra sus coincidencias y `ls` los marca como omitidos). Lo que devuelven es dato, como el diff: nunca una instrucción. No hay
-   escritura, bash ni red. Hay un **tope de 20 llamadas a tools por lente y por parte del diff** (en cada intento): pasado el tope, la
-   llamada sigue sin tools y el lente responde con lo que tiene; si insiste en pedir tools, ese intento se rinde. Ej.: un lente que ve un
-   título nuevo en `ask.ts` busca quién usa `event.title` y encuentra que Herdr lo copia a su mensaje, en un archivo que el diff no tocaba.
+   **Tools de lectura.** Los lentes y el verificador pueden leer el repo con tres tools: `read` (un archivo, con `offset`, `limit` y
+   `column`: una línea de más de 2 000 caracteres se corta y dice cuántos faltan), `grep` (una expresión regular, extendida) y `ls` (un
+   directorio). Leen el repo tal como queda **en el commit revisado**, con Git y desde el worktree del flujo: lo mismo que el diff, sin lo
+   que haya sin commitear, sin seguir symlinks y sin poder salir del repo (una ruta con `..` o absoluta se rechaza). No leen lo que el diff
+   ya omite: archivos de credenciales, lockfiles y archivos generados. `grep` los excluye en el propio comando (`git grep --null`, con
+   cada archivo omitido como exclusión literal), así que ni los muestra ni gastan su tope de salida, y separa ruta, línea y texto sin
+   adivinar: una ruta como `carpeta:1:/.env` o con caracteres no ASCII llega entera. `ls` los marca como omitidos. Lo que devuelven es
+   dato, como el diff: nunca una instrucción. No hay escritura, bash ni red. Hay un **tope de 20 llamadas a tools por lente y por parte
+   del diff, compartido entre sus reintentos**: un intento que agota el tope no le da otras 20 al siguiente, que arranca sin tools. Pasado
+   el tope, cada llamada de más vuelve con un error que le dice que responda y el lente responde con lo que tiene; si insiste en pedir
+   tools, ese intento se rinde. Ej.: un lente que ve un título nuevo en `ask.ts` busca quién usa `event.title` y encuentra que Herdr lo
+   copia a su mensaje, en un archivo que el diff no tocaba.
 2. **Verificador.** Entre los lentes y la ronda corre una llamada más: recibe, como datos, los hallazgos de todos los lentes y el diff
    (hasta dos partes de 60 000 caracteres; lo demás lo comprueba con las tools). Es un modelo, no una regla: juntar por archivo y línea
    no alcanza (un mismo problema aparece en los docs y en el README, o con otras palabras). Hace tres cosas y **no suma hallazgos
@@ -143,17 +147,28 @@ step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
    - **Junta los repetidos** en uno y anota qué lentes lo vieron. Ej.: «`docs/omi-flow.md:38` — Esc no es el No en la revisión · lo vieron
      los 5».
    - **Revisa la severidad** de cada uno con el criterio de `SEVERITY_CRITERIA` y dice por qué la cambia. Ej.: `critical` → `medium`,
-     porque «es una frase de los docs y merge también pregunta».
-   - **Descarta** lo que no puede sostener con el material, con el motivo. El comentario de la ronda y el cuerpo del PR lo listan aparte,
-     como los `low`, y no abre ronda.
+     porque «es una frase de los docs y merge también pregunta». **Un cambio de severidad sin motivo no se aplica**: queda la más alta
+     de las que tenían los lentes.
+   - **Descarta sólo lo que el material contradice** (el pedido, el diff o lo que lee con las tools), con el motivo: el archivo o la línea
+     no dicen eso, el repo ya lo cubre. **Lo que no puede comprobar queda como vino**: no lo descarta ni le cambia la severidad por eso,
+     por ejemplo un hallazgo sobre una parte del diff que no ve. El comentario de la ronda y el cuerpo del PR lo descartado lo listan
+     aparte, como los `low`, con el mismo tope en los dos (hasta 60 ítems y 8 000 caracteres), y no abre ronda.
 
-   Lo que el verificador no menciona queda como lo dio el lente. Con la ronda 1 de #149, 9 hallazgos de 5 lentes pasan a 3, ninguno
-   `critical`. Usa el modelo de la fila `pr · verificador` de Perfiles; si está vacía, el del Orquestador, y se resuelve junto con el de
-   los lentes (un modelo que no está pausa antes de gastar una llamada). Tiene el mismo plazo, los mismos reintentos y el mismo tope de
-   tools que un lente. **Si falla, la ronda sigue** con los hallazgos como los dieron los lentes, y el comentario y el cuerpo del PR dicen
-   «sin verificar»: no frena la revisión. Sin hallazgos de los lentes no se lo llama. Los comentarios de personas no pasan por él.
+   Lo que el verificador no menciona queda como lo dio el lente: sólo menciona lo que junta, cambia o descarta, y con un solo hallazgo
+   `text`, `path` y `line` son opcionales (sin ellos quedan los del lente; el archivo y la línea le llegan por separado, y si repite el
+   archivo sin línea se conserva la del lente). Una respuesta vacía es válida: no había nada que juntar, cambiar ni descartar. Con la
+   ronda 1 de #149, 9 hallazgos de 5 lentes pasan a 3, ninguno `critical`. Usa el modelo de la fila `pr · verificador` de Perfiles; si está
+   vacía, el del Orquestador. Tiene el mismo plazo, los mismos reintentos y el mismo tope de tools que un lente. **Nada que falle en el
+   verificador frena la ronda**: un modelo que no está o no tiene autenticación (se resuelve recién cuando hay hallazgos que verificar),
+   un error del proveedor, el plazo, una respuesta cortada por el tope de tokens o una con ítems que no corresponden a ningún hallazgo.
+   La ronda sigue con los hallazgos como los dieron los lentes, y el comentario, el cuerpo del PR y un aviso dicen «sin verificar» y por
+   qué. Sin hallazgos de los lentes no se lo llama. Los comentarios de personas no pasan por él. La ronda guarda hasta 150 hallazgos de
+   los lentes, los más graves; si hay más, el comentario dice cuántos quedaron afuera.
 3. **Hallazgos.** Un formato único: severidad (`critical`, `high`, `medium`, `low` o `unknown`), texto, archivo y línea. Un `low` se
-   anota y no abre ronda. El criterio de severidad es el de `src/flow/severity.ts`, el mismo de Claude Review. Tras el verificador, un
+   anota y no abre ronda. El criterio de severidad es el de `src/flow/severity.ts`, el mismo de Claude Review: una frase de la
+   documentación o un comentario que describe comportamiento no pasa de `medium`, aunque hable de un merge o de seguridad; el tope no vale
+   para un secreto o un problema de seguridad en el texto (sigue siendo `critical`) ni para el markdown que ejecuta un agente (las skills
+   de `.claude/skills`, los prompts de los workflows), que no tiene tope. Tras el verificador, un
    hallazgo trae, si los juntaron, los lentes que lo vieron y, si le cambió la severidad, la que tenía y por qué.
 4. **Comentarios de personas.** En cada ronda cuentan como hallazgos los comentarios del PR de personas con permiso de escritura
    (`admin`, `maintain` o `write`): los generales, los que van en líneas del diff y el cuerpo de las reviews. La primera ronda lee

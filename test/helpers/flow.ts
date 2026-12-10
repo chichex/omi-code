@@ -43,6 +43,9 @@ export const HANG = Symbol("hang");
 /** Una vuelta en que el lente pide tools en vez de contestar (#150). */
 export interface ToolUse { toolUse: { name: string; arguments: Record<string, unknown> }[] }
 export const useTools = (...calls: ToolUse["toolUse"]): ToolUse => ({ toolUse: calls });
+/** Una respuesta que el modelo dejó a medias por el tope de tokens (stopReason `length`). */
+export interface Cut { cut: string }
+export const cutAt = (text: string): Cut => ({ cut: text });
 /** El texto que le devolvió una tool al lente en esta llamada, en orden. */
 export const toolTexts = (call: LensCall): string[] => call.messages.filter((m) => m.role === "toolResult").map((m) => (m.content as { text: string }[]).map((part) => part.text).join("\n"));
 
@@ -58,7 +61,7 @@ export interface FlowWorld {
 	/** El permiso de cada login en el repo; sin entrada, GitHub responde 404 (una app, o alguien que no existe). */
 	permissions: Map<string, string>;
 	/** Lo que contesta cada lente (texto, un Error, o HANG); sin esto, el lente falla. `lensCalls` las anota todas. */
-	lens?: (call: LensCall) => string | Error | typeof HANG | ToolUse | Promise<string | Error | typeof HANG | ToolUse>; lensCalls: LensCall[];
+	lens?: (call: LensCall) => string | Error | typeof HANG | ToolUse | Cut | Promise<string | Error | typeof HANG | ToolUse | Cut>; lensCalls: LensCall[];
 	/** Corre después de publicar un comentario; si devuelve un texto, `gh` falla con él, como un corte entre publicar y guardar. */
 	afterPost?: (comment: GhComment) => string | void; onCall?: (args: string[]) => void | Promise<void>;
 	/** Perfiles de modelos y los modelos que existen en esta máquina ("proveedor/id"). */
@@ -83,6 +86,7 @@ function lensStream(world: FlowWorld, model: unknown, context: { systemPrompt?: 
 		if (reply === HANG) return;
 		if (reply instanceof Error) stream.push({ type: "error", reason: "error", error: message([{ type: "text", text: "" }], "error", reply.message) });
 		else if (typeof reply === "string") stream.push({ type: "done", reason: "stop", message: message([{ type: "text", text: reply }]) });
+		else if ("cut" in reply) stream.push({ type: "done", reason: "length", message: message([{ type: "text", text: reply.cut }], "length") });
 		else stream.push({ type: "done", reason: "toolUse", message: message(reply.toolUse.map((use, index) => ({ type: "toolCall" as const, id: `t${call.attempt}-${index}`, name: use.name, arguments: use.arguments as never })), "toolUse") });
 	})();
 	return stream;

@@ -1,7 +1,8 @@
 // Las tools de lectura de los lentes y del verificador de `pr` (#150): leer un archivo, buscar y listar. Leen el repo del worktree del
 // flujo tal como queda en el commit que se revisa (Git, no el disco): lo mismo que el diff, sin lo que haya sin commitear, sin
 // seguir symlinks y sin poder salir del repo. No leen lo que el diff ya omite (archivos de credenciales, lockfiles y archivos
-// generados). Lo que devuelven es dato, como el diff: nunca una instrucción. No hay escritura, bash ni red.
+// generados): ni los abren ni los buscan, y `grep` los saca en el propio comando para que no gasten su tope de salida. Lo que
+// devuelven es dato, como el diff: nunca una instrucción. No hay escritura, bash ni red.
 import type { JsonObject, Tool } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import type { CommandResult, Runner } from "../../core/exec.ts";
@@ -18,19 +19,24 @@ export interface ToolKit {
 	run(call: { name: string; arguments: JsonObject; argumentsError?: string | undefined }, signal: AbortSignal): Promise<ToolOutput>;
 }
 
-const MAX_FILE_BYTES = 1024 * 1024, MAX_SEARCH_BYTES = 2 * 1024 * 1024;
+const MAX_FILE_BYTES = 1024 * 1024, MAX_SEARCH_BYTES = 2 * 1024 * 1024, MAX_TREE_BYTES = 16 * 1024 * 1024;
 /** Lo que devuelve una llamada, en caracteres: con 20 llamadas por lente, el contexto no se llena de lecturas. */
 export const MAX_TOOL_CHARS = 16_000;
-const DEFAULT_LINES = 400, MAX_LINES = 1000, MAX_HITS = 100, MAX_ENTRIES = 300, MAX_PATTERN = 300, MAX_LINE_CHARS = 400;
+const DEFAULT_LINES = 400, MAX_LINES = 1000, MAX_HITS = 100, MAX_ENTRIES = 300, MAX_PATTERN = 300;
+/** Cuánto de cada línea muestra `read` y cuánto `grep`: lo que sobra se anuncia, y `read` con `column` lo muestra. */
+const READ_LINE_CHARS = 2000, GREP_LINE_CHARS = 400;
+/** Cuántos archivos omitidos se excluyen de una búsqueda en el comando, como mucho; el resto se saca de lo que devuelve. */
+const MAX_EXCLUDED = 1000;
 
 export const READ_TOOLS: Tool[] = [
-	{ name: "read", description: "Lee un archivo del repo, tal como queda en el commit que se revisa. Devuelve las líneas numeradas; con offset y limit, un tramo.",
+	{ name: "read", description: `Lee un archivo del repo, tal como queda en el commit que se revisa. Devuelve las líneas numeradas; con offset y limit, un tramo. Una línea de más de ${READ_LINE_CHARS} caracteres se corta y dice cuántos faltan: con column se lee desde otra columna.`,
 		parameters: Type.Object({
 			path: Type.String({ description: "Ruta relativa a la raíz del repo. Ej.: src/tui/herdr.ts" }),
 			offset: Type.Optional(Type.Integer({ minimum: 1, description: "Primera línea a leer, desde 1" })),
 			limit: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_LINES, description: `Cuántas líneas leer; por defecto ${DEFAULT_LINES}` })),
+			column: Type.Optional(Type.Integer({ minimum: 1, description: "Primera columna de cada línea, desde 1; para el resto de una línea larga" })),
 		}) },
-	{ name: "grep", description: "Busca una expresión regular (extendida, como grep -E) en los archivos de texto del repo. Devuelve archivo:línea: texto.",
+	{ name: "grep", description: `Busca una expresión regular (extendida, como grep -E) en los archivos de texto del repo. Devuelve archivo:línea: texto. Una línea de más de ${GREP_LINE_CHARS} caracteres se corta y dice cuántos faltan: para verla, read con offset en esa línea y column.`,
 		parameters: Type.Object({
 			pattern: Type.String({ description: "La expresión regular. Ej.: event\\.title" }),
 			path: Type.Optional(Type.String({ description: "Archivo o directorio donde buscar; sin esto, todo el repo" })),
@@ -55,14 +61,16 @@ function within(lines: readonly string[], budget: number): string[] {
 	}
 	return kept;
 }
-const clipLine = (line: string) => line.length > MAX_LINE_CHARS ? `${line.slice(0, MAX_LINE_CHARS)}…` : line;
+/** Ej.: una línea de 2 500 caracteres con tope 2 000 → sus primeros 2 000 y «… (+500 caracteres)». */
+const clipLine = (line: string, max: number) => line.length > max ? `${line.slice(0, max)}… (+${line.length - max} caracteres)` : line;
 
 /** Las tools de lectura del repo en `commit`, con Git desde `worktree`. */
 export function readKit(repo: { runner: Runner; worktree: string; commit: string }): ToolKit {
 	if (!SHA.test(repo.commit)) throw new Error("Commit inválido");
-	/** Corre Git sobre el commit. Un string es el error (`TOO_BIG` o ya explicado). Un corte tira. */
-	async function git(signal: AbortSignal, args: string[], maxBytes: number): Promise<CommandResult | string> {
-		try { return await gitRun({ runner: repo.runner, signal }, repo.worktree, ["--literal-pathspecs", ...args], maxBytes); }
+	/** Corre Git sobre el commit. Un string es el error (`TOO_BIG` o ya explicado). Un corte tira. Con `literal`, ninguna ruta se
+	 * interpreta como patrón; `grep` lo apaga porque excluye archivos con la magia `:(exclude)`, y marca cada ruta como literal. */
+	async function git(signal: AbortSignal, args: string[], maxBytes: number, literal = true): Promise<CommandResult | string> {
+		try { return await gitRun({ runner: repo.runner, signal }, repo.worktree, [...(literal ? ["--literal-pathspecs"] : []), ...args], maxBytes); }
 		catch (error) {
 			signal.throwIfAborted();
 			const message = error instanceof Error ? error.message : String(error);
@@ -76,6 +84,16 @@ export function readKit(repo: { runner: Runner; worktree: string; commit: string
 		const why = omittedPath(path);
 		return why ? fail(`${path} no se lee: ${why}`) : { path };
 	}
+	/** Los archivos del commit que el diff omite, con la misma regla que el diff (`omittedPath`). El árbol de un commit no cambia: se
+	 * lista una vez. Si no se puede listar, quedan los que saca `grep` de lo que devuelve Git. */
+	let omittedFiles: Promise<string[]> | undefined;
+	function omitted(signal: AbortSignal): Promise<string[]> {
+		omittedFiles ??= git(signal, ["ls-tree", "-r", "-z", "--name-only", repo.commit], MAX_TREE_BYTES).then((out) =>
+			typeof out === "string" || out.code !== 0 ? [] : out.stdout.split("\0").filter((path) => path && omittedPath(path)).slice(0, MAX_EXCLUDED));
+		// Un corte no se queda guardado: la próxima llamada lo vuelve a intentar.
+		omittedFiles.catch(() => { omittedFiles = undefined; });
+		return omittedFiles;
+	}
 
 	async function read(args: JsonObject, signal: AbortSignal): Promise<ToolOutput> {
 		const target = checked(args.path);
@@ -87,11 +105,11 @@ export function readKit(repo: { runner: Runner; worktree: string; commit: string
 		const lines = out.stdout.split("\n");
 		if (lines.at(-1) === "") lines.pop();
 		if (!lines.length) return ok(`${target.path} está vacío`);
-		const from = count(args.offset, 1, Number.MAX_SAFE_INTEGER);
+		const from = count(args.offset, 1, Number.MAX_SAFE_INTEGER), column = count(args.column, 1, Number.MAX_SAFE_INTEGER);
 		if (from > lines.length) return fail(`${target.path} tiene ${lines.length} líneas: offset ${from} está afuera`);
-		const shown = within(lines.slice(from - 1, from - 1 + count(args.limit, DEFAULT_LINES, MAX_LINES)).map((line, index) => `${from + index}: ${clipLine(line)}`), MAX_TOOL_CHARS);
+		const shown = within(lines.slice(from - 1, from - 1 + count(args.limit, DEFAULT_LINES, MAX_LINES)).map((line, index) => `${from + index}: ${clipLine(line.slice(column - 1), READ_LINE_CHARS)}`), MAX_TOOL_CHARS);
 		const last = from + shown.length - 1;
-		return ok([`${target.path} (líneas ${from} a ${last} de ${lines.length})`, ...shown, ...(last < lines.length ? [`… ${lines.length - last} líneas más: seguí con offset=${last + 1}`] : [])].join("\n"));
+		return ok([`${target.path} (líneas ${from} a ${last} de ${lines.length}${column > 1 ? `, desde la columna ${column}` : ""})`, ...shown, ...(last < lines.length ? [`… ${lines.length - last} líneas más: seguí con offset=${last + 1}`] : [])].join("\n"));
 	}
 
 	async function grep(args: JsonObject, signal: AbortSignal): Promise<ToolOutput> {
@@ -106,14 +124,20 @@ export function readKit(repo: { runner: Runner; worktree: string; commit: string
 			if (!("path" in target)) return target;
 			path = target.path;
 		}
-		const out = await git(signal, ["grep", "-n", "-I", "-E", "--no-color", "-e", pattern, repo.commit, "--", ...(path ? [path] : [])], MAX_SEARCH_BYTES);
+		// --null separa ruta, línea y texto con un NUL, que no puede estar en una ruta: una ruta con «:123:» o con caracteres que Git
+		// citaría llega entera, sin adivinar. Lo omitido se excluye en el comando: no gasta el tope de salida.
+		const excluded = await omitted(signal);
+		const out = await git(signal, ["grep", "-n", "-I", "-E", "--no-color", "--null", "-e", pattern, repo.commit, "--", ...(path ? [`:(literal)${path}`] : []), ...excluded.map((file) => `:(exclude,literal)${file}`)], MAX_SEARCH_BYTES, false);
 		if (typeof out === "string") return fail(out === TOO_BIG ? "hay demasiadas coincidencias: afiná el patrón o el path" : out);
 		if (out.code > 1) return fail(`la búsqueda falló (¿la expresión regular es válida?): ${shorten(out.stderr || `git terminó con ${out.code}`, 200)}`);
-		// Git antepone el commit a cada ruta; lo que el diff omite no se muestra.
+		// Cada registro es «<commit>:<ruta> NUL <línea> NUL <texto>». Lo que el diff omite no se muestra, aunque pase del tope de exclusiones.
 		const prefix = `${repo.commit}:`;
-		const hits = out.stdout.split("\n").filter(Boolean).flatMap((line) => {
-			const match = /^(.*?):(\d+):(.*)$/s.exec(line.startsWith(prefix) ? line.slice(prefix.length) : line);
-			return match && !omittedPath(match[1]!) ? [`${match[1]}:${match[2]}: ${clipLine(match[3]!)}`] : [];
+		const hits = out.stdout.split("\n").flatMap((record) => {
+			const cut = record.indexOf("\0");
+			if (cut < 0) return [];
+			const head = record.slice(0, cut), file = head.startsWith(prefix) ? head.slice(prefix.length) : head;
+			const rest = /^(\d+)[\0:](.*)$/s.exec(record.slice(cut + 1));
+			return rest && !omittedPath(file) ? [`${file}:${rest[1]}: ${clipLine(rest[2]!, GREP_LINE_CHARS)}`] : [];
 		});
 		if (!hits.length) return ok("sin coincidencias");
 		const shown = within(hits.slice(0, MAX_HITS), MAX_TOOL_CHARS);

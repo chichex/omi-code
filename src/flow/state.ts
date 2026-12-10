@@ -37,7 +37,7 @@ const FindingSchema = Type.Object({
 	outcome: Type.Optional(Type.Object({ fixed: Type.Boolean(), note: Text(2000) }, { additionalProperties: false })),
 	replied: Type.Optional(Type.Literal(true)), resolved: Type.Optional(Type.Literal(true)),
 }, { additionalProperties: false });
-/** Lo que el verificador (#150) descartó de la ronda: lo que no pudo sostener con el material, con su motivo. No abre ronda. */
+/** Lo que el verificador (#150) descartó de la ronda: lo que el material contradice, con su motivo. No abre ronda. */
 const DiscardedSchema = Type.Object({
 	lenses: Type.Array(Text(80), { minItems: 1, maxItems: 20 }), severity: Severity, text: Text(4000),
 	path: Type.Optional(Text(4096)), line: Type.Optional(Type.Integer({ minimum: 1 })), reason: Text(500),

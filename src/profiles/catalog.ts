@@ -13,8 +13,8 @@ export const IMPLEMENTER_ROW: ProfileRowDef = { key: "implementer", label: "Impl
  * celda, el lente usa el modelo del Orquestador. */
 export const PR_LENSES = ["consistency", "quality", "breaking_changes", "best_practices", "security"] as const;
 export const PR_LENS_ROWS: readonly ProfileRowDef[] = PR_LENSES.map((lens) => ({ key: `pr.${lens}`, label: `pr · ${lens}` }));
-/** El verificador de las rondas de `pr` (#150): junta los hallazgos repetidos de los lentes, revisa su severidad y descarta lo que no
- * sostiene. Fila nueva: no viene de ninguna vieja (no es un lente) y, vacía, usa el modelo del Orquestador. */
+/** El verificador de las rondas de `pr` (#150): junta los hallazgos repetidos de los lentes, revisa su severidad y descarta lo que el
+ * material contradice. Fila nueva: no viene de ninguna vieja (no es un lente) y, vacía, usa el modelo del Orquestador. */
 export const PR_VERIFIER_ROW: ProfileRowDef = { key: "pr.verificador", label: "pr · verificador" };
 /** Cada fila nueva de OMI Flow toma su valor de la vieja equivalente, así no hay que volver a elegir. Una vieja puede alimentar a
  * varias nuevas: se copia a todas de una vez y recién después se borra, así ninguna se queda sin su valor. Se mueve una sola vez:

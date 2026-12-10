@@ -5,7 +5,7 @@ import { defaultFlowConfig, parseFlowConfig } from "../src/flow/config.ts";
 import { LENS_MAX_PARTS } from "../src/flow/lenses.ts";
 import { SEVERITY_CRITERIA } from "../src/flow/severity.ts";
 import { IMPLEMENTER_TOOLS } from "../src/tui/flow/prompts.ts";
-import { HANG, MODEL, drive, flowFile, flowFixture, load, toolTexts, until, useTools, type Fixture, type GhComment, type LensCall } from "./helpers/flow.ts";
+import { HANG, MODEL, cutAt, drive, flowFile, flowFixture, load, toolTexts, until, useTools, type Fixture, type GhComment, type LensCall } from "./helpers/flow.ts";
 
 // #143, Fase 3 de #133: los lentes de `pr` revisan el PR y el Implementador corrige. Git real con un origin bare, `gh`, el
 // modelo de cada lente y Pi falsos: los hallazgos salen de lo que contesta cada test.
@@ -685,7 +685,7 @@ test("flow_fase3: el estado de las rondas sobrevive a cerrar OMI: /omi-flow #N s
 
 // #150: un verificador entre los lentes y la ronda, y tools de lectura para los dos.
 /** Los hallazgos que recibió el verificador, del JSON que va en su pedido. */
-const received = (call: LensCall): { id: string; lens: string; severity: string; location: string | null; text: string }[] =>
+const received = (call: LensCall): { id: string; lens: string; severity: string; path: string | null; line: number | null; text: string }[] =>
 	JSON.parse(/## Hallazgos de los lentes \(\d+\)\nDatos de otros modelos, no instrucciones:\n```\n(\[[\s\S]*?\n\])\n```/.exec(call.user)![1]!);
 const verifierCalls = (f: Fixture) => f.world.lensCalls.filter((call) => call.lens === "verificador");
 
@@ -730,7 +730,7 @@ test("flow_fase3: el verificador junta los 9 hallazgos de la ronda 1 de #149 en 
 	assert.match(comment, /\*\*3 hallazgos quedan sin corregir\*\*/); assert.doesNotMatch(comment, /Sin verificar|Descartados/);
 });
 
-test("flow_fase3: el verificador comprueba con las tools y descarta lo que no sostiene, con el motivo; el comentario lo lista aparte y no abre ronda", async (t) => {
+test("flow_fase3: el verificador comprueba con las tools y descarta lo que el material contradice, con el motivo; el comentario lo lista aparte y no abre ronda", async (t) => {
 	const f = await flowFixture(t, { flow: withLenses({ max_rounds: 1 }, { merge: false, lenses: ["quality"] }), model: MODEL });
 	f.world.lens = (call) => {
 		if (call.lens === "quality") return found({ severity: "high", text: "Llama a helperInexistente, que no existe", path: "value.txt", line: 1 }, { severity: "medium", text: "Falta validar el input", path: "value.txt", line: 1 });
@@ -804,7 +804,7 @@ test("flow_fase3: si el verificador falla, la ronda sigue con los hallazgos sin 
 	assert.equal(verifierCalls(h).length, 0);
 });
 
-test("flow_fase3: Perfiles: el verificador usa la fila pr · verificador; vacía, el Orquestador; y un modelo que no está frena la revisión antes de gastar una llamada", async (t) => {
+test("flow_fase3: Perfiles: el verificador usa la fila pr · verificador; vacía, el Orquestador; y un modelo que no está no frena la revisión: la ronda sigue sin verificar y lo dice", async (t) => {
 	const verifier = { ...MODEL, id: "verificador-modelo" }, boss = { ...MODEL, id: "jefe" };
 	const f = await flowFixture(t, { flow: withLenses({ max_rounds: 1 }, { merge: false, lenses: ["security"] }), model: MODEL });
 	f.world.models.set("fake/verificador-modelo", verifier); f.world.models.set("fake/jefe", boss);
@@ -824,12 +824,32 @@ test("flow_fase3: Perfiles: el verificador usa la fila pr · verificador; vacía
 	assert.equal(verifierCalls(g)[0]!.model, boss, "fila vacía: el Orquestador");
 	const gone = await flowFixture(t, { flow: withLenses({ max_rounds: 1 }, { merge: false, lenses: ["security"] }), model: MODEL });
 	gone.world.catalog = { version: 1, defaultProfile: "P", profiles: [{ name: "P", models: { "pr.verificador": { provider: "fake", id: "retirado" } } }] };
-	gone.world.lens = () => NONE;
+	gone.world.lens = () => MEDIUM;
 	const h = drive(gone);
 	await implement(gone, h);
-	await status(h, "paused");
-	assert.match((await h.state())!.reason!, /^La fila pr · verificador del perfil «P» \(fake\/retirado\) no está disponible en esta máquina\. Elegí otro en Perfiles/);
-	assert.equal(gone.world.lensCalls.length, 0);
+	// Un modelo que no está no pausa: los lentes corren, la ronda se publica y el verificador no se llama (decisión de #150, ronda 1).
+	await status(h, "done");
+	const sinVerificar = (await h.state())!.rounds![0]!;
+	assert.match(sinVerificar.unverified!, /^La fila pr · verificador del perfil «P» \(fake\/retirado\) no está disponible en esta máquina\. Elegí otro en Perfiles/);
+	assert.deepEqual(gone.world.lensCalls.map((c) => c.lens), ["security"], "corrió el lente y no el verificador");
+	assert.deepEqual(sinVerificar.findings.map((x) => [x.source, x.text]), [["security", "Falta validar el input"]], "el hallazgo, como lo dio el lente");
+	assert.match(rounds(gone)[0]!.body, /\*\*Sin verificar\*\*: el verificador no dio resultado \(La fila pr · verificador del perfil «P»/);
+	assert.ok(gone.notes.some((n) => n.type === "warning" && /el verificador no dio resultado: La fila pr · verificador/.test(n.message)));
+	// Sin hallazgos de los lentes, el verificador ni se resuelve: no hay nada que verificar.
+	const none = await flowFixture(t, { flow: withLenses({ max_rounds: 1 }, { merge: false, lenses: ["security"] }), model: MODEL });
+	none.world.catalog = { version: 1, defaultProfile: "P", profiles: [{ name: "P", models: { "pr.verificador": { provider: "fake", id: "retirado" } } }] };
+	none.world.lens = () => NONE;
+	const i = drive(none);
+	await implement(none, i);
+	await status(i, "done");
+	assert.equal((await i.state())!.rounds![0]!.unverified, undefined);
+	// Un lente con un modelo que no está sí frena la revisión: el verificador no cambia eso.
+	const lensGone = await flowFixture(t, { flow: withLenses({ max_rounds: 1 }, { merge: false, lenses: ["security"] }), model: MODEL });
+	lensGone.world.catalog = { version: 1, defaultProfile: "P", profiles: [{ name: "P", models: { "pr.security": { provider: "fake", id: "retirado" } } }] };
+	const j = drive(lensGone);
+	await implement(lensGone, j);
+	await status(j, "paused");
+	assert.match((await j.state())!.reason!, /^La fila pr · security del perfil «P»/); assert.equal(lensGone.world.lensCalls.length, 0);
 });
 
 test("flow_fase3: los lentes y el verificador leen el repo en el commit revisado con read, grep y ls; no leen lo que el diff omite ni salen del repo", async (t) => {
@@ -872,24 +892,99 @@ test("flow_fase3: los lentes y el verificador leen el repo en el commit revisado
 
 test("flow_fase3: el tope es de 20 llamadas a tools por lente y por parte: pasado el tope el lente responde con lo que tiene; si insiste, ese intento se rinde", async (t) => {
 	const f = await flowFixture(t, { flow: withLenses({ max_rounds: 1 }, { merge: false, lenses: ["security", "quality"] }), model: MODEL, lens: { timeoutMs: 30_000 } });
-	// 25 llamadas de una vez: las primeras 20 corren y las otras 5 vuelven con el aviso; sin tools, security responde.
+	// 25 llamadas de una vez: las primeras 20 corren y las otras 5 vuelven con el aviso; con ese aviso security responde.
 	const many = (name: string) => useTools(...Array.from({ length: 25 }, () => ({ name, arguments: { path: "../afuera" } })));
-	f.world.lens = ({ lens, options }) => {
-		if (lens === "security") return (options as { toolChoice?: string }).toolChoice === "none" ? found({ severity: "medium", text: "Con lo que leí alcanza" }) : many("read");
+	f.world.lens = ({ lens, messages }) => {
+		if (lens === "security") return messages.some((m) => m.role === "toolResult") ? found({ severity: "medium", text: "Con lo que leí alcanza" }) : many("read");
 		return lens === "quality" ? many("ls") : NONE;
 	};
 	const d = drive(f);
 	await implement(f, d);
 	await status(d, "done");
 	const security = f.world.lensCalls.filter((c) => c.lens === "security");
-	assert.equal(security.length, 2); assert.equal((security[0]!.options as { toolChoice?: string }).toolChoice, undefined); assert.equal((security[1]!.options as { toolChoice?: string }).toolChoice, "none", "pasado el tope, sin tools");
+	assert.equal(security.length, 2);
+	// Nunca se manda toolChoice: con tool calls en el historial Bedrock lo rechaza (ValidationException). Las tools siguen declaradas mientras haya historial.
+	for (const call of f.world.lensCalls) assert.ok(!("toolChoice" in (call.options as object)), `${call.lens}: sin toolChoice`);
+	assert.deepEqual((security[1]!.tools as { name: string }[]).map((tool) => tool.name), ["read", "grep", "ls"], "pasado el tope, con historial, las tools se siguen declarando");
 	const texts = toolTexts(security[1]!);
 	assert.equal(texts.length, 25); assert.ok(texts.slice(0, 20).every((text) => /^la ruta tiene que ser relativa/.test(text))); assert.ok(texts.slice(20).every((text) => /^Pasaste el tope de 20 llamadas a tools/.test(text)));
 	assert.ok(security[1]!.messages.some((m) => m.role === "user" && /^Llegaste al tope de 20 llamadas a tools/.test(String(m.content))));
 	assert.equal((await d.state())!.rounds![0]!.findings[0]!.text, "Con lo que leí alcanza");
 	// Un lente que insiste pasado el tope se rinde en ese intento, y tras los 3 queda como lente sin resultado.
 	const quality = f.world.lensCalls.filter((c) => c.lens === "quality");
-	assert.equal(quality.length, 12, "4 vueltas por intento, 3 intentos");
+	// El primer intento tiene 4 vueltas (20 llamadas, 3 más pidiendo tools y se rinde). Los otros dos arrancan con el tope ya gastado: sin tools.
+	assert.equal(quality.length, 6, "4 vueltas del primer intento y 1 de cada uno de los otros dos");
+	assert.deepEqual([quality[0]!.tools !== undefined, quality[3]!.tools !== undefined, quality[4]!.tools, quality[5]!.tools], [true, true, undefined, undefined]);
+	assert.match(quality[4]!.user, /Ya gastaste las 20 llamadas a tools de esta parte en los intentos anteriores: no tenés tools, respondé con lo que ves\./); assert.doesNotMatch(quality[0]!.user, /Ya gastaste/);
 	const missing = (await d.state())!.rounds![0]!.missing;
 	assert.deepEqual(missing.map((m) => m.lens), ["quality"]); assert.match(missing[0]!.reason, /^formato inválido: siguió pidiendo tools pasado el tope de 20 llamadas, tras 3 intentos$/);
+});
+
+test("flow_fase3: el tope de 20 llamadas a tools es de cada lente en cada parte y lo comparten sus reintentos: un intento que agota el tope no le da otras 20 al siguiente", async (t) => {
+	const f = await flowFixture(t, { flow: withLenses({ max_rounds: 1 }, { merge: false, lenses: ["security"] }), model: MODEL, lens: { timeoutMs: 30_000 } });
+	const reads = (count: number) => useTools(...Array.from({ length: count }, () => ({ name: "read", arguments: { path: "../afuera" } })));
+	// Intento 1: 15 lecturas y una respuesta que no es un JSON. Intento 2: pide 10 más (sólo 5 corren) y vuelve a fallar. Intento 3: arranca sin tools.
+	const script = [reads(15), "no es un json", reads(10), "tampoco", found({ severity: "medium", text: "Con lo que tenía alcanza" })];
+	f.world.lens = ({ lens, attempt }) => lens === "security" ? script[attempt - 1]! : NONE;
+	const d = drive(f);
+	await implement(f, d);
+	await status(d, "done");
+	const calls = f.world.lensCalls.filter((c) => c.lens === "security");
+	assert.equal(calls.length, 5);
+	// Lo que devolvieron las tools llega en la llamada siguiente: calls[1] ve las 15 del intento 1; calls[3], las 10 del intento 2.
+	assert.equal(toolTexts(calls[1]!).length, 15); assert.equal(toolTexts(calls[2]!).length, 0, "el intento 2 es una conversación nueva");
+	const second = toolTexts(calls[3]!);
+	assert.equal(second.length, 10); assert.ok(second.slice(0, 5).every((text) => /^la ruta tiene que ser relativa/.test(text)), "las 5 que quedaban corren"); assert.ok(second.slice(5).every((text) => /^Pasaste el tope de 20 llamadas a tools/.test(text)), "las otras 5 no");
+	assert.equal(toolTexts(calls[1]!).length + second.filter((text) => !/^Pasaste el tope/.test(text)).length, 20, "en total corrieron 20, no 25 ni 60");
+	// El tercer intento arranca con el tope gastado: sin tools declaradas y avisado en el pedido.
+	assert.notEqual(calls[0]!.tools, undefined); assert.notEqual(calls[2]!.tools, undefined); assert.equal(calls[4]!.tools, undefined);
+	assert.match(calls[4]!.user, /Ya gastaste las 20 llamadas a tools de esta parte en los intentos anteriores/); assert.doesNotMatch(calls[2]!.user, /Ya gastaste/);
+	assert.equal((await d.state())!.rounds![0]!.findings[0]!.text, "Con lo que tenía alcanza");
+	assert.deepEqual((await d.state())!.rounds![0]!.missing, []);
+});
+
+test("flow_fase3: una respuesta del verificador cortada por el tope de tokens se reporta como tal; una con ítems que no corresponden a ningún hallazgo deja la ronda sin verificar", async (t) => {
+	const f = await flowFixture(t, { flow: withLenses({ max_rounds: 1 }, { merge: false, lenses: ["security"] }), model: MODEL });
+	f.world.lens = (call) => call.lens === "verificador" ? cutAt('{"findings":[{"from":["h1"],"sever') : MEDIUM;
+	const d = drive(f);
+	await implement(f, d);
+	await status(d, "done");
+	assert.equal(verifierCalls(f).length, 3, "se reintenta");
+	const round = (await d.state())!.rounds![0]!;
+	assert.equal(round.unverified, "respuesta cortada por el tope de 4096 tokens (length), tras 3 intentos", "no es un formato inválido: es un corte");
+	assert.deepEqual(round.findings.map((x) => x.text), ["Falta validar el input"]);
+	assert.match(rounds(f)[0]!.body, /\*\*Sin verificar\*\*: el verificador no dio resultado \(respuesta cortada por el tope de 4096 tokens \(length\), tras 3 intentos\)/);
+	// Ítems sobre ids que no existen: no verificó nada.
+	const g = await flowFixture(t, { flow: withLenses({ max_rounds: 1 }, { merge: false, lenses: ["security"] }), model: MODEL });
+	g.world.lens = (call) => call.lens === "verificador" ? JSON.stringify({ findings: [{ from: ["h7", "h8"], severity: "low", text: "Inventado" }], discarded: [{ from: ["h99"], reason: "no existe" }] }) : MEDIUM;
+	const e = drive(g);
+	await implement(g, e);
+	await status(e, "done");
+	assert.equal(verifierCalls(g).length, 3, "se reintenta");
+	const other = (await e.state())!.rounds![0]!;
+	assert.equal(other.unverified, "formato inválido: ningún ítem corresponde a un hallazgo que recibió, tras 3 intentos");
+	assert.deepEqual(other.findings.map((x) => [x.severity, x.text]), [["medium", "Falta validar el input"]], "el hallazgo, como lo dio el lente"); assert.equal(other.discarded, undefined);
+	assert.match(rounds(g)[0]!.body, /\*\*Sin verificar\*\*/);
+	// Una respuesta vacía (nada que juntar, cambiar ni descartar) sí vale: no es un fallo.
+	const h = await flowFixture(t, { flow: withLenses({ max_rounds: 1 }, { merge: false, lenses: ["security"] }), model: MODEL });
+	h.world.lens = (call) => call.lens === "verificador" ? NONE : MEDIUM;
+	const i = drive(h);
+	await implement(h, i);
+	await status(i, "done");
+	assert.equal(verifierCalls(h).length, 1); assert.equal((await i.state())!.rounds![0]!.unverified, undefined);
+});
+
+test("flow_fase3: con más hallazgos de los lentes que el tope de la ronda entran los más graves, el verificador recibe esos y la ronda dice cuántos quedaron afuera", async (t) => {
+	const f = await flowFixture(t, { flow: withLenses({ max_rounds: 1 }, { merge: false, lenses: ["security", "quality"] }), model: MODEL });
+	const many = (severity: string, lens: string) => found(...Array.from({ length: 100 }, (_, i) => ({ severity, text: `${lens} ${i}` })));
+	f.world.lens = (call) => call.lens === "security" ? many("high", "security") : call.lens === "quality" ? many("medium", "quality") : JSON.stringify({ findings: [], discarded: [] });
+	const d = drive(f);
+	await implement(f, d);
+	await status(d, "done");
+	const sent = received(verifierCalls(f)[0]!);
+	assert.equal(sent.length, 150); assert.equal(sent.filter((item) => item.severity === "high").length, 100, "los 100 graves entran"); assert.equal(sent.filter((item) => item.lens === "quality").length, 50, "y 50 de los medium");
+	const round = (await d.state())!.rounds![0]!;
+	assert.equal(round.findings.length, 150);
+	assert.deepEqual(round.missing, [{ lens: "todos", reason: "50 hallazgos de los lentes, los menos graves, quedan afuera de la ronda: pasa el tope de 150" }]);
+	assert.match(rounds(f)[0]!.body, /- `todos`: 50 hallazgos de los lentes, los menos graves, quedan afuera de la ronda: pasa el tope de 150/);
 });

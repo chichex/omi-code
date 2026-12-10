@@ -35,6 +35,12 @@ export function discardedLine(item: Discarded): string {
 	const place = where(item);
 	return `- **${item.severity}** · ${seenBy(item.lenses)}${place ? ` · ${code(place)}` : ""} — ${publishable(item.text, 300)} · **descartado**: ${publishable(item.reason, 300)}`;
 }
+/** Cuánto de lo descartado entra, como mucho, en el comentario de la ronda y en el cuerpo del PR: el mismo tope (hasta `MAX_LISTED`
+ * ítems y estos caracteres) en los dos, así el cuerpo nunca muestra más de lo que muestra el comentario. */
+export const DISCARDED_BUDGET = 8_000;
+/** Lo descartado como lista, en a lo sumo `budget` caracteres (nunca más que `DISCARDED_BUDGET`); si no entra todo, la última dice cuánto falta. */
+export const discardedList = (items: readonly Discarded[], budget = DISCARDED_BUDGET): string[] =>
+	fit(items.map(discardedLine), Math.min(budget, DISCARDED_BUDGET), (left) => `- … y ${left} más`, MAX_LISTED);
 /** Hasta `max` líneas que entran en `budget` caracteres, contando el salto de cada una. Si no entran todas, la última dice
  * cuántas quedaron afuera: `more(n)`, que siempre entra. Ej.: 200 hallazgos largos → los que entran y «- … y 170 más». */
 export function fit(lines: readonly string[], budget: number, more: (left: number) => string, max = Number.POSITIVE_INFINITY): string[] {
@@ -66,7 +72,7 @@ export function roundComment(round: Round, max: number): string {
 				: `**${plural(opening.length, "hallazgo abre", "hallazgos abren")} ronda**: el Implementador ${opening.length === 1 ? "lo corrige" : "los corrige"}.`, ...listed(opening, 32_000), ""]
 			: ["No hay hallazgos que abran ronda.", ""]),
 		...(noted.length ? ["**Anotados** (no abren ronda):", ...listed(noted, 12_000), ""] : []),
-		...(dropped.length ? ["**Descartados por el verificador** (no abren ronda):", ...fit(dropped.map(discardedLine), 8_000, (left) => `- … y ${left} más`, MAX_LISTED), ""] : []),
+		...(dropped.length ? ["**Descartados por el verificador** (no abren ronda):", ...discardedList(dropped), ""] : []),
 		...(round.missing.length ? ["**Lentes sin resultado** (no frenan la revisión):", ...fit(round.missing.map((miss) => `- ${code(miss.lens)}: ${publishable(miss.reason, 300)}`), 6_000, (left) => `- … y ${left} más`), ""] : []),
 		"<sub>Revisión de OMI Flow, con los lentes de `pr`.</sub>",
 	].join("\n");

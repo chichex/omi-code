@@ -3,7 +3,7 @@
 // la revisa antes de publicar y puede traer credenciales. Con las rondas de revisión de `pr` (#143), el cuerpo las suma.
 import { opensRound, redact } from "./findings.ts";
 import { cell, code, prose, text } from "./markdown.ts";
-import { discardedLine, findingLine, fit, GITHUB_TEXT_LIMIT, publishable } from "./review-comment.ts";
+import { discardedList, findingLine, fit, GITHUB_TEXT_LIMIT, publishable } from "./review-comment.ts";
 import type { Finding, FlowState, GateRun, Round } from "./state.ts";
 
 export const PR_MARKER = "<!-- omi-flow:pr -->";
@@ -29,7 +29,7 @@ function rounds(state: FlowState, budget: number): string[] {
 	if (!all.length) return [];
 	const share = Math.max(1000, Math.floor(budget / all.length) - 700);
 	return ["", "## Revisión", "Las rondas de los lentes de `pr` y lo que se hizo con cada hallazgo.", ...all.flatMap((round) => {
-		// Con descartados, la ronda reparte su parte: lo descartado ocupa un tercio.
+		// Con descartados, la ronda reparte su parte: lo descartado ocupa un tercio, y con el mismo tope que en el comentario de la ronda.
 		const dropped = round.discarded ?? [], side = dropped.length ? Math.floor(share / 3) : 0, more = (left: number) => `- … y ${left} más en el comentario de la ronda ${round.number}`;
 		return [
 			"", `### Ronda ${round.number} · ${code(round.commit.slice(0, 7))}${round.skipped ? " · la persona la salteó" : ""}`,
@@ -37,7 +37,7 @@ function rounds(state: FlowState, budget: number): string[] {
 			...(round.findings.length
 				? fit(round.findings.map((finding) => `${findingLine(finding)}${result(finding, round.fix)}`), share - side, more)
 				: [round.skipped ? "Sin revisar." : "Sin hallazgos."]),
-			...(dropped.length ? ["Descartados por el verificador (no abren ronda):", ...fit(dropped.map(discardedLine), side, more)] : []),
+			...(dropped.length ? ["Descartados por el verificador (no abren ronda):", ...discardedList(dropped, side)] : []),
 			...(round.missing.length ? [`Lentes sin resultado: ${[...new Set(round.missing.map((miss) => miss.lens))].map(code).join(", ")}.`] : []),
 			...(round.fix ? [`Corrección: ${code(round.fix.sha.slice(0, 7))} ${text(redact(round.fix.message))}`] : []),
 		];
