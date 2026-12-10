@@ -130,12 +130,15 @@ export async function callLens(ctx: Pick<ExtensionContext, "modelRegistry">, cal
 	return done.ok ? { ok: true, findings: done.value } : done;
 }
 
-/** Llama al verificador, con los mismos plazos, reintentos y tope de tools que un lente. `known`: los ids de los hallazgos que recibió;
- * una respuesta con ítems y ninguno de esos ids no vale. Devuelve lo que dijo o por qué no hubo resultado. */
+/** Llama al verificador, con los mismos plazos, reintentos y tope de tools que un lente. `known`: los ids de los hallazgos que recibió
+ * (ninguno, si sólo clasifica comentarios); una respuesta con ítems sobre hallazgos y ninguno de esos ids no vale. Devuelve lo que dijo (incluida
+ * la clase de cada comentario) o por qué no hubo resultado. */
 export async function callVerifier(ctx: Pick<ExtensionContext, "modelRegistry">, call: { model: LensModel; system: string; user: string; tools?: ToolKit | undefined; known: ReadonlySet<string> }, signal: AbortSignal, policy: LensPolicy): Promise<VerifierResult> {
 	const done = await attempts<Said>(ctx, { model: call.model, system: call.system, user: call.user, tools: call.tools, parse: (raw) => {
 		const reply = parseVerifierReply(raw, call.known);
-		return reply.ok ? { ok: true, value: { kept: reply.kept, dropped: reply.dropped } } : reply;
+		if (!reply.ok) return reply;
+		const { ok: _ok, ...said } = reply;
+		return { ok: true, value: said };
 	} }, signal, policy);
 	return done.ok ? { ok: true, ...done.value } : done;
 }

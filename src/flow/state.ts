@@ -37,6 +37,13 @@ const FindingSchema = Type.Object({
 	outcome: Type.Optional(Type.Object({ fixed: Type.Boolean(), note: Text(2000) }, { additionalProperties: false })),
 	replied: Type.Optional(Type.Literal(true)), resolved: Type.Optional(Type.Literal(true)),
 }, { additionalProperties: false });
+/** De qué es el comentario de una persona (#151): `pide` un cambio, `pregunta`, `informa` lo que ya pasó o `aprueba`. Lo clasifica el verificador. */
+const CommentClassSchema = Type.Union([Type.Literal("pide"), Type.Literal("pregunta"), Type.Literal("informa"), Type.Literal("aprueba")]);
+export type CommentClass = Static<typeof CommentClassSchema>;
+/** Un comentario que el verificador clasificó como que no pide nada (informa o aprueba): no es un hallazgo y nadie le contesta, pero la ronda
+ * lo lista con su autor, su link, un extracto (con los secretos tapados) y la clase, así un error del modelo se ve. */
+const UnaskedSchema = Type.Object({ key: Text(64), author: Text(100), class: CommentClassSchema, excerpt: Text(300), url: Text(400) }, { additionalProperties: false });
+export type Unasked = Static<typeof UnaskedSchema>;
 /** Lo que el verificador (#150) descartó de la ronda: lo que el material contradice, con su motivo. No abre ronda. */
 const DiscardedSchema = Type.Object({
 	lenses: Type.Array(Text(80), { minItems: 1, maxItems: 20 }), severity: Severity, text: Text(4000),
@@ -46,13 +53,15 @@ const DiscardedSchema = Type.Object({
  * `review` (la persona ya dijo que sí y los lentes corren), `found` (hallazgos guardados; falta publicar el comentario y decidir),
  * `fixing` (corrige el Implementador), `fixed` (hay commit; falta empujarlo), `pushed` (falta el cuerpo y las respuestas) y
  * `done`. `skipped`: la persona respondió No a «¿Reviso el PR?». `discarded`: lo que descartó el verificador; `unverified`: por qué
- * el verificador no dio resultado, y los hallazgos van como los dieron los lentes. */
+ * el verificador no dio resultado, y los hallazgos van como los dieron los lentes; `unasked`: cuántos comentarios de personas clasificó
+ * (#151) como que no piden nada (informan o aprueban), uno por uno: no son hallazgos y quedan en `handled`. */
 const RoundSchema = Type.Object({
 	number: Type.Integer({ minimum: 1 }), commit: Sha(),
 	stage: Type.Union([Type.Literal("review"), Type.Literal("found"), Type.Literal("fixing"), Type.Literal("fixed"), Type.Literal("pushed"), Type.Literal("done")]),
 	findings: Type.Array(FindingSchema, { maxItems: 500 }),
 	missing: Type.Array(Type.Object({ lens: Text(80), reason: Text(500) }, { additionalProperties: false }), { maxItems: 50 }),
 	discarded: Type.Optional(Type.Array(DiscardedSchema, { maxItems: 150 })), unverified: Type.Optional(Text(500)),
+	unasked: Type.Optional(Type.Array(UnaskedSchema, { maxItems: 200 })),
 	commented: Type.Optional(Type.Literal(true)), skipped: Type.Optional(Type.Literal(true)),
 	fix: Type.Optional(Type.Object({ sha: Sha(), message: Text(300), summary: Text(8000) }, { additionalProperties: false })),
 }, { additionalProperties: false });
@@ -93,6 +102,9 @@ const StateSchema = Type.Object({
 	rounds: Type.Optional(Type.Array(RoundSchema, { maxItems: 50 })),
 	/** Los comentarios de personas que ya entraron en una ronda (su `key`): no vuelven a contar. */
 	handled: Type.Optional(Type.Array(Text(64), { maxItems: 5000 })),
+	/** La clase que el verificador (#151) le dio a un comentario que todavía no entró en una ronda (lo que clasificó `merge`): la ronda siguiente
+	 * no lo vuelve a clasificar. Al entrar en una ronda, deja de estar acá. */
+	classified: Type.Optional(Type.Array(Type.Object({ key: Text(64), class: CommentClassSchema }, { additionalProperties: false }), { maxItems: 5000 })),
 	/** El merge del PR: el commit que dejó en main y cuándo. Lo recibe `ship`. */
 	merge: Type.Optional(Type.Object({ commit: Sha(), at: Text(64) }, { additionalProperties: false })),
 	/** Lo que la persona escribió para el flujo (Sí, con una indicación, o mientras corría) y el step que lo recibe. `round`: la ronda de `pr`
