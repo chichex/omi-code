@@ -51,6 +51,10 @@ export class FlowSession {
 	panel: FlowBusy | undefined;
 	/** Cuántas cosas piden el panel bajado: una pregunta de OMI que espera a la persona, o la pausa con Esc. */
 	private prompts = 0;
+	/** Se cumple cuando cierra la última: van de a una, así una no se abre encima de otra. */
+	private line: Promise<void> = Promise.resolve();
+	/** La clave de lo que OMI corre, para el reloj: suele ser `work`, salvo que su texto cambie solo (la espera del CI). */
+	private workKey: string | undefined;
 	/** Los intentos del Implementador, para el panel. Se leen del flow.json fijado al pasarle el turno, no en cada dibujo. */
 	private maxAttempts = 3;
 	/** Qué corre y desde cuándo (Date.now), para el reloj del panel. Una pregunta en el medio no lo reinicia. */
@@ -120,7 +124,7 @@ export class FlowSession {
 	/** Al abrir o retomar la sesión: un flujo que quedó corriendo en un OMI que se cerró pasa a pausado. */
 	async restore(ctx: ExtensionContext, source: "start" | "reload" | "tree"): Promise<void> {
 		this.controller.abort(); this.epoch++;
-		this.state = undefined; this.implementing = false; this.fenced = false; this.yielded = false; this.nudged = false; this.work = undefined; this.context = ctx;
+		this.state = undefined; this.implementing = false; this.fenced = false; this.yielded = false; this.nudged = false; this.work = undefined; this.workKey = undefined; this.context = ctx;
 		this.link.set(this.sessionId(ctx), undefined);
 		this.loadout.recall(ctx.sessionManager.getBranch(), source);
 		this.loadout.release();
@@ -145,7 +149,8 @@ export class FlowSession {
 		await this.leaveImplementer(ctx);
 		if (!this.state) return;
 		await this.save((s) => { if (s.status !== "done") { s.status = "paused"; s.reason = reason.slice(0, 4000); delete s.owner; } });
-		if (this.alive) ctx.ui.notify(`Flujo #${this.current().issue.number} pausado: ${terminalSafe(reason)}\nSeguí con /omi-flow · /omi-flow stop vuelve al repo principal.`, "warning");
+		// Pudo terminar justo antes: entonces no quedó pausado.
+		if (this.alive && this.current().status === "paused") ctx.ui.notify(`Flujo #${this.current().issue.number} pausado: ${terminalSafe(reason)}\nSeguí con /omi-flow · /omi-flow stop vuelve al repo principal.`, "warning");
 	}
 
 	/** El turno pasa al Implementador: sus tools, su modelo y nada más. */
@@ -176,20 +181,25 @@ export class FlowSession {
 		this.show(ctx);
 	}
 
-	/** Corre `run` con el panel bajado: una pregunta de OMI a la persona, o la pausa con Esc. Arranca cuando Pi ya sacó el
-	 * panel de su pila: si no, la pregunta queda anidada y el workspace y Herdr no ven su título. */
-	async withoutPanel<T>(ctx: ExtensionContext, run: () => Promise<T>): Promise<T> {
+	/** Corre `run` con el panel bajado: una pregunta de OMI a la persona, o la pausa con Esc. Van de a una y arrancan cuando
+	 * Pi ya sacó de su pila el panel y la anterior. Si no, la nueva queda anidada (el workspace y Herdr no ven su título) y le
+	 * saca el foco a la de abajo: el Enter de la indicación de c elegiría «Seguir» en una confirmación (#146).
+	 * restart: el flujo esperó la respuesta, así que el reloj de lo que sigue arranca de cero. */
+	async withoutPanel<T>(ctx: ExtensionContext, run: () => Promise<T>, restart = false): Promise<T> {
 		this.prompts++; this.show(ctx);
-		try { await this.panel?.closed(); return await run(); }
-		finally { this.prompts--; this.show(ctx); }
+		const previous = this.line;
+		let release!: () => void;
+		this.line = new Promise<void>((resolve) => { release = resolve; });
+		try { await previous; await this.panel?.closed(); return await run(); }
+		finally { release(); this.prompts--; if (restart) this.activity = ""; this.show(ctx); }
 	}
 
 	get hostBusy(): boolean { return this.work !== undefined; }
 	get doing(): string | undefined { return this.work; }
 	/** OMI empieza, sigue o termina trabajo propio. `what` va al pie; `line`, a una línea del chat que se actualiza en su lugar
 	 * mientras no aparezca otra cosa: sin ella, un setup de minutos se veía como un flujo trabado. undefined: terminó. */
-	working(ctx: ExtensionContext, what: string | undefined, line?: string): void {
-		this.work = what;
+	working(ctx: ExtensionContext, what: string | undefined, line?: string, key = what): void {
+		this.work = what; this.workKey = what === undefined ? undefined : key;
 		if (what && line && this.alive && this.state) ctx.ui.notify(`Flujo #${this.state.issue.number} · ${terminalSafe(line)}`, "info");
 		this.show(ctx);
 	}
@@ -200,7 +210,7 @@ export class FlowSession {
 		const s = this.state;
 		const label = s && (s.status === "paused" ? "pausado" : s.status === "done" ? "terminado" : this.implementing ? "Implementador" : this.work ?? "OMI");
 		ctx.ui.setStatus("omi-flow", s ? `Flow #${s.issue.number} · ${s.step} · ${label}` : undefined);
-		const activity = s?.status === "running" ? (this.implementing ? "Implementador" : this.work ?? s.step) : "";
+		const activity = s?.status === "running" ? (this.implementing ? "Implementador" : this.workKey ?? s.step) : "";
 		if (activity !== this.activity) { this.activity = activity; this.since = Date.now(); }
 		this.panel?.sync(ctx, this.busy());
 		const busy = this.panel?.showing ? { busy: true as const } : {};

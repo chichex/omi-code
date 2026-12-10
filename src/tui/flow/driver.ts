@@ -1,5 +1,5 @@
 // Lo que OMI hace por su cuenta en un flujo (#133): arrancarlo (issue, base fijada, flow.json, worktree), avanzar de step
-// en step, pedir confirmación cuando `auto` es false (salvo el step que pidió la persona con /omi-flow, #145), abrir el PR
+// en step, pedir confirmación cuando `auto` es false (salvo el step que ya tiene el sí de la persona, #145), abrir el PR
 // draft, mergearlo y, al terminar, borrar el worktree. El trabajo del Implementador corre como un turno de la sesión; cuando
 // lo cierra con omi_flow_done, la extensión vuelve a llamar a `drive`.
 import { randomUUID } from "node:crypto";
@@ -68,13 +68,21 @@ export async function begin(session: FlowSession, ctx: ExtensionContext, request
 		status: "running", step: config.steps[0]!.id, stage: "pending", attempts: 0, baseline: [], gates: [], indications: [], skipped: [],
 		owner: session.owner(ctx), createdAt: now, updatedAt: now,
 	}));
-	await resume(session, ctx, state, root);
+	// Un flujo nuevo es lo que pidió la persona: el primer step que hace algo no le pregunta.
+	await resume(session, ctx, state, root, true);
 }
 
+/** Las pausas que salen de la pregunta de un step: retomar con /omi-flow es el sí a esa pregunta. */
+const PAUSED_BY_PERSON = "Pausado por la persona", CLOSED_QUESTION = "Se cerró la confirmación sin elegir", NO_SCREEN = "pide confirmación y esta sesión no tiene pantalla";
+const pausedAtQuestion = (state: FlowState) => state.reason === PAUSED_BY_PERSON || state.reason === CLOSED_QUESTION || state.reason?.endsWith(NO_SCREEN) === true;
+
 /** Retoma un flujo: lo prepara si hace falta, lo toma para este proceso, ata la sesión y lo avanza. Sólo lo llama un
- * /omi-flow de la persona: el step donde sigue no le vuelve a preguntar. */
-export async function resume(session: FlowSession, ctx: ExtensionContext, state: FlowState, carryFrom?: string): Promise<void> {
+ * /omi-flow de la persona. requested: ese /omi-flow es el sí al step donde sigue; por defecto, sólo si la pausa salió de su
+ * pregunta. Si el step se pausó antes de preguntar (un error al leer el PR, un Esc), pregunta igual (#146). */
+export async function resume(session: FlowSession, ctx: ExtensionContext, state: FlowState, carryFrom?: string, requested = pausedAtQuestion(state)): Promise<void> {
 	if (state.status === "done") {
+		// Un flujo que terminó mientras se pausaba puede seguir atado a la sesión: se suelta, como al terminar.
+		if (session.state?.id === state.id) await session.unbind(ctx);
 		ctx.ui.notify(statusText(state), "info");
 		// Un corte entre guardar el final y borrar el worktree lo dejó: se borra ahora, con el mismo cuidado.
 		const left = ended(state) ? await cleanup(session, state) : undefined;
@@ -96,7 +104,7 @@ export async function resume(session: FlowSession, ctx: ExtensionContext, state:
 	const owner = session.owner(ctx);
 	const taken = await session.save((s) => { s.status = "running"; delete s.reason; s.owner = owner; });
 	session.bind(ctx, taken);
-	drive(session, ctx, true);
+	drive(session, ctx, requested);
 }
 
 /** El worktree desde la base fijada, en la rama del flujo, con los cambios sin commitear del repo principal. */
@@ -122,8 +130,10 @@ async function advance(session: FlowSession, ctx: ExtensionContext, signal: Abor
 			continue;
 		}
 		if (run.kind === "pass") { await session.save((s) => moveOn(s, config)); continue; }
-		// Lo pedido vale para el primer step que hace algo; los que siguen preguntan según su `auto`.
-		const ask = !step.settings.auto && !requested;
+		// El sí de la persona a un step con `auto: false` es su Seguir, o el /omi-flow que lo pidió. Vale para el primer step
+		// que hace algo, y se guarda: reintentar un fallo de ese step no vuelve a preguntar. Los que siguen preguntan.
+		const ask = !step.settings.auto && !requested && state.approved !== step.id;
+		if (!step.settings.auto && !ask && state.approved !== step.id) await session.save((s) => { s.approved = step.id; });
 		requested = false;
 		if (step.id === "implementation") { await implementation(session, ctx, step, ask, signal); return; }
 		if (step.id === "merge") { if (!await mergePullRequest(session, ctx, step, ask, signal)) return; }
@@ -160,11 +170,16 @@ type Choice = "Seguir" | "Comentar" | "Pausar";
 /** Con `auto: false`, la persona decide sin cortar el flujo. Comentar sigue con su indicación; cerrar el diálogo pausa. Mientras
  * pregunta, el panel de trabajo se baja: la pregunta es lo que espera a la persona. */
 async function confirm(session: FlowSession, ctx: ExtensionContext, step: string, title: string, options: Choice[], signal: AbortSignal): Promise<boolean> {
-	if (!ctx.hasUI) { await session.pause(ctx, `${step} pide confirmación y esta sesión no tiene pantalla`); return false; }
-	return await session.withoutPanel(ctx, () => choose(session, ctx, step, title, options, signal));
+	if (!ctx.hasUI) { await session.pause(ctx, `${step} ${NO_SCREEN}`); return false; }
+	// El flujo esperó la respuesta: lo que sigue arranca su reloj de cero.
+	const yes = await session.withoutPanel(ctx, () => choose(session, ctx, step, title, options, signal), true);
+	if (yes) await session.save((s) => { s.approved = step; });
+	return yes;
 }
 async function choose(session: FlowSession, ctx: ExtensionContext, step: string, title: string, options: Choice[], signal: AbortSignal): Promise<boolean> {
 	for (;;) {
+		// Pudo esperar en la fila detrás del campo de c mientras la persona soltaba el flujo.
+		signal.throwIfAborted();
 		const choice = await ctx.ui.select(title, options, { signal });
 		signal.throwIfAborted();
 		if (choice === "Seguir") return true;
@@ -175,7 +190,7 @@ async function choose(session: FlowSession, ctx: ExtensionContext, step: string,
 			await session.save((s) => { s.indications.push({ at: session.now(), step, text: text.slice(0, 8000), delivered: false }); });
 			return true;
 		}
-		await session.pause(ctx, choice === "Pausar" ? "Pausado por la persona" : "Se cerró la confirmación sin elegir");
+		await session.pause(ctx, choice === "Pausar" ? PAUSED_BY_PERSON : CLOSED_QUESTION);
 		return false;
 	}
 }
@@ -269,7 +284,8 @@ async function mergePullRequest(session: FlowSession, ctx: ExtensionContext, ste
 	session.working(ctx, `esperando el CI del PR #${pr.number}`, `espero el CI del PR #${pr.number}, hasta ${minutes(session.ci.limitMs)} min.`);
 	const ci = await waitForCi(session.ci, {
 		signal, read, stop: (p) => p.state !== "OPEN" || p.headSha !== commit.sha,
-		progress: (waiting, elapsed) => session.working(ctx, `CI del PR #${pr.number}: ${waiting} (${elapsed})`),
+		// El texto trae su propio tiempo y cambia cada minuto; el reloj del panel sigue el de toda la espera.
+		progress: (waiting, elapsed) => session.working(ctx, `CI del PR #${pr.number}: ${waiting} (${elapsed})`, undefined, `esperando el CI del PR #${pr.number}`),
 	});
 	if (ci.outcome === "stopped") return await landed(session, ctx, ci.pull, commit.sha) ?? false;
 	if (ci.outcome === "failed") { await session.pause(ctx, `El CI del PR #${pr.number} está en rojo: ${ci.names.length > 1 ? "fallaron" : "falló"} ${listed(ci.names)}. Si es intermitente, volvé a correrlo en GitHub y seguí con /omi-flow. Un commit nuevo no se mergea desde el flujo: mergearlo en GitHub también cuenta.`); return false; }

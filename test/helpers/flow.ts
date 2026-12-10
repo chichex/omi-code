@@ -27,10 +27,11 @@ export const check = (name: string, conclusion?: string, startedAt = "2026-12-09
 
 export interface Pull { number: number; head: string; title: string; body: string; state: "OPEN" | "MERGED" | "CLOSED"; isDraft?: boolean; merge?: string }
 /** checks: el statusCheckRollup del HEAD en cada lectura del PR. refuse: el PUT del merge falla con ese stderr, como una
- * rama protegida. onMerge: corre después de que el PUT mergeó, antes de responder (un corte entre el merge y el guardado). */
+ * rama protegida. onMerge: corre después de que el PUT mergeó, antes de responder (un corte entre el merge y el guardado).
+ * onCreate: corre antes de crear el PR. onNow: corre cada vez que la sesión pide la hora, que es adentro de cada guardado. */
 export interface FlowWorld {
 	issues: Map<number, { title: string; body: string }>; pulls: Pull[]; calls: string[][];
-	checks: (pull: Pull) => unknown[]; refuse?: string; onMerge?: (pull: Pull) => void | Promise<void>;
+	checks: (pull: Pull) => unknown[]; refuse?: string; onMerge?: (pull: Pull) => void | Promise<void>; onCreate?: () => void | Promise<void>; onNow?: () => void;
 }
 
 export async function flowFixture(t: TestContext, options: { flow?: unknown; dirty?: Record<string, string>; ci?: Partial<CiPolicy> } = {}): Promise<Fixture> {
@@ -65,6 +66,7 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 		}
 		if (args[0] === "pr" && args[1] === "list") return out(world.pulls.filter((p) => p.head === args[args.indexOf("--head") + 1]).map(pullJson));
 		if (args[0] === "pr" && args[1] === "create") {
+			await world.onCreate?.();
 			world.pulls.push({ number: 100 + world.pulls.length, head: args[args.indexOf("--head") + 1]!, title: args[args.indexOf("--title") + 1]!, body: opts?.input ?? "", state: "OPEN" });
 			return { code: 0, stdout: `https://github.com/${REPO}/pull/${99 + world.pulls.length}\n`, stderr: "" };
 		}
@@ -122,7 +124,7 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 		isIdle: () => true, hasPendingMessages: () => false, isProjectTrusted: () => true, abort: () => {},
 		modelRegistry: { find: () => undefined, hasConfiguredAuth: () => true }, getContextUsage: () => undefined,
 	} as unknown as ExtensionContext;
-	return { home, bare, root, git, world, runner, link, session, notes, sent, selects, flows, panels, userMessages, prompts, io, ctx, ci, ...await load({ io, runner, link, session, sent, flows, ci, userMessages }) };
+	return { home, bare, root, git, world, runner, link, session, notes, sent, selects, flows, panels, userMessages, prompts, io, ctx, ci, ...await load({ io, runner, link, session, sent, flows, ci, userMessages, now: () => { world.onNow?.(); return new Date().toISOString(); } }) };
 }
 /** El panel del flujo como lo ve Pi: press le manda una tecla; text, lo que dibuja. */
 export interface Panel { open: boolean; component: Component & { dispose?(): void }; press: (data: string) => void; text: () => string }
@@ -133,7 +135,7 @@ interface Base { home: string; bare: string; root: string; git: (cwd: string, ..
 export type Fixture = Base & Loaded;
 
 /** Carga la extensión en un Pi falso, como al abrir OMI: el mismo vínculo y la misma rama de la sesión. */
-export async function load(f: Pick<Base, "io" | "runner" | "link" | "session" | "sent"> & Partial<Pick<Base, "flows" | "ci" | "userMessages">>): Promise<Loaded> {
+export async function load(f: Pick<Base, "io" | "runner" | "link" | "session" | "sent"> & Partial<Pick<Base, "flows" | "ci" | "userMessages">> & { now?: () => string }): Promise<Loaded> {
 	const tools = new Map<string, ToolDefinition>(), commands = new Map<string, (args: string, ctx: ExtensionContext) => Promise<void>>();
 	const handlers = new Map<string, ((event: unknown, ctx: ExtensionContext) => unknown)[]>();
 	let active = ["read", "bash", "edit", "write"];
@@ -150,7 +152,7 @@ export async function load(f: Pick<Base, "io" | "runner" | "link" | "session" | 
 		events: { emit: (name: string, data: unknown) => { if (name === FLOW_EVENT) f.flows?.push(flowView(data)); }, on: () => () => {} },
 	} as unknown as ExtensionAPI;
 	const profiles = { readCatalog: async () => ({ version: 1 as const, defaultProfile: null, profiles: [] }) };
-	await flowExtension(f.io, [], { link: f.link, offline: false, profiles, runner: f.runner, ...(f.ci ? { ci: f.ci } : {}) }).factory(pi);
+	await flowExtension(f.io, [], { link: f.link, offline: false, profiles, runner: f.runner, ...(f.ci ? { ci: f.ci } : {}), ...(f.now ? { now: f.now } : {}) }).factory(pi);
 	return { tools, commands, handlers, active: () => active };
 }
 

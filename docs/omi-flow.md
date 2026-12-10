@@ -40,7 +40,8 @@ Sólo responden dos teclas:
   `/omi-flow stop`: vuelve al repo principal y avisa por qué.
 - **c** pide una indicación. Le llega al Implementador si está trabajando, o al step siguiente si OMI corre algo por su
   cuenta. Las de antes del PR van en su cuerpo; las de después quedan en el estado del flujo. El flujo sigue mientras
-  escribís: si termina en ese rato, OMI avisa que no anotó el texto.
+  escribís: si llega a una pregunta, la pregunta espera a que termines; si termina, OMI avisa que no anotó el texto. Si le
+  llega al Implementador mientras corren los gates de su cierre, el step no se cierra: la atiende y vuelve a cerrar.
 
 Las preguntas de OMI bajan el panel mientras esperan la respuesta. Con el flujo pausado o terminado no hay panel.
 
@@ -78,8 +79,8 @@ no existen (`triage`, `plan`, `ship` y los steps propios) se saltean con un avis
   1. Mira el PR. Si ya está mergeado (en GitHub, o por un corte entre el merge y el guardado), el step termina bien y anota el
      commit del merge, sin volver a mergear. Si se cerró sin merge, el flujo termina con ese motivo, sin error. Si avanzó a
      otro HEAD, pausa: OMI mergea sólo el commit que pasó los gates.
-  2. Con `auto: false`, pregunta **Seguir** o **Pausar**, salvo que lo retomes con `/omi-flow`. El sí queda guardado: un corte
-     durante la espera no vuelve a preguntar.
+  2. Con `auto: false`, pregunta **Seguir** o **Pausar**, salvo que ya tenga tu sí (ver Perillas). El sí queda guardado: un
+     corte durante la espera no vuelve a preguntar.
   3. Pasa el PR draft a listo.
   4. Espera el CI hasta 30 min, mirando cada 20 s. Un check en rojo pausa enseguida con los que fallaron; el plazo vencido, con
      los que siguen pendientes. Una lectura de GitHub que falla de a ratos no corta la espera; tres seguidas, sí. Si en un
@@ -100,10 +101,17 @@ de un issue ajeno se lee antes de correrlo.
 ## Perillas y pausas
 
 - Con `"auto": false`, OMI pregunta antes del step: **Seguir**, **Comentar** (una indicación para el step) o **Pausar**.
-- El step que pedís con `/omi-flow` corre sin preguntar, aunque tenga `auto: false`: lo pediste vos. Vale al arrancar, al
-  retomar y con **Enter** en Issues. Los steps que siguen preguntan según su `auto`. Con el `.omi/flow.json` de este repo:
-  - `/omi-flow #143` implementa sin preguntar. Después pregunta «¿Abro el PR draft?» y «¿Mergeo el PR?».
+- Un step con `auto: false` no pregunta si ya tiene tu sí. Hay dos formas de darlo:
+  - El `/omi-flow` que arranca un flujo (o **Enter** en Issues) es el sí al primer step que hace algo.
+  - Si pausaste en la pregunta de un step, el `/omi-flow` que lo retoma es el sí a esa pregunta.
+- El sí queda guardado en el flujo: reintentar un fallo de ese step no vuelve a preguntar. Los steps que siguen preguntan.
+- Un step que se pausó antes de llegar a su pregunta (un error al leer el PR, un **Esc**) pregunta al retomarlo: nadie
+  vio la pregunta.
+- Con el `.omi/flow.json` de este repo:
+  - `/omi-flow #143` implementa sin preguntar. Si el setup falla o lo pausás con **Esc**, retomarlo tampoco pregunta.
+  - Después pregunta «¿Abro el PR draft?» y «¿Mergeo el PR?».
   - Si pausaste en «¿Mergeo el PR?», `/omi-flow` mergea sin volver a preguntar: pausar, revisar y retomar es decir «ya lo revisé».
+  - Si falló leer el PR antes de preguntar «¿Mergeo el PR?», `/omi-flow` reintenta y pregunta.
 - Todo fallo pausa con el motivo; `/omi-flow` reintenta ese step.
 - Con el flujo pausado, el chat es libre y trabaja sobre el worktree hasta `/omi-flow stop`.
 - Cerrar OMI con el flujo corriendo lo deja pausado.

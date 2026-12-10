@@ -60,7 +60,8 @@ async function comment(session: FlowSession, ctx: ExtensionContext): Promise<voi
 
 /** Esc en el panel: el flujo queda pausado en el worktree, como con Pausar, y corta al Implementador si tiene el turno. El
  * panel se baja enseguida. Si la pausa no se puede guardar, la sesión suelta el flujo como con /omi-flow stop: si no, el
- * panel volvería a tapar el editor y no habría cómo escribir /omi-flow stop. */
+ * panel volvería a tapar el editor y no habría cómo escribir /omi-flow stop. Si el flujo terminó justo mientras se pausaba,
+ * se cierra como al terminar: la sesión no queda atada a un flujo terminado. */
 async function pauseNow(session: FlowSession, ctx: ExtensionContext): Promise<void> {
 	const state = session.state;
 	if (state?.status !== "running") return;
@@ -72,6 +73,11 @@ async function pauseNow(session: FlowSession, ctx: ExtensionContext): Promise<vo
 			throw new Error(`No se pudo guardar la pausa del flujo #${state.issue.number}: ${message(error)}. La sesión lo soltó y volvió al repo principal, como con /omi-flow stop; /omi-flow #${state.issue.number} lo retoma.`);
 		}
 	});
+	// Un guardado de OMI que ya estaba en curso pudo terminar el flujo, antes o después de la pausa: se espera a que OMI suelte
+	// lo suyo para verlo.
+	await session.driving;
+	const after = session.state;
+	if (after?.id === state.id && after.status === "done") await resume(session, ctx, after);
 }
 
 function registerCommand(pi: ExtensionAPI, session: FlowSession, deps: FlowExtensionDeps): void {

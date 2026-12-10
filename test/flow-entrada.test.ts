@@ -19,7 +19,7 @@ test("flow_entrada: el link de un issue se lee como #N, con sus variantes; el de
 	const link = "https://github.com/chichex/omi-code/issues/143";
 	assert.deepEqual(parseFlowRequest(link), { issue: 143, repo: "chichex/omi-code" });
 	// También con lo que queda pegado al copiarlo de una oración, de Slack o de Markdown.
-	for (const variant of [`${link}/`, `${link}#issuecomment-1`, `${link}?x=1`, "http://www.github.com/Chichex/OMI-Code/issues/143", "github.com/chichex/omi-code/issues/143", `${link}.`, `${link},`, `<${link}>`, `(${link})`, `${link}).`, "#143."]) {
+	for (const variant of [`${link}/`, `${link}#issuecomment-1`, `${link}?x=1`, "http://www.github.com/Chichex/OMI-Code/issues/143", "github.com/chichex/omi-code/issues/143", `${link}.`, `${link},`, `<${link}>`, `(${link})`, `${link}).`, "#143.", `[#143](${link})`, `[el issue](${link}).`]) {
 		assert.equal((parseFlowRequest(`  ${variant}  `) as { issue: number }).issue, 143, variant);
 	}
 	assert.deepEqual(parseFlowRequest("#42"), { issue: 42 }); assert.deepEqual(parseFlowRequest("42"), { issue: 42 });
@@ -28,7 +28,7 @@ test("flow_entrada: el link de un issue se lee como #N, con sus variantes; el de
 	assert.deepEqual(parseFlowRequest(`arreglá lo de ${link}`), { text: `arreglá lo de ${link}` });
 	assert.deepEqual(parseFlowRequest("https://example.com/issues/1"), { text: "https://example.com/issues/1" });
 	// Un link de GitHub solo que no es de un issue no se vuelve el título de un issue nuevo.
-	for (const other of [`${link}abc`, "https://github.com/chichex/omi-code/blob/main/README.md", `<${link}|issue>`]) assert.throws(() => parseFlowRequest(other), /No reconozco .* como el link de un issue/, other);
+	for (const other of [`${link}abc`, "https://github.com/chichex/omi-code/blob/main/README.md", `<${link}|issue>`, `ver[#143](${link})`]) assert.throws(() => parseFlowRequest(other), /No reconozco .* como el link de un issue/, other);
 });
 
 test("flow_entrada: /omi-flow con el link del issue lo toma sin crear otro; con el flujo creado, el link lo retoma", async (t) => {
@@ -172,6 +172,97 @@ test("flow_entrada: una indicación escrita con c mientras el flujo sale de la s
 	await until(() => f.notes.some((n) => n.type === "warning" && n.message.includes("no anoté «usá zod»")), "el aviso");
 	assert.equal((await d.state())!.indications.length, 0);
 	assert.equal(open(f).length, 0);
+});
+
+test("flow_entrada: /omi-flow es el sí de un step sólo si la pausa salió de su pregunta; el sí que ya dio no se vuelve a pedir", async (t) => {
+	const f = await flowFixture(t, { flow: flowFile({ auto: false, setup: [`node -e "setTimeout(() => {}, 1500)"`] }, { auto: false }) });
+	const d = drive(f);
+	const paused = async (reason: string) => { await until(async () => (await d.state())?.status === "paused", reason); assert.equal((await d.state())!.reason, reason); };
+	await d.command("#42");
+	await until(() => open(f).some((p) => p.text().includes("(1 de 2)")), "el setup");
+	assert.equal(f.selects.length, 0, "lo pedido no pregunta");
+	assert.equal((await d.state())!.approved, "implementation", "y el sí queda guardado");
+	// Esc durante el setup: retomar no vuelve a preguntar «¿Implemento el pedido?».
+	open(f).at(-1)!.press("\x1b");
+	await paused("Pausado con Esc");
+	await d.command("");
+	await until(() => f.sent.length === 1, "el Implementador");
+	assert.equal(f.selects.length, 0);
+	await d.call("write", { path: "value.txt", content: "2\n" });
+	await d.call("omi_flow_done", { message: "fix: value vale 2", summary: "Listo." });
+	// Esc antes de que pr llegue a preguntar: nadie vio «¿Abro el PR draft?», así que retomar pregunta.
+	open(f).at(-1)!.press("\x1b");
+	await paused("Pausado con Esc");
+	await d.settle();
+	f.session.answers.push("Pausar");
+	await d.command("");
+	await until(() => f.selects.length === 1, "la pregunta de pr");
+	assert.match(f.selects[0]!.title, /^PR draft · issue #42/);
+	await paused("Pausado por la persona");
+	// Pausó en la pregunta: retomar es el sí.
+	await d.command("");
+	await until(async () => (await d.state())?.status === "done", "el PR");
+	assert.equal(f.selects.length, 1);
+	assert.equal(f.world.pulls.length, 1);
+});
+
+test("flow_entrada: una confirmación del flujo espera a que se cierre el campo de c: no le saca el foco ni queda anidada", async (t) => {
+	const f = await flowFixture(t, { flow: flowFile({}, { auto: false }) });
+	const d = drive(f);
+	await d.command("#42");
+	await until(() => f.sent.length === 1, "el Implementador");
+	let type!: (text: string) => void;
+	f.session.inputs.push(new Promise((resolve) => { type = resolve; }));
+	open(f).at(-1)!.press("c");
+	await until(() => f.prompts.at(-1) === "input: Tu indicación para el flujo", "el campo abierto");
+	await d.call("write", { path: "value.txt", content: "2\n" });
+	await d.call("omi_flow_done", { message: "fix: value vale 2", summary: "Listo." });
+	f.session.answers.push("Seguir");
+	await d.settle();
+	await new Promise((resolve) => setTimeout(resolve, 300));
+	assert.equal(f.selects.length, 0, "«¿Abro el PR draft?» espera en la fila");
+	type("usá zod");
+	await until(async () => (await d.state())?.status === "done", "el PR");
+	assert.ok(f.prompts.some((p) => p.startsWith("select: PR draft · issue #42")), `la pregunta es el diálogo de afuera: ${f.prompts.join(" | ")}`);
+	assert.deepEqual((await d.state())!.indications.map((i) => i.text), ["usá zod"]);
+});
+
+test("flow_entrada: omi_flow_done no cierra el step si la persona dejó una indicación mientras corrían los gates", async (t) => {
+	const f = await flowFixture(t, { flow: flowFile() });
+	const d = drive(f);
+	await d.command("#42");
+	await until(() => f.sent.length === 1, "el Implementador");
+	await d.call("write", { path: "value.txt", content: "2\n" });
+	const ctx = f.ctx as unknown as { hasPendingMessages: () => boolean };
+	ctx.hasPendingMessages = () => true;
+	const held = await d.call("omi_flow_done", { message: "fix: value vale 2", summary: "Listo." });
+	assert.match(held.text, /te dejó una indicación mientras corrían: te llega ahora/);
+	const state = (await d.state())!;
+	assert.deepEqual([state.step, state.commit, state.attempts], ["implementation", undefined, 0], "no commitea ni gasta un intento");
+	ctx.hasPendingMessages = () => false;
+	assert.match((await d.call("omi_flow_done", { message: "fix: value vale 2", summary: "Listo." })).text, /^Gates en verde/);
+	await d.settle();
+	await until(async () => (await d.state())?.status === "done", "el PR");
+});
+
+test("flow_entrada: si el flujo termina justo mientras Esc lo pausa, la sesión lo suelta como al terminar", async (t) => {
+	const f = await flowFixture(t, { flow: flowFile() });
+	const d = drive(f);
+	await d.command("#42");
+	await until(() => f.sent.length === 1, "el Implementador");
+	await d.call("write", { path: "value.txt", content: "2\n" });
+	await d.call("omi_flow_done", { message: "fix: value vale 2", summary: "Listo." });
+	// Esc con el guardado que termina el flujo en curso (el del PR, el último step): la pausa queda en la fila detrás de él.
+	f.world.onNow = () => {
+		if (f.world.pulls.length !== 1) return;
+		delete f.world.onNow;
+		open(f).at(-1)!.press("\x1b");
+	};
+	await d.settle();
+	await until(() => f.flows.at(-1) === undefined && f.notes.some((n) => /PR draft listo/.test(n.message)), "la sesión suelta el flujo terminado");
+	assert.equal((await d.state())!.status, "done");
+	assert.ok(!f.notes.some((n) => /pausado: Pausado con Esc/.test(n.message)), "no avisa una pausa que no quedó");
+	assert.notEqual(f.link.root({ sessionManager: f.ctx.sessionManager }), (await d.state())!.worktree, "volvió al repo principal");
 });
 
 test("flow_entrada: el panel dice qué corre y desde cuándo, y se corta al ancho", () => {
