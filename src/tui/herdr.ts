@@ -107,14 +107,17 @@ export function herdrExtension(io: Io, args: string[], send: HerdrSend = sendHer
 		let working = false;
 		let waiting = false;
 		let message: string | undefined;
-		// El panel de OMI Flow (#145) es un diálogo de Pi, pero no espera a la persona: mientras está, OMI trabaja.
+		// El panel de OMI Flow (#145) es un diálogo de Pi, pero no espera a la persona: mientras está, OMI trabaja. Pi sólo avisa el
+		// diálogo de afuera, y el omi:flow que dice que el panel se bajó llega antes que su ui_prompt_end. Por eso el panel se
+		// reconoce al abrirse (custom sin título con el flujo pidiendo panel) y no es una decisión hasta su ui_prompt_end.
 		let flowBusy = false;
+		let panel = false;
 		let last: ExtensionContext | undefined;
 
 		const report = (ctx: ExtensionContext): void => {
 			last = ctx;
 			if (!active) return;
-			const blocked = waiting && !flowBusy;
+			const blocked = waiting && !panel;
 			const state: State = blocked ? "blocked" : working || flowBusy ? "working" : "idle";
 			const resume = resumeCommand(ctx, options);
 			void enqueue("pane.report_agent", {
@@ -143,9 +146,10 @@ export function herdrExtension(io: Io, args: string[], send: HerdrSend = sendHer
 		pi.on("ui_prompt_start", (event, ctx) => {
 			waiting = true;
 			message = event.title;
+			panel = flowBusy && event.kind === "custom" && !event.title;
 			report(ctx);
 		});
-		pi.on("ui_prompt_end", (_event, ctx) => { waiting = false; message = undefined; report(ctx); });
+		pi.on("ui_prompt_end", (_event, ctx) => { waiting = false; message = undefined; panel = false; report(ctx); });
 		pi.on("model_select", (_event, ctx) => report(ctx));
 		pi.on("thinking_level_select", (_event, ctx) => report(ctx));
 		pi.on("session_shutdown", (event) => {

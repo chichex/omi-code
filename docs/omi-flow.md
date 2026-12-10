@@ -20,8 +20,9 @@ Nada arranca solo: el chat es libre y el agente no tiene una tool para empezar u
 | `/omi-flow status` | En qué step está y qué espera |
 | `/omi-flow stop` | Pausa el flujo y vuelve al repo principal. `/omi-flow #N` lo retoma; no borra nada |
 
-El link vale entero, con sus variantes: `/` al final, `#issuecomment-…`, `?…`, `http://` o `www.`. Un link de otro repo o de
-un PR no crea ni retoma nada, y dice por qué. Un texto que lleva un link adentro sigue siendo un pedido.
+El link vale entero, con sus variantes: `/` al final, `#issuecomment-…`, `?…`, `http://` o `www.`. También con lo que queda
+pegado al copiarlo de una oración o de Markdown: `….`, `…,`, `<…>` o `(…)`. Un link de otro repo, de un PR o de otra página
+de GitHub (como un archivo) no crea ni retoma nada, y dice por qué. Un texto que lleva un link adentro sigue siendo un pedido.
 
 Una sesión tiene un solo flujo a la vez. Mientras corre, un panel tapa el editor y dice qué corre y desde cuándo:
 
@@ -35,8 +36,11 @@ Con el panel no se escribe en el chat, no corren comandos y no se abren otras vi
 Sólo responden dos teclas:
 
 - **Esc** pausa el flujo, como **Pausar**. Si el Implementador tiene el turno, lo corta. Vuelve el editor y `/omi-flow` lo retoma.
+  Si la pausa no se puede guardar (por ejemplo, porque otro proceso tiene el estado del flujo), la sesión lo suelta como
+  `/omi-flow stop`: vuelve al repo principal y avisa por qué.
 - **c** pide una indicación. Le llega al Implementador si está trabajando, o al step siguiente si OMI corre algo por su
-  cuenta. Las de antes del PR van en su cuerpo; las de después quedan en el estado del flujo.
+  cuenta. Las de antes del PR van en su cuerpo; las de después quedan en el estado del flujo. El flujo sigue mientras
+  escribís: si termina en ese rato, OMI avisa que no anotó el texto.
 
 Las preguntas de OMI bajan el panel mientras esperan la respuesta. Con el flujo pausado o terminado no hay panel.
 

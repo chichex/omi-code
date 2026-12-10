@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -17,7 +18,8 @@ const created = (f: Fixture) => f.world.calls.filter((args) => args[0] === "issu
 test("flow_entrada: el link de un issue se lee como #N, con sus variantes; el de un PR falla y un texto con un link es un pedido", () => {
 	const link = "https://github.com/chichex/omi-code/issues/143";
 	assert.deepEqual(parseFlowRequest(link), { issue: 143, repo: "chichex/omi-code" });
-	for (const variant of [`${link}/`, `${link}#issuecomment-1`, `${link}?x=1`, "http://www.github.com/Chichex/OMI-Code/issues/143", "github.com/chichex/omi-code/issues/143"]) {
+	// También con lo que queda pegado al copiarlo de una oración, de Slack o de Markdown.
+	for (const variant of [`${link}/`, `${link}#issuecomment-1`, `${link}?x=1`, "http://www.github.com/Chichex/OMI-Code/issues/143", "github.com/chichex/omi-code/issues/143", `${link}.`, `${link},`, `<${link}>`, `(${link})`, `${link}).`, "#143."]) {
 		assert.equal((parseFlowRequest(`  ${variant}  `) as { issue: number }).issue, 143, variant);
 	}
 	assert.deepEqual(parseFlowRequest("#42"), { issue: 42 }); assert.deepEqual(parseFlowRequest("42"), { issue: 42 });
@@ -25,6 +27,8 @@ test("flow_entrada: el link de un issue se lee como #N, con sus variantes; el de
 	assert.throws(() => parseFlowRequest("https://github.com/chichex/omi-code/pull/142/files"), /PR #142: \/omi-flow toma issues/);
 	assert.deepEqual(parseFlowRequest(`arreglá lo de ${link}`), { text: `arreglá lo de ${link}` });
 	assert.deepEqual(parseFlowRequest("https://example.com/issues/1"), { text: "https://example.com/issues/1" });
+	// Un link de GitHub solo que no es de un issue no se vuelve el título de un issue nuevo.
+	for (const other of [`${link}abc`, "https://github.com/chichex/omi-code/blob/main/README.md", `<${link}|issue>`]) assert.throws(() => parseFlowRequest(other), /No reconozco .* como el link de un issue/, other);
 });
 
 test("flow_entrada: /omi-flow con el link del issue lo toma sin crear otro; con el flujo creado, el link lo retoma", async (t) => {
@@ -101,8 +105,13 @@ test("flow_entrada: el panel tapa el editor mientras OMI corre el setup y con el
 	await until(() => f.userMessages.length === 1, "la indicación al Implementador");
 	assert.deepEqual(f.userMessages[0], { content: "Indicación de la persona para el flujo: y agregá un test", deliverAs: "steer" });
 	await until(() => open(f).length === 1, "el panel vuelve");
-	open(f).at(-1)!.press("\x1b");
+	// Un segundo Esc, o una c, mientras se guarda la pausa no llegan a ningún lado: el panel ya se bajó.
+	const last = open(f).at(-1)!, inputs = f.session.inputs.length;
+	last.press("\x1b"); last.press("\x1b"); last.press("c");
+	assert.equal(last.open, false, "Esc baja el panel enseguida");
 	await until(async () => (await d.state())?.status === "paused", "Esc pausa");
+	assert.equal(f.notes.filter((n) => /pausado: Pausado con Esc/.test(n.message)).length, 1, "pausa una sola vez");
+	assert.equal(f.session.inputs.length, inputs, "la c no abrió el campo");
 	assert.equal(aborted, true, "corta el turno del Implementador");
 	assert.equal((await d.state())!.reason, "Pausado con Esc");
 	assert.equal(open(f).length, 0, "pausado, vuelve el editor");
@@ -128,9 +137,41 @@ test("flow_entrada: una confirmación baja el panel mientras pregunta y lo vuelv
 	await d.settle();
 	await until(async () => (await d.state())?.status === "done", "el PR");
 	assert.deepEqual(shownWhileAsking, [0], "la pregunta de pr se ve sin el panel");
+	assert.ok(f.prompts.some((p) => p.startsWith("select: PR draft · issue #42")), `la pregunta es el diálogo de afuera, con su título, y no queda anidada en el panel: ${f.prompts.join(" | ")}`);
 	assert.ok(f.panels.length >= 2, "el panel volvió después de la pregunta");
 	assert.equal(open(f).length, 0, "terminado, no queda panel");
 	assert.equal(f.flows.at(-1), undefined);
+});
+
+test("flow_entrada: si la pausa con Esc no se puede guardar, la sesión suelta el flujo como /omi-flow stop y el panel no vuelve", async (t) => {
+	const f = await flowFixture(t, { flow: flowFile({ setup: [`node -e "setTimeout(() => {}, 1500)"`] }) });
+	const d = drive(f);
+	await d.command("#42");
+	await until(() => open(f).some((p) => p.text().includes("(1 de 2)")), "el panel con el setup");
+	const worktree = (await d.state())!.worktree;
+	await rm(join(f.root, ".git", "omi", "flow", "42.json"));
+	open(f).at(-1)!.press("\x1b");
+	await until(() => errors(f).length === 1, "el aviso");
+	assert.match(errors(f)[0]!, /^No se pudo guardar la pausa del flujo #42: .*La sesión lo soltó y volvió al repo principal, como con \/omi-flow stop/);
+	await until(() => f.flows.at(-1) === undefined, "la sesión suelta el flujo");
+	assert.equal(open(f).length, 0, "vuelve el editor");
+	assert.notEqual(f.link.root({ sessionManager: f.ctx.sessionManager }), worktree, "la sesión volvió al repo principal");
+});
+
+test("flow_entrada: una indicación escrita con c mientras el flujo sale de la sesión no se pierde sin aviso", async (t) => {
+	const f = await flowFixture(t, { flow: flowFile({ setup: [`node -e "setTimeout(() => {}, 1500)"`] }) });
+	const d = drive(f);
+	await d.command("#42");
+	await until(() => open(f).some((p) => p.text().includes("(1 de 2)")), "el panel con el setup");
+	let type!: (text: string) => void;
+	f.session.inputs.push(new Promise((resolve) => { type = resolve; }));
+	open(f).at(-1)!.press("c");
+	await until(() => f.prompts.at(-1) === "input: Tu indicación para el flujo", "el campo abierto");
+	await d.command("stop");
+	type("usá zod");
+	await until(() => f.notes.some((n) => n.type === "warning" && n.message.includes("no anoté «usá zod»")), "el aviso");
+	assert.equal((await d.state())!.indications.length, 0);
+	assert.equal(open(f).length, 0);
 });
 
 test("flow_entrada: el panel dice qué corre y desde cuándo, y se corta al ancho", () => {

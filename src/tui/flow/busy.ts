@@ -30,17 +30,22 @@ export function busyLines(theme: Theme, view: BusyView, elapsed: number, now: nu
 		.map((line) => truncateToWidth(line, Math.max(0, width), "…"));
 }
 
-interface Shown { ctx: ExtensionContext; done: () => void; tui?: TUI; timer?: ReturnType<typeof setInterval> }
+/** gone: el panel salió de la pila de diálogos de Pi. closing: ya se pidió bajarlo. */
+interface Shown { ctx: ExtensionContext; done: () => void; gone: () => void; closing?: true; tui?: TUI; timer?: ReturnType<typeof setInterval> }
 
 /** Abre, actualiza y baja el panel según lo que corre. Un solo panel por sesión. */
 export class FlowBusy {
 	private shown: Shown | undefined;
 	private view: BusyView | undefined;
+	private left: Promise<void> = Promise.resolve();
 	private readonly keys: BusyKeys;
-	private readonly now: () => number;
-	constructor(keys: BusyKeys, now: () => number = Date.now) { this.keys = keys; this.now = now; }
+	constructor(keys: BusyKeys) { this.keys = keys; }
 
 	get showing(): boolean { return this.shown !== undefined; }
+
+	/** Se cumple cuando no queda panel en la pila de Pi. Una pregunta tiene que esperarlo: Pi sólo avisa el diálogo de afuera
+	 * (`ui_prompt_start`), así que una abierta encima del panel no llega con su título al workspace ni a Herdr. */
+	closed(): Promise<void> { return this.left; }
 
 	/** view undefined: no corre nada que tome la pantalla (pausado, terminado, o OMI le pregunta algo a la persona). */
 	sync(ctx: ExtensionContext, view: BusyView | undefined): void {
@@ -49,19 +54,23 @@ export class FlowBusy {
 		if (this.shown) { this.shown.ctx = ctx; this.shown.tui?.requestRender(); return; }
 		// RPC, JSON y print no tienen editor que tapar.
 		if (!ctx.hasUI || ctx.mode !== "tui") return;
-		const shown: Shown = this.shown = { ctx, done: () => {} };
+		let gone!: () => void;
+		this.left = new Promise<void>((resolve) => { gone = resolve; });
+		const shown: Shown = this.shown = { ctx, done: () => {}, gone };
+		// La promesa de custom se cumple después de que Pi lo saca de su cuenta de diálogos (withUIPrompt): recién ahí se fue.
 		void ctx.ui.custom<void>((tui, theme, _keybindings, done) => {
 			shown.done = () => done(); shown.tui = tui;
 			// Se bajó antes de llegar a armarse.
 			if (this.shown !== shown) queueMicrotask(done);
 			else { shown.timer = setInterval(() => tui.requestRender(), FRAME_MS); shown.timer.unref?.(); }
 			return this.panel(theme, shown);
-		}).catch(() => {}).finally(() => this.forget(shown));
+		}).catch(() => {}).finally(() => { this.forget(shown); gone(); });
 	}
 
 	close(): void {
 		const shown = this.shown;
 		if (!shown) return;
+		shown.closing = true;
 		this.forget(shown);
 		shown.done();
 	}
@@ -74,15 +83,18 @@ export class FlowBusy {
 
 	private panel(theme: Theme, shown: Shown): Component & { dispose(): void } {
 		return {
-			render: (width) => this.view ? busyLines(theme, this.view, this.now() - this.view.since, this.now(), width) : [],
+			render: (width) => this.view ? busyLines(theme, this.view, Date.now() - this.view.since, Date.now(), width) : [],
 			handleInput: (data) => {
+				// Ya bajado, no responde: un segundo Esc no pausa dos veces.
+				if (this.shown !== shown) return;
 				if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) this.keys.pause(shown.ctx);
 				else if (data === "c" || data === "C" || matchesKey(data, "c")) this.keys.comment(shown.ctx);
 				// Cualquier otra tecla no hace nada: el flujo tiene la pantalla.
 			},
 			invalidate: () => {},
-			// Pi descarta los diálogos al cambiar de sesión o recargar, sin llamar a done.
-			dispose: () => this.forget(shown),
+			// Pi descarta los diálogos al cambiar de sesión o recargar sin llamar a done, y su promesa no se cumple nunca. Bajado
+			// con done, en cambio, se espera a la promesa: dispose llega antes de que Pi lo saque de su cuenta.
+			dispose: () => { this.forget(shown); if (!shown.closing) shown.gone(); },
 		};
 	}
 }

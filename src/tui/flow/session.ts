@@ -49,8 +49,10 @@ export class FlowSession {
 	driving: Promise<void> | undefined;
 	/** El panel que toma la pantalla mientras el flujo corre (#145). Lo pone la extensión. */
 	panel: FlowBusy | undefined;
-	/** Preguntas de OMI abiertas: mientras esperan a la persona, el panel se baja. */
+	/** Cuántas cosas piden el panel bajado: una pregunta de OMI que espera a la persona, o la pausa con Esc. */
 	private prompts = 0;
+	/** Los intentos del Implementador, para el panel. Se leen del flow.json fijado al pasarle el turno, no en cada dibujo. */
+	private maxAttempts = 3;
 	/** Qué corre y desde cuándo (Date.now), para el reloj del panel. Una pregunta en el medio no lo reinicia. */
 	private activity = ""; private since = 0;
 	private alive = true;
@@ -148,6 +150,8 @@ export class FlowSession {
 
 	/** El turno pasa al Implementador: sus tools, su modelo y nada más. */
 	async enterImplementer(ctx: ExtensionContext): Promise<string> {
+		// Antes de tocar modelo y tools: si el flow.json fijado no sirve, falla sin dejar nada a medias.
+		this.maxAttempts = stepOf(this.config(), "implementation").settings.max_attempts ?? 3;
 		const line = await this.model.enter(ctx);
 		const held = this.loadout.hold();
 		const available = new Set([...held, ...this.pi.getAllTools().map((tool) => tool.name)]);
@@ -172,10 +176,11 @@ export class FlowSession {
 		this.show(ctx);
 	}
 
-	/** OMI le pregunta algo a la persona: el panel se baja mientras tanto, porque lo que corre es la pregunta. */
-	async asking<T>(ctx: ExtensionContext, run: () => Promise<T>): Promise<T> {
+	/** Corre `run` con el panel bajado: una pregunta de OMI a la persona, o la pausa con Esc. Arranca cuando Pi ya sacó el
+	 * panel de su pila: si no, la pregunta queda anidada y el workspace y Herdr no ven su título. */
+	async withoutPanel<T>(ctx: ExtensionContext, run: () => Promise<T>): Promise<T> {
 		this.prompts++; this.show(ctx);
-		try { return await run(); }
+		try { await this.panel?.closed(); return await run(); }
 		finally { this.prompts--; this.show(ctx); }
 	}
 
@@ -209,8 +214,7 @@ export class FlowSession {
 		if (!s || s.status !== "running" || this.prompts > 0) return undefined;
 		const view: BusyView = { issue: s.issue.number, step: s.step, implementing: this.implementing, since: this.since, ...(this.work ? { work: this.work } : {}) };
 		if (!this.implementing) return view;
-		const max = stepOf(this.config(s), "implementation").settings.max_attempts ?? 3;
-		return { ...view, attempt: `intento ${Math.min(s.attempts + 1, max)} de ${max}` };
+		return { ...view, attempt: `intento ${Math.min(s.attempts + 1, this.maxAttempts)} de ${this.maxAttempts}` };
 	}
 
 	/** Al cerrar la sesión: un flujo que corría acá queda pausado y el panel se baja; nada más de la pantalla. */

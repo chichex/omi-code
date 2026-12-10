@@ -161,7 +161,7 @@ type Choice = "Seguir" | "Comentar" | "Pausar";
  * pregunta, el panel de trabajo se baja: la pregunta es lo que espera a la persona. */
 async function confirm(session: FlowSession, ctx: ExtensionContext, step: string, title: string, options: Choice[], signal: AbortSignal): Promise<boolean> {
 	if (!ctx.hasUI) { await session.pause(ctx, `${step} pide confirmación y esta sesión no tiene pantalla`); return false; }
-	return await session.asking(ctx, () => choose(session, ctx, step, title, options, signal));
+	return await session.withoutPanel(ctx, () => choose(session, ctx, step, title, options, signal));
 }
 async function choose(session: FlowSession, ctx: ExtensionContext, step: string, title: string, options: Choice[], signal: AbortSignal): Promise<boolean> {
 	for (;;) {
@@ -188,10 +188,12 @@ async function implementation(session: FlowSession, ctx: ExtensionContext, step:
 		if (ask && !await confirm(session, ctx, "implementation", `Implementación · issue #${state.issue.number}\n${state.issue.title}\n¿Implemento el pedido?`, ["Seguir", "Comentar", "Pausar"], signal)) return;
 		// Setup y gates de base pueden tardar minutos: cada comando se ve en el chat y en el pie, no sólo en la línea de estado.
 		const total = (step.settings.setup ?? []).length + (step.settings.gates ?? []).length;
+		// El panel, con sus teclas, sólo está en la TUI; en RPC y JSON lo escrito se sigue anotando.
+		const keys = ctx.hasUI && ctx.mode === "tui" ? "Con c le dejás una indicación; Esc pausa." : "Lo que escribas mientras tanto se anota para él.";
 		let started = 0;
 		const onCommand = (command: string, owner?: string) => {
 			const what = owner ? `esperando turno de checks (${owner}) para ${command}` : `${command} (${++started} de ${total})`;
-			session.working(ctx, what, `antes de pasarle el turno al Implementador corro el setup y los gates sobre la base: ${what}. Con c le dejás una indicación; Esc pausa.`);
+			session.working(ctx, what, `antes de pasarle el turno al Implementador corro el setup y los gates sobre la base: ${what}. ${keys}`);
 		};
 		session.working(ctx, "preparando implementation");
 		const checkout = { root: state.worktree, commonDir: state.commonDir }, deps = { ...session.gates, now: session.now, onCommand };
