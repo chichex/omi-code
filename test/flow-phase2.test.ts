@@ -92,7 +92,7 @@ test("flow_fase2: si GitHub rechaza el merge (rama protegida), pausa con su moti
 
 test("flow_fase2: si el PR avanzó a otro HEAD, no mergea y pausa con el motivo", async (t) => {
 	const f = await flowFixture(t, { flow: withMerge({ auto: false }) });
-	f.session.answers.push("Pausar");
+	f.session.answers.push("No");
 	const d = drive(f);
 	await toMerge(f, d);
 	await status(d, "paused");
@@ -107,19 +107,19 @@ test("flow_fase2: si el PR avanzó a otro HEAD, no mergea y pausa con el motivo"
 	assert.equal(f.selects.length, 1, "no vuelve a preguntar: el PR ya no es el revisado");
 });
 
-test("flow_fase2: con auto en false pregunta Seguir o Pausar; Pausar deja el flujo quieto y /omi-flow mergea sin volver a preguntar", async (t) => {
+test("flow_fase2: con auto en false pregunta Sí o No; No deja el flujo quieto y /omi-flow mergea sin volver a preguntar", async (t) => {
 	const f = await flowFixture(t, { flow: withMerge({ auto: false }) });
-	f.session.answers.push("Pausar");
+	f.session.answers.push("No");
 	const d = drive(f);
 	await toMerge(f, d);
 	await status(d, "paused");
-	assert.deepEqual(f.selects.at(-1)!.options, ["Seguir", "Pausar"]);
-	assert.match(f.selects.at(-1)!.title, /^Merge · issue #42\nPR #100 · [0-9a-f]{7} fix: value vale 2\n.*con squash\.\n¿Mergeo el PR\?$/);
+	assert.deepEqual(f.selects.at(-1)!.options, ["Sí", "No"]);
+	assert.match(f.selects.at(-1)!.title, /^Merge · issue #42\nPR #100 · [0-9a-f]{7} fix: value vale 2\n.*con squash\.\n¿Mergeo el PR\?\nEsc pausa$/);
 	const paused = (await d.state())!;
 	assert.equal(paused.step, "merge"); assert.equal(paused.reason, "Pausado por la persona");
 	assert.ok(!f.world.calls.some((args) => args[1] === "ready"), "pausado, no toca el PR");
 	assert.equal(puts(f).length, 0);
-	// Pausar, revisar el PR y retomar es decir «ya lo revisé» (#145).
+	// Decir que no, revisar el PR y retomar es decir «ya lo revisé» (#145).
 	await d.command("");
 	await status(d, "done");
 	assert.equal(f.selects.length, 1);
@@ -128,7 +128,7 @@ test("flow_fase2: con auto en false pregunta Seguir o Pausar; Pausar deja el flu
 
 test("flow_fase2: un merge hecho afuera cuenta: termina bien, anota su commit y no vuelve a mergear", async (t) => {
 	const f = await flowFixture(t, { flow: withMerge({ auto: false }) });
-	f.session.answers.push("Pausar");
+	f.session.answers.push("No");
 	const d = drive(f);
 	await toMerge(f, d);
 	await status(d, "paused");
@@ -144,7 +144,7 @@ test("flow_fase2: un merge hecho afuera cuenta: termina bien, anota su commit y 
 
 test("flow_fase2: un PR cerrado sin merge termina el flujo en done, con su motivo y sin error", async (t) => {
 	const f = await flowFixture(t, { flow: withMerge({ auto: false }) });
-	f.session.answers.push("Pausar");
+	f.session.answers.push("No");
 	const d = drive(f);
 	await toMerge(f, d);
 	await status(d, "paused");

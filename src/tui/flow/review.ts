@@ -113,7 +113,7 @@ async function begin(run: Run, yes: boolean): Promise<"go" | "end" | "stop"> {
 		return "stop";
 	}
 	if (!run.step.settings.auto_review && !yes) {
-		const answered = await ask(session, ctx, "pr", `Revisión · issue #${state.issue.number} · ronda ${number} de ${run.max}\nPR #${pr.number} · ${commit.sha.slice(0, 7)}\nLentes: ${run.lenses.join(", ")}\n¿Reviso el PR?`, ["Seguir", "Saltar", "Pausar"], signal);
+		const answered = await ask(session, ctx, "pr", `Revisión · issue #${state.issue.number} · ronda ${number} de ${run.max}\nPR #${pr.number} · ${commit.sha.slice(0, 7)}\nLentes: ${run.lenses.join(", ")}\n¿Reviso el PR?`, { optional: true }, signal);
 		if (answered === "stop") return "stop";
 		if (answered === "skip") {
 			await session.save((s) => { (s.rounds ??= []).push({ number, commit: commit.sha, stage: "done", findings: [], missing: [], skipped: true }); moveOn(s, session.config(s)); });
@@ -189,7 +189,7 @@ async function decide(run: Run, round: Round, yes: boolean): Promise<"fix" | "no
 	}
 	if (!run.step.settings.auto_fix && !yes) {
 		const told = state.indications.filter((item) => !item.delivered).length;
-		const answered = await ask(session, ctx, "pr", `Corrección · issue #${state.issue.number} · ronda ${round.number} de ${run.max}\n${opening.length} ${opening.length === 1 ? "hallazgo abre" : "hallazgos abren"} ronda${told ? ` · ${told === 1 ? "tu indicación le llega" : `tus ${told} indicaciones le llegan`} al Implementador` : ""}\n¿Lo corrijo?`, ["Seguir", "Comentar", "Pausar"], signal);
+		const answered = await ask(session, ctx, "pr", `Corrección · issue #${state.issue.number} · ronda ${round.number} de ${run.max}\n${opening.length} ${opening.length === 1 ? "hallazgo abre" : "hallazgos abren"} ronda${told ? ` · ${told === 1 ? "tu indicación le llega" : `tus ${told} indicaciones le llegan`} al Implementador` : ""}\n¿Lo corrijo?`, { note: true }, signal);
 		if (answered !== "yes") return "stop";
 	}
 	await session.save((s) => { roundOf(s, round.number).stage = "fixing"; s.attempts = 0; });

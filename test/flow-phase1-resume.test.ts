@@ -54,19 +54,19 @@ test("flow_fase1: si el PR ya se abrió antes de un corte, al retomar lo reusa e
 	assert.ok(!f.world.calls.some((args) => args[0] === "pr" && args[1] === "create"));
 });
 
-test("flow_fase1: con auto en false, el step que pedís con /omi-flow no pregunta; el siguiente pide Seguir o Pausar, y retomarlo no vuelve a preguntar", async (t) => {
+test("flow_fase1: con auto en false, el step que pedís con /omi-flow no pregunta; el siguiente pide Sí o No, y retomarlo no vuelve a preguntar", async (t) => {
 	const f = await flowFixture(t, { flow: flowFile({ auto: false }, { auto: false }) });
 	const d = drive(f);
 	await d.command("#42");
 	await until(() => f.sent.length === 1, "el arranque");
 	assert.equal(f.selects.length, 0, "implementation lo pediste vos (#145): no pregunta «¿Implemento el pedido?»");
 	await d.call("write", { path: "value.txt", content: "2\n" });
-	f.session.answers.push("Pausar");
+	f.session.answers.push("No");
 	await d.call("omi_flow_done", { message: "fix: value vale 2", summary: "Listo." });
 	await d.settle();
 	await until(async () => (await d.state())?.status === "paused", "la pausa antes del PR");
-	assert.deepEqual(f.selects[0]!.options, ["Seguir", "Pausar"], "antes del PR no hay Comentar");
-	assert.match(f.selects[0]!.title, /¿Abro el PR draft\?/);
+	assert.deepEqual(f.selects[0]!.options, ["Sí", "No"], "antes del PR no hay Sí, con una indicación");
+	assert.match(f.selects[0]!.title, /¿Abro el PR draft\?\nEsc pausa$/);
 	assert.equal(f.world.pulls.length, 0);
 	await d.command("");
 	await until(async () => (await d.state())?.status === "done", "el PR draft");
@@ -134,8 +134,8 @@ test("flow_fase1: un .omi/flow.json inválido no arranca nada; sin archivo vale 
 
 	const f = await flowFixture(t);
 	const d = drive(f);
-	// Todo pide confirmación, salvo implementation: la pediste con /omi-flow. Con los lentes de pr, también antes de revisar (Saltar).
-	f.session.answers.push("Seguir", "Saltar", "Seguir");
+	// Todo pide confirmación, salvo implementation: la pediste con /omi-flow. Con los lentes de pr, también antes de revisar (No la saltea).
+	f.session.answers.push("Sí", "No", "Sí");
 	await d.command("#42");
 	await until(() => f.sent.length === 1, "el arranque");
 	assert.match(f.sent[0]!.content, /no declara gates/);
@@ -146,7 +146,7 @@ test("flow_fase1: un .omi/flow.json inválido no arranca nada; sin archivo vale 
 	const state = (await d.state())!;
 	assert.deepEqual(state.skipped.map((s) => s.step), ["triage", "plan", "ship"]);
 	assert.match(state.skipped[2]!.reason, /Fase 6/);
-	assert.deepEqual(state.rounds!.map((round) => [round.number, round.skipped]), [[1, true]], "Saltar deja la revisión sin hacer, anotada en el estado");
+	assert.deepEqual(state.rounds!.map((round) => [round.number, round.skipped]), [[1, true]], "No deja la revisión sin hacer, anotada en el estado");
 	assert.ok(state.merge, "el default mergea");
 	await until(() => f.notes.some((n) => n.message.includes("La sesión volvió al repo principal")), "el cierre del flujo");
 	assert.deepEqual(await readdir(join(f.home, "repo-worktrees")), [], "y al terminar borra el worktree");

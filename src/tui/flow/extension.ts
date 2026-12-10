@@ -66,8 +66,8 @@ async function comment(session: FlowSession, ctx: ExtensionContext): Promise<voi
 	ctx.ui.notify(`Le pasé tu indicación al Implementador del flujo #${state.issue.number}.`, "info");
 }
 
-/** Esc en el panel: el flujo queda pausado en el worktree, como con Pausar, y corta al Implementador si tiene el turno. El
- * panel se baja enseguida. Si la pausa no se puede guardar, la sesión suelta el flujo como con /omi-flow stop: si no, el
+/** Esc en el panel: el flujo queda pausado en el worktree («Pausado con Esc»: nadie vio la pregunta del step que sigue, así que
+ * retomarlo la hace) y corta al Implementador si tiene el turno. El panel se baja enseguida. Si la pausa no se puede guardar, la sesión suelta el flujo como con /omi-flow stop: si no, el
  * panel volvería a tapar el editor y no habría cómo escribir /omi-flow stop. Si el flujo terminó justo mientras se pausaba,
  * se cierra como al terminar: la sesión no queda atada a un flujo terminado. */
 async function pauseNow(session: FlowSession, ctx: ExtensionContext): Promise<void> {
