@@ -334,7 +334,7 @@ para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual
   pasó los gates, nunca con bypass de admin. Un check en rojo, el plazo vencido, un PR que avanzó a otro HEAD o un merge que GitHub rechaza (protección,
   conflictos, permisos) pausan con el motivo. Un merge hecho en GitHub cuenta, y un PR cerrado sin merge termina el flujo. Antes de tocar GitHub mira el
   PR: un corte no mergea dos veces. El flujo termina con el merge.
-- **Perillas.** Con `"auto": false`, OMI pregunta antes del step: **Sí**, **Sí, con una indicación** (para el step) o **No**, que pausa. **Esc** pausa en cualquier pregunta. No pregunta si
+- **Perillas.** Con `"auto": false`, OMI pregunta antes del step: **Sí** o **No**, que pausa; antes de `implementation` suma **Sí, con una indicación** (para el step), y antes de abrir y de mergear el PR no. **Esc** pausa en cualquier pregunta. No pregunta si
   ya tiene tu sí: el `/omi-flow` que arranca el flujo es el sí al primer step, y el que retoma un step pausado en su pregunta es el sí a esa pregunta.
   El sí queda guardado. Con `auto_review: false`, `pr` pregunta antes de cada revisión (**Sí** o **No**, que sigue a `merge` sin revisar; para pausar ahí, **Esc**); con
   `auto_fix: false`, antes de cada corrección (**Sí**, **Sí, con una indicación** o **No**, que pausa). Todo fallo pausa con el motivo; `/omi-flow` reintenta ese step. Con el flujo

@@ -35,7 +35,8 @@ Una sesión tiene un solo flujo a la vez. Mientras corre, un panel tapa el edito
 Con el panel no se escribe en el chat, no corren comandos y no se abren otras vistas; el chat de arriba se sigue viendo.
 Sólo responden dos teclas:
 
-- **Esc** pausa el flujo, como el **No** a una pregunta. Si el Implementador tiene el turno, lo corta. Vuelve el editor y `/omi-flow` lo retoma.
+- **Esc** pausa el flujo. Si el Implementador tiene el turno, lo corta. Vuelve el editor y `/omi-flow` lo retoma; un step con
+  `auto: false` que todavía no llegó a preguntar, pregunta (ver Perillas y pausas).
   Si la pausa no se puede guardar (por ejemplo, porque otro proceso tiene el estado del flujo), la sesión lo suelta como
   `/omi-flow stop`: vuelve al repo principal y avisa por qué.
 - **c** pide una indicación. Le llega al Implementador si está trabajando, o al step siguiente si OMI corre algo por su
@@ -165,8 +166,9 @@ no duplica nada.
 
 ## Perillas y pausas
 
-- Con `"auto": false`, OMI pregunta antes del step: **Sí**, **Sí, con una indicación** (para el step) o **No**.
-- Toda pregunta es de sí o no, y dice abajo «Esc pausa»:
+- Con `"auto": false`, OMI pregunta antes del step: **Sí** o **No**. Antes de `implementation` suma **Sí, con una indicación**
+  (para el step); antes de abrir el PR y de mergearlo, no.
+- Toda pregunta es de sí o no, y en la TUI dice abajo «Esc pausa»:
 
   ```text
   ¿Mergeo el PR?
@@ -175,9 +177,9 @@ no duplica nada.
     No
   ```
 
-  - **Sí** hace lo que se pregunta. **Sí, con una indicación** lo hace y le suma un texto tuyo; se ofrece antes de `implementation` y de cada corrección.
+  - **Sí** hace lo que se pregunta. **Sí, con una indicación** lo hace y le suma un texto tuyo; se ofrece sólo antes de `implementation` y de cada corrección.
   - **No** no lo hace. Si el flujo no puede seguir sin eso, pausa: `/omi-flow #N` lo retoma y es el sí a esa pregunta. Si es optativo (la revisión de `auto_review`), lo saltea.
-  - **Esc** pausa en cualquier pregunta, optativa o no.
+  - **Esc** pausa en cualquier pregunta, optativa o no, también en el campo de la indicación. Retomar con `/omi-flow` es el sí a esa pregunta. En la revisión de `auto_review`, donde **No** saltea, es la forma de pausar.
 - En `pr`, `auto` sigue siendo la confirmación antes de abrir el PR. Con lentes, dos perillas más preguntan en cada ronda:
 
   | Perilla en `false` | Cuándo pregunta | Opciones |

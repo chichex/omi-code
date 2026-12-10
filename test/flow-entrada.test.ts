@@ -121,6 +121,25 @@ test("flow_entrada: el panel tapa el editor mientras OMI corre el setup y con el
 	assert.deepEqual(f.active(), ["read", "bash", "edit", "write"], "al terminar el turno vuelven las tools de la persona");
 });
 
+test("flow_entrada: «Esc pausa» va en el título de la pregunta sólo en la TUI: Herdr y los clientes RPC lo copian y ahí Esc no es una tecla de la pregunta", async (t) => {
+	for (const mode of ["tui", "rpc"]) {
+		const f = await flowFixture(t, { flow: flowFile({}, { auto: false }) });
+		(f.ctx as unknown as { mode: string }).mode = mode;
+		f.session.answers.push("Sí");
+		const d = drive(f);
+		await d.command("#42");
+		await until(() => f.sent.length === 1, "el arranque");
+		await d.call("write", { path: "value.txt", content: "2\n" });
+		await d.call("omi_flow_done", { message: "fix: value vale 2", summary: "Listo." });
+		await d.settle();
+		await until(async () => (await d.state())?.status === "done", `el PR (${mode})`);
+		assert.equal(f.selects.length, 1, mode);
+		assert.match(f.selects[0]!.title, /^PR draft · issue #42\n[^\n]*\n¿Abro el PR draft\?/, mode);
+		assert.equal(f.selects[0]!.title.endsWith("\nEsc pausa"), mode === "tui", `${mode}: ${f.selects[0]!.title}`);
+		assert.deepEqual(f.selects[0]!.options, ["Sí", "No"], mode);
+	}
+});
+
 test("flow_entrada: una confirmación baja el panel mientras pregunta y lo vuelve a subir; al terminar no queda panel", async (t) => {
 	const f = await flowFixture(t, { flow: flowFile({}, { auto: false }) });
 	const d = drive(f);

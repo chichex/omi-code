@@ -425,6 +425,26 @@ test("flow_fase3: con auto_fix en false pregunta antes de cada corrección; Sí,
 	await status(e, "done");
 });
 
+test("flow_fase3: Esc en el campo de «Sí, con una indicación» pausa el flujo; una indicación vacía vuelve a las opciones", async (t) => {
+	const f = await flowFixture(t, { flow: withLenses({ auto_fix: false }), model: MODEL });
+	f.session.answers.push("Sí, con una indicación", "Sí, con una indicación");
+	// Primero un texto en blanco (vuelve a preguntar) y después Esc (undefined: cierra el campo).
+	f.session.inputs.push("   ", undefined);
+	f.world.lens = ({ lens, attempt }) => lens === "security" && attempt === 1 ? MEDIUM : NONE;
+	const d = drive(f);
+	await implement(f, d);
+	await status(d, "paused");
+	const paused = (await d.state())!;
+	assert.equal(f.selects.length, 2, "la indicación vacía volvió a preguntar");
+	assert.equal(paused.reason, "Se cerró la confirmación sin elegir"); assert.deepEqual(paused.indications, []); assert.equal(f.sent.length, 1, "el turno no pasó al Implementador");
+	// Retomar es el sí a esa pregunta, sin la indicación.
+	await d.command("");
+	await until(() => f.sent.length === 2, "la corrección");
+	assert.equal(f.selects.length, 2, "no vuelve a preguntar");
+	await correct(f, d, 2, [{ id: "h1", fixed: true, note: "Listo" }]);
+	await status(d, "done");
+});
+
 test("flow_fase3: Esc y No pausan, según la pregunta, y /omi-flow retoma en la misma ronda sin volver a preguntar", async (t) => {
 	// Antes de revisar: No saltea (es optativa), así que para pausar queda Esc, que cierra la pregunta.
 	const f = await flowFixture(t, { flow: withLenses({ auto_review: false }), model: MODEL });
