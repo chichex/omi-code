@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { defaultFlowConfig, parseFlowConfig } from "../src/flow/config.ts";
+import { LENS_MAX_PARTS } from "../src/flow/lenses.ts";
 import { SEVERITY_CRITERIA } from "../src/flow/severity.ts";
 import { IMPLEMENTER_TOOLS } from "../src/tui/flow/prompts.ts";
 import { HANG, MODEL, drive, flowFile, flowFixture, load, until, type Fixture, type GhComment } from "./helpers/flow.ts";
@@ -133,14 +134,20 @@ test("flow_fase3: un lente sin resultado se reintenta, queda anotado en el comen
 	assert.match(rounds(f)[0]!.body, /\*\*Lentes sin resultado\*\* \(no frenan la revisión\):\n- `security`: error del proveedor: 503 overloaded/);
 	assert.match(f.world.pulls[0]!.body, /Lentes sin resultado: `security`/);
 	assert.equal(f.sent.length, 1, "no frena ni abre una ronda");
-	// Un lente que no contesta se corta por plazo.
+	// Un lente que no contesta se corta por plazo. Si ningún lente da resultado no hubo revisión: el flujo pausa en vez de seguir
+	// como si el PR estuviera limpio, sin publicar la ronda, y /omi-flow la reintenta (review de #147).
 	const slow = await flowFixture(t, { flow: withLenses({}, { merge: false, lenses: ["security"] }), model: MODEL, lens: { timeoutMs: 20 } });
 	slow.world.lens = () => HANG;
 	const e = drive(slow);
 	await implement(slow, e);
-	await status(e, "done");
+	await status(e, "paused");
 	assert.equal(slow.world.lensCalls.length, 3);
-	assert.match((await e.state())!.rounds![0]!.missing[0]!.reason, /^plazo vencido/);
+	const blind = (await e.state())!;
+	assert.match(blind.reason!, /^Ningún lente pudo revisar el PR #100 en la ronda 1: plazo vencido/); assert.equal(blind.rounds![0]!.stage, "review"); assert.equal(rounds(slow).length, 0, "no publica una ronda sin revisión");
+	slow.world.lens = () => NONE;
+	await e.command("#42");
+	await status(e, "done");
+	assert.equal(slow.world.lensCalls.length, 4, "/omi-flow reintenta la revisión"); assert.deepEqual((await e.state())!.rounds!.map((r) => [r.number, r.missing.length]), [[1, 0]]);
 	// Un diff que no entra en una llamada va por partes: el lente que falla en una parte lo dice.
 	const parts = await flowFixture(t, { flow: withLenses({}, { merge: false, lenses: ["security"] }), model: MODEL });
 	parts.world.lens = ({ user }) => /parte 2 de/.test(user) ? new Error("falló la parte") : NONE;
@@ -167,34 +174,41 @@ test("flow_fase3: el comentario de una persona con escritura abre una ronda; el 
 		{ id: 6005, kind: "pr", number: 100, login: "bot-app", body: "coverage 80%" },
 		{ id: 6006, kind: "pr", number: 100, login: "omi-user", body: "<!-- omi-flow:round:9 -->\nuna ronda vieja de OMI" },
 		{ id: 6007, kind: "review", number: 100, login: "maria", body: "revisá los límites" },
+		{ id: 6008, kind: "line", number: 100, login: "maria", body: "falta el límite superior", path: "value.txt", line: 1 },
+		// Lo del issue de antes de arrancar el flujo es la discusión del pedido, y un «LGTM» no pide nada (review de #147).
+		{ id: 6009, kind: "issue", number: 42, login: "maria", body: "discusión vieja del pedido", at: "2020-01-01T00:00:00Z" },
+		{ id: 6010, kind: "pr", number: 100, login: "maria", body: "LGTM 👍" },
 	);
 	f.world.lens = () => NONE;
 	const d = drive(f);
 	await implement(f, d);
 	await until(() => f.sent.length === 2, "la corrección");
 	const kickoff = f.sent[1]!.content;
-	for (const wanted of ["falta validar el input", "este valor viene de afuera", "ojo con los negativos", "revisá los límites"]) assert.ok(kickoff.includes(wanted), wanted);
-	for (const ignored of ["yo opino otra cosa", "coverage 80%", "una ronda vieja"]) assert.ok(!kickoff.includes(ignored), ignored);
+	for (const wanted of ["falta validar el input", "este valor viene de afuera", "falta el límite superior", "ojo con los negativos", "revisá los límites"]) assert.ok(kickoff.includes(wanted), wanted);
+	for (const ignored of ["yo opino otra cosa", "coverage 80%", "una ronda vieja", "discusión vieja del pedido", "LGTM"]) assert.ok(!kickoff.includes(ignored), ignored);
 	assert.match(kickoff, /"from": "comentario de @maria \(en una línea del diff\)"/); assert.match(kickoff, /"severity": "sin asignar"/);
-	assert.deepEqual((await d.state())!.handled, ["pr:6001", "line:6002", "review:6007", "issue:6003"], "los ids procesados quedan en el estado");
+	assert.deepEqual((await d.state())!.handled, ["pr:6001", "line:6002", "line:6008", "review:6007", "issue:6003"], "los ids procesados quedan en el estado");
 	await correct(f, d, 2, [
 		{ id: "h1", fixed: true, note: "Validé el input" },
 		{ id: "h2", fixed: false, severity: "low", note: "el valor ya viene validado arriba" },
-		{ id: "h3", fixed: true, severity: "medium", note: "Agregué el límite" },
-		{ id: "h4", fixed: false, severity: "low", note: "los negativos no aplican acá" },
+		{ id: "h3", fixed: true, severity: "medium", note: "Agregué el límite superior" },
+		{ id: "h4", fixed: true, severity: "medium", note: "Agregué el límite" },
+		{ id: "h5", fixed: false, severity: "low", note: "los negativos no aplican acá" },
 	]);
 	await status(d, "done");
 	const state = (await d.state())!, fixed = state.rounds![0]!.fix!.sha;
-	assert.deepEqual(state.rounds![0]!.findings.map((x) => [x.id, x.severity, x.outcome?.fixed, x.replied === true, x.resolved === true]), [["h1", "unknown", true, true, false], ["h2", "low", false, true, true], ["h3", "medium", true, true, false], ["h4", "low", false, true, false]], "el Implementador asigna la severidad de los comentarios; el de la línea queda resuelto");
+	assert.deepEqual(state.rounds![0]!.findings.map((x) => [x.id, x.severity, x.outcome?.fixed, x.replied === true, x.resolved === true]), [["h1", "unknown", true, true, false], ["h2", "low", false, true, false], ["h3", "medium", true, true, true], ["h4", "medium", true, true, false], ["h5", "low", false, true, false]], "el Implementador asigna la severidad de los comentarios; sólo queda resuelto el hilo que se corrigió");
 	// Cada comentario recibe su respuesta, con su marcador.
 	const byKey = (key: string): GhComment => replies(f).find((c) => c.body.startsWith(`<!-- omi-flow:reply:${key} -->`))!;
-	assert.equal(replies(f).length, 4);
+	assert.equal(replies(f).length, 5);
 	assert.deepEqual([byKey("pr:6001").kind, byKey("pr:6001").number], ["pr", 100]); assert.ok(byKey("pr:6001").body.includes(`Corregido en \`${sha7(fixed)}\``), byKey("pr:6001").body);
 	assert.ok(byKey("review:6007").body.includes(`Corregido en \`${sha7(fixed)}\``));
 	assert.deepEqual([byKey("issue:6003").kind, byKey("issue:6003").number], ["issue", 42], "el del issue se responde en el issue"); assert.match(byKey("issue:6003").body, /No lo cambio porque los negativos no aplican acá\./);
-	// El de una línea se responde en su hilo y el hilo queda resuelto.
+	// El de una línea se responde en su hilo. Si se corrigió, el hilo queda resuelto; si no se cambia, queda abierto, así se ve.
 	assert.deepEqual([byKey("line:6002").kind, byKey("line:6002").root, byKey("line:6002").number], ["line", 6002, 100]); assert.match(byKey("line:6002").body, /No lo cambio porque el valor ya viene validado arriba\./);
-	assert.equal(f.world.comments.find((c) => c.id === 6002)!.resolved, true); assert.equal(f.world.comments.find((c) => c.id === 6001)!.resolved, undefined, "un comentario general no se puede cerrar");
+	assert.equal(f.world.comments.find((c) => c.id === 6002)!.resolved, undefined, "no se corrigió: el hilo sigue abierto");
+	assert.ok(byKey("line:6008").body.includes(`Corregido en \`${sha7(fixed)}\``)); assert.equal(f.world.comments.find((c) => c.id === 6008)!.resolved, true);
+	assert.equal(f.world.comments.find((c) => c.id === 6001)!.resolved, undefined, "un comentario general no se puede cerrar");
 	assert.match(f.world.pulls[0]!.body, /comentario de `@maria`[^\n]*→ corregido en/);
 	// La segunda revisión ya no vuelve a contar lo que entró en la primera ni sus respuestas.
 	assert.equal(state.rounds![1]!.findings.length, 0);
@@ -223,7 +237,7 @@ test("flow_fase3: un comentario tardío durante merge abre otra ronda si quedan"
 	const d = drive(f);
 	await implement(f, d);
 	await until(() => f.sent.length === 2, "la corrección del comentario tardío");
-	assert.ok(f.notes.some((n) => /llegó un comentario después de la última ronda: vuelve a pr para otra/.test(n.message)));
+	assert.ok(f.notes.some((n) => /hay un comentario que ninguna ronda trató: vuelve a pr para otra/.test(n.message)));
 	assert.equal(puts(f).length, 0, "merge no mergeó con un comentario sin atender");
 	assert.match(f.sent[1]!.content, /falta documentar el cambio/);
 	await correct(f, d, 2, [{ id: "h1", fixed: true, note: "Documenté el cambio" }]);
@@ -246,9 +260,76 @@ test("flow_fase3: un comentario tardío sin rondas que queden: merge sigue, lo a
 	const state = (await d.state())!;
 	assert.equal(f.sent.length, 1, "no hay otra ronda"); assert.ok(state.merge, "merge siguió"); assert.equal(puts(f).length, 1);
 	assert.deepEqual(state.handled, ["pr:6100"]); assert.equal(state.rounds!.length, 1);
-	assert.match(replies(f)[0]!.body, /No lo cambio porque llegó después de la última ronda y no quedan rondas \(max_rounds: 1\)/);
-	assert.ok(f.notes.some((n) => n.type === "warning" && /llegó un comentario después de la última ronda y no quedan rondas/.test(n.message)));
+	assert.match(replies(f)[0]!.body, /No lo cambio porque no entró en ninguna ronda y no quedan rondas \(max_rounds: 1\)/);
+	assert.ok(f.notes.some((n) => n.type === "warning" && /hay un comentario que ninguna ronda trató y no quedan rondas/.test(n.message)));
 	assert.match(f.world.pulls[0]!.body, /comentario de `@maria`[^\n]*→ no se cambia/);
+});
+
+test("flow_fase3: un comentario tardío después del sí a merge vuelve a pr, y merge pregunta otra vez por el commit nuevo", async (t) => {
+	const flow = withLenses({ max_rounds: 3 }) as { steps: { id: string; settings?: unknown }[] };
+	flow.steps.find((step) => step.id === "merge")!.settings = { auto: false };
+	const f = await flowFixture(t, { flow, model: MODEL });
+	person(f, "maria", "maintain");
+	f.world.lens = () => NONE;
+	f.session.answers.push("Seguir", "Seguir");
+	// Llega con el sí a merge ya dado, al pasar el PR a listo: merge la ve antes del PUT (review de #147).
+	let late = false;
+	f.world.onCall = (args) => { if (!late && args[0] === "pr" && args[1] === "ready") { late = true; f.world.comments.push({ id: 6200, kind: "pr", number: 100, login: "maria", body: "falta documentar el cambio" }); } };
+	const d = drive(f);
+	await implement(f, d);
+	await until(() => f.sent.length === 2, "la corrección del comentario tardío");
+	const asked = () => f.selects.filter((select) => /¿Mergeo el PR\?/.test(select.title));
+	assert.equal(asked().length, 1); assert.equal(puts(f).length, 0);
+	await correct(f, d, 2, [{ id: "h1", fixed: true, note: "Documenté el cambio" }]);
+	await status(d, "done");
+	const state = (await d.state())!, fixed = state.rounds![1]!.fix!.sha;
+	assert.equal(asked().length, 2, "el sí de antes era para otro commit: merge vuelve a preguntar");
+	assert.ok(asked()[1]!.title.includes(sha7(fixed)), asked()[1]!.title); assert.ok(puts(f)[0]!.includes(`sha=${fixed}`));
+});
+
+test("flow_fase3: un diff que pasa el tope de partes se revisa hasta el tope y la ronda dice cuánto quedó afuera", async (t) => {
+	const f = await flowFixture(t, { flow: withLenses({}, { merge: false, lenses: ["security"] }), model: MODEL });
+	f.world.lens = () => NONE;
+	const d = drive(f);
+	await d.command("#42");
+	await until(() => f.sent.length === 1, "el arranque");
+	await d.call("write", { path: "value.txt", content: "2\n" });
+	// Unos 640 000 caracteres: más partes que el tope, y cada parte es una llamada por lente (review de #147).
+	await d.call("write", { path: "grande.txt", content: Array.from({ length: 12_000 }, (_, i) => `línea ${i} ${"relleno ".repeat(5)}`).join("\n") });
+	await d.call("omi_flow_done", { message: "fix: value vale 2", summary: "Listo." });
+	await d.settle();
+	await status(d, "done");
+	const missing = (await d.state())!.rounds![0]!.missing;
+	assert.equal(f.world.lensCalls.length, LENS_MAX_PARTS, "una llamada por parte, hasta el tope");
+	assert.equal(missing[0]!.lens, "todos"); assert.match(missing[0]!.reason, /^\d+ de \d+ partes del diff sin revisar: pasa el tope de 8 partes por lente$/);
+	assert.match(rounds(f)[0]!.body, /- `todos`: \d+ de \d+ partes del diff sin revisar/);
+	assert.ok(f.notes.some((n) => n.type === "warning" && /quedan sin revisar/.test(n.message)));
+});
+
+test("flow_fase3: justo después de empujar la corrección GitHub puede mostrar el commit de antes: OMI lo vuelve a mirar antes de pausar", async (t) => {
+	const f = await flowFixture(t, { flow: withLenses({}, { merge: false }), model: MODEL });
+	f.world.lens = ({ lens, attempt }) => lens === "security" && attempt === 1 ? MEDIUM : NONE;
+	const d = drive(f);
+	await implement(f, d);
+	await until(() => f.sent.length === 2, "la corrección");
+	const reviewed = (await d.state())!.commit!.sha;
+	// Las dos primeras lecturas después del push todavía muestran el commit revisado (review de #147).
+	let stale = 0;
+	f.world.headOf = (sha) => sha !== reviewed && stale < 2 ? (stale++, reviewed) : sha;
+	await correct(f, d, 2, [{ id: "h1", fixed: true, note: "Listo" }]);
+	await status(d, "done");
+	assert.equal(stale, 2); assert.deepEqual((await d.state())!.rounds!.map((r) => r.number), [1, 2]);
+	// Si sigue sin mostrarlo, pausa diciendo que está atrás, no que avanzó.
+	const g = await flowFixture(t, { flow: withLenses({}, { merge: false }), model: MODEL });
+	g.world.lens = ({ lens, attempt }) => lens === "security" && attempt === 1 ? MEDIUM : NONE;
+	const e = drive(g);
+	await implement(g, e);
+	await until(() => g.sent.length === 2, "la corrección");
+	const before = (await e.state())!.commit!.sha;
+	g.world.headOf = (sha) => sha === before ? sha : before;
+	await correct(g, e, 2, [{ id: "h1", fixed: true, note: "Listo" }]);
+	await status(e, "paused");
+	assert.match((await e.state())!.reason!, new RegExp(`^GitHub todavía muestra el PR #100 en ${before.slice(0, 12)}, de antes de la corrección`));
 });
 
 test("flow_fase3: con auto_review en false pregunta antes de cada revisión; Saltar sigue a merge sin revisar", async (t) => {
@@ -279,9 +360,16 @@ test("flow_fase3: con auto_fix en false pregunta antes de cada corrección; Come
 	assert.match(f.sent[1]!.content, /## Indicaciones de la persona\n- usá un helper para validar/);
 	assert.ok(f.prompts.includes("input: Tu indicación para el Implementador (la recibe en la corrección)"));
 	const state = (await d.state())!;
-	assert.deepEqual(state.indications.map((i) => [i.step, i.text, i.delivered]), [["pr", "usá un helper para validar", true]]);
-	await correct(f, d, 2, [{ id: "h1", fixed: true, note: "Con un helper" }]);
-	await status(d, "done");
+	assert.deepEqual(state.indications.map((i) => [i.step, i.text, i.delivered, i.round]), [["pr", "usá un helper para validar", true, 1]]);
+	// Si la corrección se corta y se retoma, la indicación vuelve a llegar: el arranque nuevo no depende de lo que guarde el chat (review de #147).
+	await d.emit("session_shutdown", {});
+	const reopened = await load(f), e = drive(f, reopened);
+	await e.emit("session_start", { reason: "resume" });
+	await e.command("#42");
+	await until(() => f.sent.length === 3, "el Implementador retoma la corrección");
+	assert.match(f.sent[2]!.content, /retomás el intento/); assert.match(f.sent[2]!.content, /## Indicaciones de la persona\n- usá un helper para validar/);
+	await correct(f, e, 3, [{ id: "h1", fixed: true, note: "Con un helper" }]);
+	await status(e, "done");
 });
 
 test("flow_fase3: Pausar deja el flujo quieto y /omi-flow lo retoma en la misma ronda, sin volver a preguntar", async (t) => {
@@ -387,7 +475,9 @@ test("flow_fase3: Perfiles: cada lente usa la fila pr · <lente>; una fila vací
 
 test("flow_fase3: bajo el umbral de confianza el Implementador pregunta con omi_ask; el umbral sale de settings.confidence", async (t) => {
 	const f = await flowFixture(t, { flow: withLenses({}, { merge: false, settings: { confidence: { what: 60, how: 90 } } }), model: MODEL });
-	f.tools.set("omi_ask", { name: "omi_ask", label: "Preguntar", description: "", parameters: {}, execute: async () => ({ content: [{ type: "text", text: "respondió" }], details: undefined }) } as never);
+	// Si el panel está arriba cuando se abre la pregunta, la pregunta queda anidada y el workspace y Herdr no la ven (review de #147).
+	const panelUp: boolean[] = [];
+	f.tools.set("omi_ask", { name: "omi_ask", label: "Preguntar", description: "", parameters: {}, execute: async () => { panelUp.push(f.panels.some((p) => p.open)); return { content: [{ type: "text", text: "respondió" }], details: undefined }; } } as never);
 	f.world.lens = ({ lens, attempt }) => lens === "security" && attempt === 1 ? MEDIUM : NONE;
 	const d = drive(f);
 	await d.command("#42");
@@ -397,7 +487,11 @@ test("flow_fase3: bajo el umbral de confianza el Implementador pregunta con omi_
 	await d.call("omi_flow_done", { message: "fix: value vale 2", summary: "Listo." });
 	await d.settle();
 	await until(() => f.sent.length === 2, "la corrección");
-	assert.ok(f.active().includes("omi_ask")); assert.equal((await d.call("omi_ask", {})).text, "respondió");
+	assert.ok(f.active().includes("omi_ask"));
+	await until(() => f.panels.at(-1)?.open === true, "el panel de la corrección");
+	assert.equal((await d.call("omi_ask", {})).text, "respondió");
+	assert.deepEqual(panelUp, [false], "la pregunta se abre con el panel bajado");
+	await until(() => f.panels.at(-1)?.open === true, "el panel vuelve al terminar la pregunta");
 	assert.match(f.sent[1]!.content, /confianza es menor a 60%, o de cómo hacerlo y es menor a 90%, preguntale a la persona con omi_ask/);
 	assert.match(f.sent[1]!.content, /Escribir otra respuesta/);
 	await correct(f, d, 2, [{ id: "h1", fixed: true, note: "Listo" }]);

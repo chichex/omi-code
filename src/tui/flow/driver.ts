@@ -255,7 +255,7 @@ async function mergePullRequest(session: FlowSession, ctx: ExtensionContext, ste
 	let pull = await read();
 	const settled = await landed(session, ctx, pull, commit.sha);
 	if (settled !== undefined) return settled;
-	// Un comentario de una persona con escritura que llegó después de la última ronda: si quedan rondas, vuelve a `pr`.
+	// Un comentario de una persona con escritura que ninguna ronda trató: si quedan rondas, vuelve a `pr`.
 	if (await lateComments(session, ctx, signal)) return true;
 	if (state.stage !== "working") {
 		const limit = minutes(session.ci.limitMs);

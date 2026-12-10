@@ -33,7 +33,8 @@ export const check = (name: string, conclusion?: string, startedAt = "2026-12-09
 export const MODEL = { provider: "fake", id: "orquestador", api: "openai-completions", reasoning: false, maxTokens: 4096, contextWindow: 100000 };
 /** Un comentario de GitHub. kind: general del PR (`pr`), del issue (`issue`), en una línea del diff (`line`, con `path`, `line` y, si
  * es una respuesta, `root`) o el cuerpo de una review (`review`). `number` es el del PR o del issue donde está. */
-export interface GhComment { id: number; kind: "issue" | "pr" | "line" | "review"; number: number; login: string; body: string; path?: string; line?: number; root?: number; resolved?: boolean }
+/** `at`: cuándo se escribió; sin esto, GitHub lo informa como recién escrito. */
+export interface GhComment { id: number; kind: "issue" | "pr" | "line" | "review"; number: number; login: string; body: string; path?: string; line?: number; root?: number; resolved?: boolean; at?: string }
 /** Lo que recibe el lente falso en cada llamada. `attempt` cuenta las llamadas de ese lente. */
 export interface LensCall { lens: string; system: string; user: string; attempt: number; model: unknown; tools: unknown; options: unknown }
 /** Un lente que no contesta nunca: el plazo lo corta. */
@@ -56,6 +57,8 @@ export interface FlowWorld {
 	afterPost?: (comment: GhComment) => string | void; onCall?: (args: string[]) => void | Promise<void>;
 	/** Perfiles de modelos y los modelos que existen en esta máquina ("proveedor/id"). */
 	catalog: ProfileCatalog; models: Map<string, unknown>;
+	/** El HEAD que GitHub informa de un PR, dado el de la rama: así se simula que todavía no muestra un push. */
+	headOf?: (sha: string) => string;
 }
 
 /** Un `streamSimple` falso: contesta lo que diga `world.lens`. */
@@ -104,7 +107,7 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 		await world.onCall?.(args);
 		const out = (value: unknown) => ({ code: 0, stdout: JSON.stringify(value), stderr: "" });
 		const issueJson = (n: number) => { const issue = world.issues.get(n); return issue && { number: n, ...issue, url: `https://github.com/${REPO}/issues/${n}`, state: "OPEN" }; };
-		const pullJson = (p: Pull) => ({ number: p.number, url: `https://github.com/${REPO}/pull/${p.number}`, state: p.state, isDraft: p.isDraft ?? true, headRefName: p.head, headRefOid: git(bare, "rev-parse", `refs/heads/${p.head}`), isCrossRepository: false });
+		const pullJson = (p: Pull) => ({ number: p.number, url: `https://github.com/${REPO}/pull/${p.number}`, state: p.state, isDraft: p.isDraft ?? true, headRefName: p.head, headRefOid: ((sha: string) => world.headOf?.(sha) ?? sha)(git(bare, "rev-parse", `refs/heads/${p.head}`)), isCrossRepository: false });
 		const pull = (n: number) => world.pulls.find((p) => p.number === n);
 		const fail = (stderr: string) => ({ code: 1, stdout: "", stderr });
 		if (args[0] === "repo" && args[1] === "view") return out({ nameWithOwner: REPO, hasIssuesEnabled: true, isFork: false, defaultBranchRef: { name: "main" } });
@@ -144,7 +147,7 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 		}
 		// Comentarios (#143): leerlos, publicar, responder en un hilo, cerrarlo y editar el cuerpo del PR.
 		const path = args[1] ?? "", listing = args[0] === "api" && args.includes("--slurp");
-		const json = (c: GhComment) => ({ id: c.id, body: c.body, user: { login: c.login, type: "User" }, ...(c.kind === "line" ? { path: c.path, line: c.line ?? null, original_line: c.line ?? null, in_reply_to_id: c.root ?? null } : { state: "COMMENTED" }) });
+		const json = (c: GhComment) => ({ id: c.id, body: c.body, user: { login: c.login, type: "User" }, created_at: c.at ?? new Date().toISOString(), ...(c.kind === "line" ? { path: c.path, line: c.line ?? null, original_line: c.line ?? null, in_reply_to_id: c.root ?? null } : { state: "COMMENTED" }) });
 		const of = (kinds: GhComment["kind"][], number: string | undefined) => world.comments.filter((c) => kinds.includes(c.kind) && c.number === Number(number));
 		const add = (kind: GhComment["kind"], number: number, body: string, more: Partial<GhComment> = {}) => {
 			const comment: GhComment = { id: 5000 + world.comments.length, kind, number, login: world.me, body, ...more };
@@ -257,8 +260,12 @@ export function drive(f: Fixture, loaded: Loaded = f) {
 		/** Una llamada del modelo: pasa por tool_call como en Pi. */
 		async call(name: string, params: Record<string, unknown>) {
 			const blocked = await emit("tool_call", { toolName: name, input: params, toolCallId: "c" });
-			if (blocked && typeof blocked === "object" && "block" in blocked) return { blocked: true, text: String((blocked as { reason?: string }).reason ?? "") };
+			if (blocked && typeof blocked === "object" && "block" in blocked) {
+				await emit("tool_execution_end", { toolName: name, toolCallId: "c", isError: true });
+				return { blocked: true, text: String((blocked as { reason?: string }).reason ?? "") };
+			}
 			const result = await loaded.tools.get(name)!.execute("c", params, new AbortController().signal, undefined, f.ctx as never);
+			await emit("tool_execution_end", { toolName: name, toolCallId: "c", result, isError: false });
 			return { blocked: false, result, text: result.content.map((part: { type: string; text?: string }) => part.type === "text" ? part.text ?? "" : "").join("\n") };
 		},
 		/** Fin del turno del modelo, como lo cierra Pi. */

@@ -1,9 +1,9 @@
 // Cuerpo del PR draft que abre OMI Flow: presentación pura del estado, sin Git ni GitHub. Todo dato del modelo, de un
 // comando o de la persona pasa por flow/markdown.ts: en GitHub nada queda activo. La salida de los gates no entra: nadie
 // la revisa antes de publicar y puede traer credenciales. Con las rondas de revisión de `pr` (#143), el cuerpo las suma.
-import { opensRound } from "./findings.ts";
+import { opensRound, redact } from "./findings.ts";
 import { cell, code, prose, text } from "./markdown.ts";
-import { findingLine, publishable } from "./review-comment.ts";
+import { findingLine, fit, GITHUB_TEXT_LIMIT, publishable } from "./review-comment.ts";
 import type { Finding, FlowState, GateRun, Round } from "./state.ts";
 
 export const PR_MARKER = "<!-- omi-flow:pr -->";
@@ -23,25 +23,30 @@ function result(finding: Finding, fix: Round["fix"]): string {
 	if (outcome.fixed && fix) return ` → corregido en ${code(fix.sha.slice(0, 7))}`;
 	return ` → no se cambia${outcome.note.trim() ? `: ${publishable(outcome.note, 300)}` : ""}`;
 }
-function rounds(state: FlowState): string[] {
+/** Las rondas en `budget` caracteres: cada una tiene su parte, y lo que no entra queda en el comentario de esa ronda en el PR. */
+function rounds(state: FlowState, budget: number): string[] {
 	const all = state.rounds ?? [];
 	if (!all.length) return [];
+	const share = Math.max(1000, Math.floor(budget / all.length) - 500);
 	return ["", "## Revisión", "Las rondas de los lentes de `pr` y lo que se hizo con cada hallazgo.", ...all.flatMap((round) => [
 		"", `### Ronda ${round.number} · ${code(round.commit.slice(0, 7))}${round.skipped ? " · la persona la salteó" : ""}`,
-		...(round.findings.length ? round.findings.map((finding) => `${findingLine(finding)}${result(finding, round.fix)}`) : [round.skipped ? "Sin revisar." : "Sin hallazgos."]),
-		...(round.missing.length ? [`Lentes sin resultado: ${round.missing.map((miss) => code(miss.lens)).join(", ")}.`] : []),
-		...(round.fix ? [`Corrección: ${code(round.fix.sha.slice(0, 7))} ${text(round.fix.message)}`] : []),
+		...(round.findings.length
+			? fit(round.findings.map((finding) => `${findingLine(finding)}${result(finding, round.fix)}`), share, (left) => `- … y ${left} más en el comentario de la ronda ${round.number}`)
+			: [round.skipped ? "Sin revisar." : "Sin hallazgos."]),
+		...(round.missing.length ? [`Lentes sin resultado: ${[...new Set(round.missing.map((miss) => miss.lens))].map(code).join(", ")}.`] : []),
+		...(round.fix ? [`Corrección: ${code(round.fix.sha.slice(0, 7))} ${text(redact(round.fix.message))}`] : []),
 	])];
 }
 
 export function pullRequestBody(state: FlowState): string {
 	const n = state.issue.number, summary = state.commit?.summary.trim();
 	const indications = state.indications.filter((i) => i.step === "implementation");
-	return [PR_MARKER, `Closes #${n}`, "", `_PR draft abierto por OMI Flow para el issue #${n} · ${text(state.issue.title)}._`, "",
+	const head = [PR_MARKER, `Closes #${n}`, "", `_PR draft abierto por OMI Flow para el issue #${n} · ${text(state.issue.title)}._`, "",
 		"## Qué cambia", summary ? prose(summary) : "_El Implementador no dejó un resumen._", "",
 		"## Gates", "Lo que corrió OMI sobre el commit, antes del push.", "", ...gates(state),
-		...(indications.length ? ["", "## Indicaciones de la persona", ...indications.map((i) => `- ${prose(i.text)}`)] : []),
-		...rounds(state),
-		"", `<sub>Base ${code(state.base.commit.slice(0, 12))} de origin/main · rama ${code(state.branch)}.</sub>`]
-		.map((line, index) => index === 0 ? line : defang(line)).join("\n");
+		...(indications.length ? ["", "## Indicaciones de la persona", ...indications.map((i) => `- ${prose(i.text)}`)] : [])];
+	const tail = ["", `<sub>Base ${code(state.base.commit.slice(0, 12))} de origin/main · rama ${code(state.branch)}.</sub>`];
+	// GitHub rechaza un cuerpo de más de 65 536 caracteres: las rondas usan lo que queda, así sumarlas no lo pasa.
+	const room = GITHUB_TEXT_LIMIT - [...head, ...tail].join("\n").length;
+	return [...head, ...rounds(state, room), ...tail].map((line, index) => index === 0 ? line : defang(line)).join("\n");
 }

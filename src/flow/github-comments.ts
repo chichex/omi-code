@@ -4,8 +4,8 @@
 import { gh, json, object, type GitHub } from "./github.ts";
 import { terminalSafe } from "./terminal.ts";
 
-/** Un comentario de GitHub. `bot`: lo escribió una app, no una persona. */
-export interface RemoteComment { id: number; author: string; bot: boolean; body: string }
+/** Un comentario de GitHub. `bot`: lo escribió una app, no una persona. `at`: cuándo se escribió, si GitHub lo dice. */
+export interface RemoteComment { id: number; author: string; bot: boolean; body: string; at?: string }
 /** Un comentario en una línea del diff; `thread` es el comentario raíz de su hilo. */
 export interface LineComment extends RemoteComment { path: string; line?: number; thread: number }
 
@@ -34,7 +34,8 @@ function remote(item: Record<string, unknown>): RemoteComment {
 	const body = item.body === null || item.body === undefined ? "" : item.body;
 	if (typeof body !== "string") throw new Error("Comentario de GitHub inválido");
 	const login = typeof user?.login === "string" ? user.login : "";
-	return { id: id(item.id, "Comentario"), author: login, bot: !user || user.type === "Bot" || login.endsWith("[bot]"), body: terminalSafe(body).slice(0, MAX_BODY) };
+	const at = [item.created_at, item.submitted_at].find((value): value is string => typeof value === "string" && !Number.isNaN(Date.parse(value)));
+	return { id: id(item.id, "Comentario"), author: login, bot: !user || user.type === "Bot" || login.endsWith("[bot]"), body: terminalSafe(body).slice(0, MAX_BODY), ...(at ? { at } : {}) };
 }
 
 /** Los comentarios generales de un PR o de un issue (en GitHub, los de un PR son los de su issue). */

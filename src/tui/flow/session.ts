@@ -171,6 +171,8 @@ export class FlowSession {
 		return line;
 	}
 	async leaveImplementer(ctx: ExtensionContext): Promise<void> {
+		// Una pregunta de omi_ask cortada sin su tool_execution_end no deja el panel bajado para siempre.
+		this.answered();
 		if (!this.implementing) return;
 		this.implementing = false;
 		// Con el turno todavía en curso, las tools y el modelo se devuelven cuando termina (unfence en agent_settled).
@@ -197,6 +199,24 @@ export class FlowSession {
 		this.line = new Promise<void>((resolve) => { release = resolve; });
 		try { await previous; await this.panel?.closed(); return await run(); }
 		finally { release(); this.prompts--; if (restart) this.activity = ""; this.show(ctx); }
+	}
+
+	private asks = new Map<string, () => void>();
+	/** El omi_ask del Implementador lo corre Pi, no withoutPanel: igual baja el panel y espera su turno detrás de otra pregunta,
+	 * hasta que termina la tool (`answered`). Si no, su pregunta queda anidada en el panel y el workspace y Herdr no se enteran de
+	 * que el flujo espera a la persona. Resuelve cuando la pregunta ya se puede abrir. */
+	asking(ctx: ExtensionContext, id: string): Promise<void> {
+		return new Promise<void>((ready) => {
+			let done!: () => void;
+			const over = new Promise<void>((resolve) => { done = resolve; });
+			this.asks.get(id)?.();
+			this.asks.set(id, done);
+			void this.withoutPanel(ctx, async () => { ready(); await over; }, true);
+		});
+	}
+	/** Terminó la tool `id` (sin id, todas): el panel vuelve si no queda otra pregunta. */
+	answered(id?: string): void {
+		for (const [key, done] of [...this.asks]) if (id === undefined || key === id) { this.asks.delete(key); done(); }
 	}
 
 	get hostBusy(): boolean { return this.work !== undefined; }

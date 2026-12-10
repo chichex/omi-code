@@ -84,8 +84,9 @@ const StateSchema = Type.Object({
 	handled: Type.Optional(Type.Array(Text(64), { maxItems: 5000 })),
 	/** El merge del PR: el commit que dejó en main y cuándo. Lo recibe `ship`. */
 	merge: Type.Optional(Type.Object({ commit: Sha(), at: Text(64) }, { additionalProperties: false })),
-	/** Lo que la persona escribió para el flujo (Comentar, o mientras corría) y el step que lo recibe. */
-	indications: Type.Array(Type.Object({ at: Text(64), step: Text(64), text: Text(8000), delivered: Type.Boolean() }, { additionalProperties: false }), { maxItems: 100 }),
+	/** Lo que la persona escribió para el flujo (Comentar, o mientras corría) y el step que lo recibe. `round`: la ronda de `pr`
+	 * cuya corrección la recibió; si la corrección se retoma, se le vuelve a dar. */
+	indications: Type.Array(Type.Object({ at: Text(64), step: Text(64), text: Text(8000), delivered: Type.Boolean(), round: Type.Optional(Type.Integer({ minimum: 1 })) }, { additionalProperties: false }), { maxItems: 100 }),
 	skipped: Type.Array(Type.Object({ step: Text(64), reason: Text(500) }, { additionalProperties: false }), { maxItems: 20 }),
 	/** Quién lo está corriendo: un solo proceso a la vez. */
 	owner: Type.Optional(Type.Object({ pid: Type.Integer({ minimum: 1 }), hostname: Text(255), session: Text(200) }, { additionalProperties: false })),

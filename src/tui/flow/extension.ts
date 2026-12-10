@@ -6,6 +6,7 @@ import type { Io } from "../../cli/io.ts";
 import { assertSameRepo, parseFlowRequest } from "../../flow/request.ts";
 import { readFlowState } from "../../flow/state.ts";
 import { terminalSafe } from "../../flow/terminal.ts";
+import { ASK_TOOL } from "../questions/tool.ts";
 import { FlowBusy } from "./busy.ts";
 import { begin, drive, resume } from "./driver.ts";
 import { flowSection, nudge, statusText, FLOW_MESSAGE } from "./prompts.ts";
@@ -22,7 +23,14 @@ export interface FlowExtensionDeps extends FlowDeps { link: FlowWorkspaceLink; o
 async function record(session: FlowSession, text: string, delivered: boolean): Promise<string | undefined> {
 	const state = session.state;
 	if (!state) return "la sesión ya no tiene el flujo";
-	try { await session.save((s) => { s.indications.push({ at: session.now(), step: state.step, text: text.slice(0, 8000), delivered }); }); return undefined; }
+	try {
+		await session.save((s) => {
+			// Una que le llega al Implementador en plena corrección es de esa ronda: si la corrección se retoma, se le vuelve a dar.
+			const fixing = delivered && s.step === "pr" ? s.rounds?.findLast((round) => round.stage === "fixing")?.number : undefined;
+			s.indications.push({ at: session.now(), step: state.step, text: text.slice(0, 8000), delivered, ...(fixing ? { round: fixing } : {}) });
+		});
+		return undefined;
+	}
 	catch (error) { return message(error); }
 }
 
@@ -143,10 +151,14 @@ function registerTurns(pi: ExtensionAPI, session: FlowSession): void {
 		event.systemPromptOptions.sections ??= {};
 		event.systemPromptOptions.sections.omi_flow = flowSection(state, session.implementing);
 	});
-	pi.on("tool_call", (event) => {
+	pi.on("tool_call", async (event, ctx) => {
 		if (session.fenced && !session.allowed.includes(event.toolName)) return { block: true, reason: `El Implementador de OMI Flow no usa ${event.toolName}: trabajá con ${session.allowed.join(", ")}.` };
 		if (!session.implementing && event.toolName.startsWith("omi_flow_")) return { block: true, reason: "Sólo el Implementador de un flujo usa esta tool." };
+		// La pregunta del Implementador baja el panel antes de abrirse y lo devuelve al terminar, como las de OMI.
+		if (session.implementing && event.toolName === ASK_TOOL) await session.asking(ctx, event.toolCallId);
+		return undefined;
 	});
+	pi.on("tool_execution_end", (event) => { session.answered(event.toolCallId); });
 }
 
 export function flowExtension(io: Io, args: readonly string[], deps: FlowExtensionDeps): Exclude<InlineExtension, ExtensionFactory> {

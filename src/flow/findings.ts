@@ -15,14 +15,23 @@ export const opensRound = (finding: Pick<Finding, "severity">): boolean => findi
 
 // Tapar secretos va antes de cualquier otro tratamiento de un texto que se publica o se guarda: lo que escribe un lente, el
 // Implementador o una persona puede traer un token pegado de un log.
-// Los tokens de GitHub (también el de `gh`) y, por nombre, los valores de `*_TOKEN`, `*_KEY` y `*SECRET*`.
-const GITHUB_TOKEN = /\b(?:gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,})/g;
-const SECRET_NAME = "(?:[A-Z][A-Z0-9_]*_)?(?:TOKEN|KEY)|[A-Z0-9_]*SECRET[A-Z0-9_]*";
-const ASSIGNED = new RegExp(`\\b(${SECRET_NAME})(["']?\\s*[=:]\\s*)("[^"\\n]*"|'[^'\\n]*'|[^\\s"'\`,;)]+)`, "g");
+// Los tokens con forma conocida: los de GitHub (también el de `gh`), los `sk-…` (Anthropic, OpenAI), los de AWS (`AKIA…`) y los
+// de Slack (`xox…`), y lo que sigue a `Bearer`.
+const KNOWN_TOKEN = /\b(?:gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|sk-(?:ant-)?[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{8,})/g;
+const BEARER = /\b(Bearer[ \t]+)[A-Za-z0-9._~+/=-]{8,}/gi;
+// Y, por nombre, el valor de algo que se llama token, key, secret o password, sin importar mayúsculas: GH_TOKEN, api_key,
+// «password», DB_PASSWORD. El nombre empieza en un borde: «monkey» no es una key.
+const SECRET_NAME = "(?:[A-Za-z0-9]+[_-])*(?:token|key|secret|passw(?:or)?d|pwd)(?:[_-][A-Za-z0-9]+)*";
+const ASSIGNED = new RegExp(`(?<![A-Za-z0-9_-])(${SECRET_NAME})(["']?[ \\t]*([=:])[ \\t]*)("[^"\\n]*"|'[^'\\n]*'|[^\\s"'\`,;)]+)`, "gi");
+/** Un valor suelto después de «:» es un secreto si no parece una palabra: «GH_TOKEN: queda en el log» es prosa;
+ * «password: hunter2», no. Con «=» o entre comillas siempre es un valor. */
+const credential = (value: string) => value.length >= 16 || (value.length >= 6 && /[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]/.test(value));
 export const HIDDEN = "[tapado]";
-/** Ej.: «GH_TOKEN=ghp_abc123…» → «GH_TOKEN=[tapado]». */
+/** Ej.: «GH_TOKEN=ghp_abc123…» → «GH_TOKEN=[tapado]»; «Authorization: Bearer abc…» → «Authorization: Bearer [tapado]». */
 export function redact(value: string): string {
-	return value.replace(GITHUB_TOKEN, HIDDEN).replace(ASSIGNED, (_all, name: string, separator: string) => `${name}${separator}${HIDDEN}`);
+	return value.replace(KNOWN_TOKEN, HIDDEN).replace(BEARER, (_all, bearer: string) => `${bearer}${HIDDEN}`)
+		.replace(ASSIGNED, (all, name: string, separator: string, operator: string, secret: string) =>
+			operator === "=" || /^["']/.test(secret) || credential(secret) ? `${name}${separator}${HIDDEN}` : all);
 }
 
 /** Una ruta relativa del repo, sin `..` ni controles: lo demás no se publica como ubicación. */

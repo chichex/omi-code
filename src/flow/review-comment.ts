@@ -18,18 +18,31 @@ export const hasMarker = (body: string, marker: string) => firstLine(body).trim(
 export const publishable = (value: string, max = 1500): string => prose(clipText(redact(value), max));
 
 const MAX_LISTED = 60;
+/** GitHub rechaza un comentario o un cuerpo de más de 65 536 caracteres: lo que OMI publica queda debajo de esto. */
+export const GITHUB_TEXT_LIMIT = 60_000;
 /** Un hallazgo como ítem de lista. Ej.: «- **medium** · `security` · `src/a.ts:12` — falta validar el input». */
 export function findingLine(finding: Finding): string {
 	const from = finding.comment ? `comentario de ${code(`@${finding.comment.author}`)}` : code(finding.source), place = where(finding);
 	return `- **${finding.severity}** · ${from}${place ? ` · ${code(place)}` : ""} — ${publishable(finding.text)}`;
 }
-function listed(findings: readonly Finding[]): string[] {
-	return [...findings.slice(0, MAX_LISTED).map(findingLine), ...(findings.length > MAX_LISTED ? [`- … y ${findings.length - MAX_LISTED} más`] : [])];
+/** Hasta `max` líneas que entran en `budget` caracteres, contando el salto de cada una. Si no entran todas, la última dice
+ * cuántas quedaron afuera: `more(n)`, que siempre entra. Ej.: 200 hallazgos largos → los que entran y «- … y 170 más». */
+export function fit(lines: readonly string[], budget: number, more: (left: number) => string, max = Number.POSITIVE_INFINITY): string[] {
+	const kept: string[] = [];
+	let used = 0;
+	for (const [index, line] of lines.entries()) {
+		const room = index === lines.length - 1 ? 0 : more(lines.length - index - 1).length + 1;
+		if (kept.length >= max || used + line.length + 1 + room > budget) return [...kept, more(lines.length - index)];
+		kept.push(line); used += line.length + 1;
+	}
+	return kept;
 }
+const listed = (findings: readonly Finding[], budget: number): string[] => fit(findings.map(findingLine), budget, (left) => `- … y ${left} más`, MAX_LISTED);
 
 /** El comentario de una ronda: los hallazgos de todos los lentes y de las personas, lo que quedó anotado y los lentes sin resultado.
  * Con la última revisión no se corrige nada: lo que se mergea es lo que se revisó. */
 export function roundComment(round: Round, max: number): string {
+	// Cada lista tiene su parte de GITHUB_TEXT_LIMIT: 36 000 + 14 000 + 8 000, más los títulos.
 	const opening = round.findings.filter(opensRound), noted = round.findings.filter((finding) => !opensRound(finding)), last = round.number >= max;
 	const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 	return [
@@ -38,10 +51,10 @@ export function roundComment(round: Round, max: number): string {
 		`Commit revisado: ${code(round.commit.slice(0, 7))}.`, "",
 		...(opening.length
 			? [last ? `**${plural(opening.length, "hallazgo queda", "hallazgos quedan")} sin corregir**: es la última revisión y sólo anota, así lo que se mergea es lo que se revisó.`
-				: `**${plural(opening.length, "hallazgo abre", "hallazgos abren")} ronda**: el Implementador ${opening.length === 1 ? "lo corrige" : "los corrige"}.`, ...listed(opening), ""]
+				: `**${plural(opening.length, "hallazgo abre", "hallazgos abren")} ronda**: el Implementador ${opening.length === 1 ? "lo corrige" : "los corrige"}.`, ...listed(opening, 36_000), ""]
 			: ["No hay hallazgos que abran ronda.", ""]),
-		...(noted.length ? ["**Anotados** (no abren ronda):", ...listed(noted), ""] : []),
-		...(round.missing.length ? ["**Lentes sin resultado** (no frenan la revisión):", ...round.missing.map((miss) => `- ${code(miss.lens)}: ${publishable(miss.reason, 300)}`), ""] : []),
+		...(noted.length ? ["**Anotados** (no abren ronda):", ...listed(noted, 14_000), ""] : []),
+		...(round.missing.length ? ["**Lentes sin resultado** (no frenan la revisión):", ...fit(round.missing.map((miss) => `- ${code(miss.lens)}: ${publishable(miss.reason, 300)}`), 8_000, (left) => `- … y ${left} más`), ""] : []),
 		"<sub>Revisión de OMI Flow, con los lentes de `pr`.</sub>",
 	].join("\n");
 }

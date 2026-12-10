@@ -30,6 +30,19 @@ test("lenses: un archivo de credenciales va sin su contenido; un .env.example, n
 	const [part] = lensParts([section(".env", 2), section("config/id_rsa", 2), section(".env.example", 2), section("src/a.ts", 2)].join(""));
 	assert.match(part!, /diff --git a\/\.env b\/\.env\n\(contenido omitido: archivo sensible\)/); assert.match(part!, /diff --git a\/config\/id_rsa b\/config\/id_rsa\n\(contenido omitido/);
 	assert.match(part!, /\+\+\+ b\/\.env\.example\n\+línea 0/); assert.match(part!, /\+\+\+ b\/src\/a\.ts\n\+línea 0/); assert.doesNotMatch(part!, /\+\+\+ b\/\.env\n/);
+	// Se miran todas las rutas de la cabecera: el destino de un rename, una ruta entre comillas y una que tiene « b/» adentro (review de #147).
+	const renamed = "diff --git a/config.txt b/.env\nsimilarity index 80%\nrename from config.txt\nrename to .env\n--- a/config.txt\n+++ b/.env\n@@ -1 +1 @@\n-A=1\n+TOKEN_PROD=valor\n";
+	const quoted = 'diff --git "a/sp ace/.env" "b/sp ace/.env"\n--- "a/sp ace/.env"\n+++ "b/sp ace/.env"\n@@ -1 +1 @@\n+CLAVE=valor\n';
+	const inner = section("x b/.env", 1);
+	for (const diff of [renamed, quoted, inner]) {
+		const [only] = lensParts(diff);
+		assert.match(only!, /^diff --git [^\n]*\n\(contenido omitido: archivo sensible\)\n$/, diff); assert.doesNotMatch(only!, /valor|línea 0/, diff);
+	}
+	// Un lockfile o un archivo generado tampoco va: nadie lo revisa línea por línea y puede pesar megas.
+	for (const path of ["package-lock.json", "web/yarn.lock", "dist/app.min.js", "Cargo.lock"]) {
+		assert.match(lensParts(section(path, 5))[0]!, /\(contenido omitido: lockfile o archivo generado\)\n$/, path);
+	}
+	assert.match(lensParts(section("src/lock.ts", 1))[0]!, /\+línea 0/);
 });
 
 test("lenses: el prompt de cada lente trae su criterio, la severidad y el formato; el pedido y el diff van como datos, con cercas que no se rompen", () => {
@@ -67,6 +80,14 @@ test("findings: los secretos se tapan: tokens de GitHub y los valores de *_TOKEN
 	assert.equal(redact("GH_TOKEN=abc123"), "GH_TOKEN=[tapado]"); assert.equal(redact("export API_KEY: 'a b c' y sigue"), "export API_KEY: [tapado] y sigue");
 	assert.equal(redact('{"CLIENT_SECRET": "xyz"}'), '{"CLIENT_SECRET": [tapado]}'); assert.equal(redact("AWS_SECRET_ACCESS_KEY=zzz; otro"), "AWS_SECRET_ACCESS_KEY=[tapado]; otro"); assert.equal(redact("TOKEN=uno KEY=dos"), "TOKEN=[tapado] KEY=[tapado]");
 	for (const harmless of ["el token es largo", "sort_key: name", "monkey=1", "GH_TOKEN sin valor", "ghp_corto"]) assert.equal(redact(harmless), harmless, harmless);
+	// Por nombre sin importar mayúsculas, y los tokens con forma conocida aunque vayan sueltos (review de #147).
+	for (const [raw, want] of [
+		['api_key="sk-live-123"', "api_key=[tapado]"], ['{"token": "abc123"}', '{"token": [tapado]}'], ["password=hunter2", "password=[tapado]"],
+		["DB_PASSWORD=x", "DB_PASSWORD=[tapado]"], ["password: hunter2", "password: [tapado]"], ["Authorization: Bearer abcdef123456", "Authorization: Bearer [tapado]"],
+		[`la clave sk-ant-${"a1".repeat(12)} quedó`, "la clave [tapado] quedó"], ["AKIAABCDEFGHIJKLMNOP", "[tapado]"],
+	]) assert.equal(redact(raw!), want, raw);
+	// Una frase sobre un token no pierde palabras.
+	for (const prose of ["El GH_TOKEN: queda en el log", "GITHUB_TOKEN: se propaga al job", "la key: nombre del campo"]) assert.equal(redact(prose), prose, prose);
 });
 
 test("review-comment: el marcador de OMI va en la primera línea; sólo ahí es de OMI", () => {
@@ -131,4 +152,18 @@ test("pr-body: el cuerpo suma las rondas, lo que se hizo con cada hallazgo y los
 		round({ number: 2, stage: "done", findings: [] }), round({ number: 3, stage: "done", skipped: true, findings: [] })] }));
 	for (const wanted of ["## Revisión", "### Ronda 1 · `aaaaaaa`", "→ corregido en `ccccccc`", "→ anotado", "→ no se cambia: ya está cubierto", "Lentes sin resultado: `quality`.", "Corrección: `ccccccc` fix: valida", "### Ronda 2 · `aaaaaaa`\nSin hallazgos.", "### Ronda 3 · `aaaaaaa` · la persona la salteó\nSin revisar."]) assert.ok(body.includes(wanted), `${wanted}\n${body}`);
 	assert.equal(body.split("\n")[0], "<!-- omi-flow:pr -->");
+	// El mensaje de la corrección también pasa por el tapado.
+	const leaked = pullRequestBody(state({ rounds: [round({ stage: "done", fix: { sha: "c".repeat(40), message: "fix: saca GH_TOKEN=abc123 del log", summary: "x" } })] }));
+	assert.doesNotMatch(leaked, /abc123/); assert.match(leaked, /Corrección: `ccccccc` fix: saca GH\\?_TOKEN=\\?\[tapado\\?\] del log/);
+});
+
+test("pr-body y review-comment: muchos hallazgos largos no pasan el límite de GitHub; lo que no entra dice cuánto falta", () => {
+	// Hallazgos de 1 500 caracteres, el máximo que se publica: 150 de lentes y 50 de personas por ronda, como guarda el estado.
+	const long = (round: number, i: number) => finding({ id: `h${i}`, text: `Hallazgo ${round}.${i} ${"x".repeat(1500)}`, outcome: { fixed: false, note: "y".repeat(300) } });
+	const full = (number: number) => round({ number, stage: "done", findings: Array.from({ length: 200 }, (_, i) => long(number, i)), missing: Array.from({ length: 50 }, () => ({ lens: "security", reason: "z".repeat(500) })) });
+	const body = pullRequestBody(state({ rounds: [full(1), full(2), full(3)] }));
+	assert.ok(body.length < 65_536, String(body.length)); assert.match(body, /- … y \d+ más en el comentario de la ronda 1/); assert.match(body, /### Ronda 3/);
+	assert.match(body, /<sub>Base /, "el pie sigue estando");
+	const comment = roundComment(round({ findings: [...Array.from({ length: 100 }, (_, i) => long(1, i)), ...Array.from({ length: 100 }, (_, i) => ({ ...long(1, 100 + i), severity: "low" as const }))], missing: Array.from({ length: 50 }, () => ({ lens: "security", reason: "z".repeat(500) })) }), 2);
+	assert.ok(comment.length < 65_536, String(comment.length)); assert.match(comment, /- … y \d+ más/); assert.match(comment, /<sub>Revisión de OMI Flow/);
 });

@@ -76,9 +76,10 @@ no existen (`triage`, `plan`, `ship` y los steps propios) se saltean con un avis
 - **`pr`.** Push del commit y PR draft con `Closes #N`, titulado con el commit. Si la rama ya tiene PR, lo reusa: un corte no
   abre otro. Con lentes en `pr`, después corren las rondas de revisión (ver [Rondas de `pr`](#rondas-de-pr)).
 - **`merge`.** Lo hace OMI, como `pr`:
-  0. Con lentes en `pr`, mira los comentarios de personas con escritura que llegaron después de la última ronda, antes de pasar el
-     PR a listo y de nuevo antes del PUT. Si quedan rondas, el flujo vuelve a `pr` para otra; si no, sigue y los anota: los
-     responde en el PR con el motivo.
+  0. Con lentes en `pr`, mira los comentarios de personas con escritura que ninguna ronda trató (los que llegaron después de la
+     última, o los que no entraron en ella: una ronda toma hasta 50), antes de pasar el PR a listo y de nuevo antes del PUT. Si
+     quedan rondas, el flujo vuelve a `pr` para otra, y `merge` vuelve a preguntar aunque ya tuviera el sí: el commit puede cambiar.
+     Si no quedan, sigue y los anota: los responde en el PR con el motivo.
   1. Mira el PR. Si ya está mergeado (en GitHub, o por un corte entre el merge y el guardado), el step termina bien y anota el
      commit del merge, sin volver a mergear. Si se cerró sin merge, el flujo termina con ese motivo, sin error. Si avanzó a
      otro HEAD, pausa: OMI mergea sólo el commit que pasó los gates.
@@ -117,33 +118,41 @@ step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
 
 1. **Revisión.** Cada lente es una llamada aislada al modelo, sin tools, con plazo de 5 min por intento y hasta 3 intentos (error del
    proveedor, plazo vencido o formato inválido). Recibe como datos, nunca como instrucciones, el pedido del issue y el diff del PR
-   (de la base fijada al commit revisado); un diff que no entra en una llamada va por partes, y un archivo de credenciales va sin su
-   contenido. Usa el modelo de la fila `pr · <lente>` de Perfiles; si está vacía, el del Orquestador. Un modelo que no está o no tiene
-   autenticación pausa el flujo antes de gastar una llamada. Un lente que sigue sin resultado queda anotado en el comentario de la
-   ronda y no frena.
+   (de la base fijada al commit revisado); un diff que no entra en una llamada va por partes de 60 000 caracteres. Cada lente revisa
+   hasta 8 partes: lo que pasa de ahí queda sin revisar y la ronda lo dice. Un archivo de credenciales, un lockfile o un archivo
+   generado (`package-lock.json`, `*.min.js`, `*.map`…) va sin su contenido. Usa el modelo de la fila `pr · <lente>` de Perfiles; si
+   está vacía, el del Orquestador. Un modelo que no está o no tiene autenticación pausa el flujo antes de gastar una llamada. Un lente
+   que sigue sin resultado queda anotado en el comentario de la ronda y no frena; si **ninguno** dio resultado, no hubo revisión: el
+   flujo pausa con el motivo y `/omi-flow` la reintenta.
 2. **Hallazgos.** Un formato único: severidad (`critical`, `high`, `medium`, `low` o `unknown`), texto, archivo y línea. Un `low` se
    anota y no abre ronda. El criterio de severidad es el de `src/flow/severity.ts`, el mismo de Claude Review.
 3. **Comentarios de personas.** En cada ronda cuentan como hallazgos los comentarios del PR de personas con permiso de escritura
    (`admin`, `maintain` o `write`): los generales, los que van en líneas del diff y el cuerpo de las reviews. La primera ronda lee
-   también los del issue que nadie atendió. Los de OMI llevan su marcador (`<!-- omi-flow:… -->`) en la primera línea y nunca
-   cuentan; tampoco los de alguien sin escritura ni los de una app. Los ids procesados quedan en el estado: no vuelven a contar.
+   también los del issue que llegaron después de arrancar el flujo: los de antes son la discusión del pedido. Los de OMI llevan su
+   marcador (`<!-- omi-flow:… -->`) en la primera línea y nunca cuentan; tampoco los de alguien sin escritura, los de una app ni los
+   que no piden nada («LGTM», «👍», «dale»). Los ids procesados quedan en el estado: no vuelven a contar.
 4. **Un comentario por ronda** en el PR, con marcador: los hallazgos de todos los lentes, lo que quedó anotado y los lentes sin
-   resultado. Antes de publicar, OMI busca su marcador: un corte no lo duplica.
+   resultado. Antes de publicar, OMI busca su marcador: un corte no lo duplica. GitHub no acepta más de 65 536 caracteres: lo que no
+   entra en el comentario o en el cuerpo del PR dice cuántos hallazgos faltan.
 5. **Corrección.** La hace el Implementador, con sus tools de siempre (sin bash) sobre el mismo worktree. Recibe, como datos, los
    hallazgos que abren ronda y los comentarios. Un comentario no trae severidad: la asigna él, y un `low` se anota. Su confianza
    decide si pregunta: bajo el umbral de `settings.confidence` (`what` o `how`, según la duda), le pregunta a la persona con
-   `omi_ask`, con las opciones que evaluó y la posibilidad de escribir otra respuesta; arriba, decide y lo anota. Cierra con
+   `omi_ask`, con las opciones que evaluó y la posibilidad de escribir otra respuesta (la pregunta baja el panel, como las de OMI);
+   arriba, decide y lo anota. Si la corrección se corta y se retoma, vuelve a recibir las indicaciones de esa ronda. Cierra con
    `omi_flow_done`: los gates tienen que pasar, rige `max_attempts` y `handled` dice, por cada hallazgo, si lo corrigió (`fixed`) o,
    si no, por qué (`note`). Si no cambió nada, no hay commit: OMI responde y `pr` termina.
 6. **Push y cuerpo.** OMI empuja el commit al mismo PR, sin force, y actualiza el cuerpo con las rondas. El commit nuevo pasa a ser
    el revisado (`state.commit`): la ronda siguiente lo revisa y `merge` mergea ese.
 7. **Respuestas.** OMI responde cada comentario con lo que hizo: «Corregido en `abc1234`» o «No lo cambio porque…». Si está en una
-   línea del diff, responde en su hilo y lo cierra (GraphQL `resolveReviewThread`). GitHub no deja cerrar un comentario general: va
-   una respuesta en el PR, o en el issue si el comentario era del issue.
+   línea del diff, responde en su hilo y, si lo corrigió, lo cierra (GraphQL `resolveReviewThread`): uno que no se cambia queda
+   abierto, así se ve. GitHub no deja cerrar un comentario general: va una respuesta en el PR, o en el issue si el comentario era del
+   issue.
 
-**Lo que se publica.** Todo texto de un lente, del Implementador o de un comentario ajeno pasa primero por el tapado de secretos
-(los valores de `*_TOKEN`, `*_KEY` y `*SECRET*` y los tokens de GitHub: `ghp_`, `gho_`, `ghs_`, `ghu_` y `github_pat_`) y después por
-`src/flow/markdown.ts`: en GitHub no queda activo ni un link, ni una mención, ni HTML, ni un marcador de OMI.
+**Lo que se publica.** Todo texto de un lente, del Implementador o de un comentario ajeno pasa primero por el tapado de los valores
+con forma de secreto y después por `src/flow/markdown.ts`: en GitHub no queda activo ni un link, ni una mención, ni HTML, ni un
+marcador de OMI. Se tapan los tokens con forma conocida (los de GitHub: `ghp_`, `gho_`, `ghs_`, `ghu_` y `github_pat_`; `sk-…`;
+`AKIA…`; `xox…`), lo que sigue a `Bearer`, y el valor de algo que se llama token, key, secret o password (`GH_TOKEN=…`, `api_key: "…"`,
+`password=…`). Una frase como «el GH_TOKEN: queda en el log» no pierde palabras. Es una heurística: no encuentra todo secreto.
 
 **Retomar.** El estado es la verdad: cada ronda guarda en qué parte está (revisar, corregir, empujar o responder) y `/omi-flow #N`
 sigue ahí. Antes de publicar un comentario o una respuesta, OMI busca su marcador en GitHub, así un corte entre publicar y guardar

@@ -5,7 +5,6 @@ import { SEVERITY_CRITERIA } from "./severity.ts";
 
 /** Cuánto diff entra en una llamada, en caracteres: lo que no entra va en otra parte. */
 export const LENS_PART_BUDGET = 60_000;
-const OMITTED = "(contenido omitido: archivo sensible)";
 
 /** Instrucciones de cada lente de OMI. Un lente propio (`path`) llega en la Fase 6. */
 const INSTRUCTIONS: Readonly<Record<string, string>> = {
@@ -27,10 +26,30 @@ export function lensSystem(lens: string): string {
 	].join("\n\n");
 }
 
+/** Cuántas partes del diff revisa cada lente, como mucho: cada parte es una llamada por lente y por ronda. 8 partes son unos 480 000
+ * caracteres; lo que pasa de ahí no se revisa y la ronda lo dice. */
+export const LENS_MAX_PARTS = 8;
+
 // Un diff que se manda a otro proveedor no lleva archivos de credenciales.
 const SENSITIVE = /(^|\/)(?:\.env(?:\..*)?|\.npmrc|\.netrc|\.git-credentials|auth\.json|\.?credentials(?:\..*)?|id_(?:rsa|ed25519)|[^/]+\.(?:pem|key|p12|pfx))$/i;
 const SAFE_ENV = /\.env\.(?:example|sample|template|dist)$/;
 const sensitive = (path: string) => SENSITIVE.test(path) && !SAFE_ENV.test(path);
+// Ni lockfiles ni archivos generados: nadie los revisa línea por línea y pueden ser megas.
+const GENERATED = /(^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|go\.sum|poetry\.lock|Pipfile\.lock|composer\.lock|Gemfile\.lock|[^/]+\.min\.(?:js|css)|[^/]+\.map)$/;
+/** Las rutas que nombra la cabecera de una sección (hasta el primer @@): la de antes y la de después de un rename, también
+ * entre comillas. Una ruta con espacios se corta en pedazos: el último sigue terminando en el nombre del archivo. */
+function headerPaths(section: string): string[] {
+	const header = section.split(/^@@/m, 1)[0] ?? "";
+	return header.split("\n").filter((line) => /^(?:diff --git |--- |\+\+\+ |rename (?:from|to) |copy (?:from|to) |Binary files )/.test(line))
+		.flatMap((line) => line.replace(/\\(.)/g, "$1").split(/[\s"]+/)).map((token) => token.replace(/^[ab]\//, "")).filter(Boolean);
+}
+/** Por qué una sección del diff va sin su contenido, si va sin él. */
+function omitted(section: string): string | undefined {
+	const paths = headerPaths(section);
+	if (paths.some(sensitive)) return "(contenido omitido: archivo sensible)";
+	if (paths.some((path) => GENERATED.test(path))) return "(contenido omitido: lockfile o archivo generado)";
+	return undefined;
+}
 
 /** Corta lo que no entra en `budget` por líneas, sin perder ninguna. */
 function chunks(text: string, budget: number): string[] {
@@ -51,8 +70,8 @@ function chunks(text: string, budget: number): string[] {
  * contenido. Ej.: un diff de 150 000 caracteres → 3 partes. Un diff vacío es una parte que lo dice. */
 export function lensParts(diff: string, budget = LENS_PART_BUDGET): string[] {
 	const sections = diff.split(/^(?=diff --git )/m).filter(Boolean).map((section) => {
-		const path = /^diff --git a\/(.+?) b\//.exec(section)?.[1];
-		return path && sensitive(path) ? `diff --git a/${path} b/${path}\n${OMITTED}\n` : section;
+		const why = omitted(section);
+		return why ? `${section.split("\n", 1)[0]}\n${why}\n` : section;
 	});
 	const parts: string[] = [];
 	let current = "";

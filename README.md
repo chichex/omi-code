@@ -320,16 +320,17 @@ para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual
   worktree, que el Implementador edita, con tus credenciales. **No es un sandbox**: un pedido de un issue ajeno se lee antes de correrlo.
 - **`pr`.** Push del commit y PR draft con `Closes #N`, titulado con el commit. Si la rama ya tiene PR, lo reusa: un corte no abre otro. Con lentes en `pr`,
   después corren las **rondas** de revisión: cada lente es una llamada aislada al modelo de su fila en Perfiles (o el del Orquestador), sin tools, que recibe el
-  pedido del issue y el diff del PR como datos y devuelve hallazgos (`critical`, `high`, `medium`, `low` o `unknown`, con archivo y línea). Un lente sin
-  resultado se reintenta; si sigue sin resultado queda anotado en el comentario de la ronda y no frena. Cuentan también como hallazgos los comentarios
-  del PR de personas con permiso de escritura (`admin`, `maintain` o `write`): generales, en líneas del diff y el cuerpo de las reviews; la primera ronda
-  lee también los del issue. OMI publica **un comentario por ronda**, con su marcador. Si algo abre ronda (todo menos un `low`), el **Implementador**
+  pedido del issue y el diff del PR como datos y devuelve hallazgos (`critical`, `high`, `medium`, `low` o `unknown`, con archivo y línea). Un diff grande
+  va por partes, hasta 8 por lente; lockfiles, archivos generados y de credenciales van sin su contenido. Un lente sin resultado se reintenta; si sigue
+  sin resultado queda anotado en el comentario de la ronda y no frena, pero si ninguno dio resultado el flujo pausa. Cuentan también como hallazgos los
+  comentarios del PR de personas con permiso de escritura (`admin`, `maintain` o `write`): generales, en líneas del diff y el cuerpo de las reviews; la
+  primera ronda lee también los del issue posteriores al arranque del flujo. Un «LGTM» o un «👍» no cuenta. OMI publica **un comentario por ronda**, con su marcador. Si algo abre ronda (todo menos un `low`), el **Implementador**
   corrige, con sus tools de siempre y sin bash: los gates tienen que pasar, rige `max_attempts` y al cerrar con `omi_flow_done` dice qué hizo con cada
   hallazgo. Bajo el umbral de `settings.confidence` le pregunta a la persona con `omi_ask`. OMI empuja el commit al mismo PR, sin force, actualiza el cuerpo
-  con las rondas y responde cada comentario («Corregido en `abc1234`» o «No lo cambio porque…»); si está en una línea del diff, cierra su hilo. La
-  última revisión sólo anota: con `max_rounds: 2`, revisar → corregir → revisar y anotar → `merge`. Todo texto publicado sale con los secretos tapados
-  y sin nada activo (links, menciones, HTML ni marcadores).
-- **`merge`.** Si una persona con escritura comentó después de la última ronda, vuelve a `pr` para otra ronda, si quedan; si no, sigue y lo anota. Pasa el PR a listo, espera el CI hasta 30 min y mergea con el `method` de settings (`squash`, `merge` o `rebase`) sólo el commit que
+  con las rondas y responde cada comentario («Corregido en `abc1234`» o «No lo cambio porque…»); si está en una línea del diff y lo corrigió, cierra su hilo. La
+  última revisión sólo anota: con `max_rounds: 2`, revisar → corregir → revisar y anotar → `merge`. Todo texto publicado sale con los valores con forma
+  de secreto tapados (una heurística, no una garantía) y sin nada activo (links, menciones, HTML ni marcadores).
+- **`merge`.** Si hay un comentario de una persona con escritura que ninguna ronda trató, vuelve a `pr` para otra ronda, si quedan, y vuelve a preguntar antes de mergear; si no, sigue y lo anota. Pasa el PR a listo, espera el CI hasta 30 min y mergea con el `method` de settings (`squash`, `merge` o `rebase`) sólo el commit que
   pasó los gates, nunca con bypass de admin. Un check en rojo, el plazo vencido, un PR que avanzó a otro HEAD o un merge que GitHub rechaza (protección,
   conflictos, permisos) pausan con el motivo. Un merge hecho en GitHub cuenta, y un PR cerrado sin merge termina el flujo. Antes de tocar GitHub mira el
   PR: un corte no mergea dos veces. El flujo termina con el merge.

@@ -9,7 +9,7 @@ import { numbered, opensRound, PERSON, redact, safePath } from "../../flow/findi
 import { assertBranch, headOf, pushBranch, readCommitDiff, remoteHead } from "../../flow/git.ts";
 import { editBody, issueComments, lineComments, postComment, replyInThread, resolveThread } from "../../flow/github-comments.ts";
 import { readPull } from "../../flow/github.ts";
-import { lensParts, lensSystem, lensUser } from "../../flow/lenses.ts";
+import { LENS_MAX_PARTS, lensParts, lensSystem, lensUser } from "../../flow/lenses.ts";
 import { peopleComments, type Person } from "../../flow/people.ts";
 import { pullRequestBody } from "../../flow/pr-body.ts";
 import { hasMarker, REPLY_MARKER, replyBody, ROUND_MARKER, roundComment } from "../../flow/review-comment.ts";
@@ -35,6 +35,8 @@ const finish = (run: Run) => run.session.save((s) => moveOn(s, run.session.confi
 /** Los lentes de OMI de `pr`; los propios (`path`) llegan en la Fase 6. */
 export const omiLenses = (step: FlowStep): string[] => step.lenses.filter((lens) => lens.kind === "omi").map((lens) => lens.id);
 const maxRounds = (step: FlowStep) => step.settings.max_rounds ?? DEFAULTS.max_rounds;
+/** Lecturas del PR antes de decir que su HEAD no es el revisado: justo después de un push, GitHub puede mostrar todavía el anterior. */
+const HEAD_READS = 3;
 /** Cuántas llamadas de lentes corren a la vez: un diff por partes y varios lentes no tiran de golpe decenas de pedidos al proveedor. */
 const LENS_CALLS_AT_ONCE = 4;
 /** Como Promise.all sobre `items`, pero con a lo sumo `limit` en vuelo; los resultados salen en el orden de `items`. */
@@ -64,7 +66,7 @@ export async function reviewRounds(session: FlowSession, ctx: ExtensionContext, 
 			return began === "end";
 		}
 		switch (round.stage) {
-			case "review": await review(run, round); break;
+			case "review": if (!await review(run, round)) return false; break;
 			case "found": {
 				const next = await decide(run, round, yes);
 				yes = false;
@@ -89,11 +91,22 @@ async function begin(run: Run, yes: boolean): Promise<"go" | "end" | "stop"> {
 	const head = await headOf(git, state.worktree);
 	if (head !== commit.sha) { await session.pause(ctx, `El worktree avanzó a ${head.slice(0, 12)} después de que pasaron los gates sobre ${commit.sha.slice(0, 12)}. Volvé a ese commit y seguí con /omi-flow.`); return "stop"; }
 	session.working(ctx, `leyendo el PR #${pr.number}`);
-	const pull = await readPull(git, state.mainRoot, state.repo, pr.number, state.branch);
+	let pull = await readPull(git, state.mainRoot, state.repo, pr.number, state.branch);
+	for (let read = 1; read < HEAD_READS && pull.state === "OPEN" && pull.headSha !== commit.sha; read++) {
+		await session.ci.sleep(Math.min(session.ci.pollMs, 5000), signal);
+		pull = await readPull(git, state.mainRoot, state.repo, pr.number, state.branch);
+	}
 	session.working(ctx, undefined);
 	// Mergeado o cerrado afuera: lo ve `merge`, que sabe terminar el flujo.
 	if (pull.state !== "OPEN") { await finish(run); return "end"; }
-	if (pull.headSha !== commit.sha) { await session.pause(ctx, `El PR #${pr.number} avanzó a ${pull.headSha.slice(0, 12)}: OMI revisa sólo el commit que pasó los gates (${commit.sha.slice(0, 12)}). Volvé la rama a ese commit y seguí con /omi-flow.`); return "stop"; }
+	if (pull.headSha !== commit.sha) {
+		// Atrás, no adelante: GitHub todavía no muestra el push de la corrección.
+		const behind = roundsOf(state).some((item) => item.commit === pull.headSha);
+		await session.pause(ctx, behind
+			? `GitHub todavía muestra el PR #${pr.number} en ${pull.headSha.slice(0, 12)}, de antes de la corrección ${commit.sha.slice(0, 12)}. /omi-flow lo vuelve a mirar.`
+			: `El PR #${pr.number} avanzó a ${pull.headSha.slice(0, 12)}: OMI revisa sólo el commit que pasó los gates (${commit.sha.slice(0, 12)}). Volvé la rama a ese commit y seguí con /omi-flow.`);
+		return "stop";
+	}
 	if (!run.step.settings.auto_review && !yes) {
 		const answered = await ask(session, ctx, "pr", `Revisión · issue #${state.issue.number} · ronda ${number} de ${run.max}\nPR #${pr.number} · ${commit.sha.slice(0, 7)}\nLentes: ${run.lenses.join(", ")}\n¿Reviso el PR?`, ["Seguir", "Saltar", "Pausar"], signal);
 		if (answered === "stop") return "stop";
@@ -113,21 +126,34 @@ const asFinding = (person: Person, id: string): Finding => {
 		comment: { key: person.key, kind: person.kind, id: person.id, author: person.author.slice(0, 100), ...(person.thread ? { thread: person.thread } : {}) } };
 };
 
-/** Cada lente revisa el diff del commit y las personas con escritura aportan sus comentarios: todo queda en la ronda. */
-async function review(run: Run, round: Round): Promise<void> {
+/** Cada lente revisa el diff del commit y las personas con escritura aportan sus comentarios: todo queda en la ronda. false: ningún
+ * lente dio resultado y el flujo quedó pausado. */
+async function review(run: Run, round: Round): Promise<boolean> {
 	const { session, ctx, signal } = run, state = session.current(), pr = state.pr!, git = gitOf(run);
 	session.working(ctx, `revisando el PR con ${run.lenses.length} ${run.lenses.length === 1 ? "lente" : "lentes"}`, `reviso el PR #${pr.number} (ronda ${round.number} de ${run.max}) con ${run.lenses.join(", ")}.`);
-	const parts = lensParts(await readCommitDiff(git, state.worktree, state.base.commit, round.commit));
+	// Cada parte es una llamada por lente: un diff enorme no se revisa entero, y la ronda dice cuánto quedó afuera.
+	const all = lensParts(await readCommitDiff(git, state.worktree, state.base.commit, round.commit)), parts = all.slice(0, LENS_MAX_PARTS), unread = all.length - parts.length;
 	// Un modelo que no está frena la revisión antes de gastar una sola llamada.
 	const { profile } = resolveSessionProfile(await session.profiles.readCatalog(), sessionProfileName(ctx));
 	const models = run.lenses.map((lens) => ({ lens, model: lensModel(ctx, profile, lens) }));
-	const people = await peopleComments(git, state.mainRoot, state.repo, { pr: pr.number, ...(round.number === 1 ? { issue: state.issue.number } : {}), handled: state.handled ?? [] });
+	const people = await peopleComments(git, state.mainRoot, state.repo, { pr: pr.number, ...(round.number === 1 ? { issue: { number: state.issue.number, since: state.createdAt } } : {}), handled: state.handled ?? [] });
 	const calls = models.flatMap(({ lens, model }) => parts.map((part, index) => ({ lens, model, part, index })));
 	const results = await pooled(calls, LENS_CALLS_AT_ONCE, async ({ lens, model, part, index }) => ({
-		lens, index, result: await callLens(ctx, { lens, model, system: lensSystem(lens), user: lensUser({ issue: state.issue, base: state.base.commit, commit: round.commit, part, index, total: parts.length }) }, signal, session.lens),
+		lens, index, result: await callLens(ctx, { lens, model, system: lensSystem(lens), user: lensUser({ issue: state.issue, base: state.base.commit, commit: round.commit, part, index, total: all.length }) }, signal, session.lens),
 	}));
+	// Sin un solo resultado no hubo revisión: seguir a merge sería mergear algo que ningún lente leyó.
+	if (!results.some(({ result }) => result.ok)) {
+		session.working(ctx, undefined);
+		const why = [...new Set(results.flatMap(({ result }) => result.ok ? [] : [result.reason]))].slice(0, 3).join("; ");
+		await session.pause(ctx, `Ningún lente pudo revisar el PR #${pr.number} en la ronda ${round.number}: ${why}. Sin revisión no sigue a merge; /omi-flow la reintenta.`);
+		return false;
+	}
 	const found = results.flatMap(({ result }) => result.ok ? result.findings : []);
-	const missing = results.flatMap(({ lens, index, result }) => result.ok ? [] : [{ lens, reason: `${parts.length > 1 ? `parte ${index + 1} de ${parts.length}: ` : ""}${result.reason}`.slice(0, 500) }]);
+	const missing = [
+		...(unread ? [{ lens: "todos", reason: `${unread} de ${all.length} partes del diff sin revisar: pasa el tope de ${LENS_MAX_PARTS} partes por lente` }] : []),
+		...results.flatMap(({ lens, index, result }) => result.ok ? [] : [{ lens, reason: `${all.length > 1 ? `parte ${index + 1} de ${all.length}: ` : ""}${result.reason}`.slice(0, 500) }]),
+	];
+	if (unread) ctx.ui.notify(`Flujo #${state.issue.number} · el diff del PR tiene ${all.length} partes y cada lente revisa hasta ${LENS_MAX_PARTS}: ${unread} quedan sin revisar, y la ronda lo dice.`, "warning");
 	// El estado tiene un tope de tamaño: una ronda guarda lo más grave de los lentes y los primeros comentarios.
 	const lensFindings = numbered(found).slice(0, 150), asked = people.slice(0, 50);
 	await session.save((s) => {
@@ -136,6 +162,7 @@ async function review(run: Run, round: Round): Promise<void> {
 		s.handled = [...new Set([...s.handled ?? [], ...asked.map((person) => person.key)])].slice(-5000);
 	});
 	session.working(ctx, undefined);
+	return true;
 }
 
 /** Publica el comentario de la ronda (si GitHub no lo tiene ya, por su marcador) y decide: corregir o sólo anotar. Con `auto_fix`
@@ -171,8 +198,9 @@ async function correct(run: Run, round: Round, resumed: boolean): Promise<void> 
 	const model = await session.enterImplementer(ctx, asks ? [...IMPLEMENTER_TOOLS, ASK_TOOL] : IMPLEMENTER_TOOLS);
 	if (signal.aborted) { await session.leaveImplementer(ctx); signal.throwIfAborted(); }
 	ctx.ui.notify(`Flujo #${state.issue.number} · pr · corrección de la ronda ${round.number} · ${model}`, "info");
-	const told = state.indications.filter((item) => !item.delivered).map((item) => item.text);
-	const marked = await session.save((s) => { for (const item of s.indications) if (!item.delivered) { item.delivered = true; item.step = "pr"; } });
+	const marked = await session.save((s) => { for (const item of s.indications) if (!item.delivered) { item.delivered = true; item.step = "pr"; item.round = round.number; } });
+	// Las de esta corrección, también al retomarla: el arranque nuevo no depende de que el chat conserve el anterior.
+	const told = marked.indications.filter((item) => item.step === "pr" && item.round === round.number).map((item) => item.text);
 	session.pi.sendMessage({ customType: FLOW_MESSAGE, content: correctionKickoff(marked, roundOf(marked, round.number), session.config(marked), resumed, told, asks), display: true }, { triggerTurn: true });
 }
 
@@ -191,7 +219,8 @@ async function push(run: Run, round: Round): Promise<boolean> {
 }
 
 /** Actualiza el cuerpo del PR con las rondas y responde cada comentario de una persona con lo que se hizo. Si está en una línea del
- * diff, además cierra su hilo; un comentario general no se puede cerrar, así que va una respuesta en el PR (o en el issue). */
+ * diff y se corrigió, además cierra su hilo: uno que no se cambia queda abierto, así se ve. Un comentario general no se puede
+ * cerrar: va una respuesta en el PR (o en el issue). */
 async function answer(run: Run, round: Round): Promise<void> {
 	const { session, ctx } = run, state = session.current(), pr = state.pr!.number, git = gitOf(run), { mainRoot: root, repo } = state;
 	const lists = new Map<string, Promise<{ body: string }[]>>();
@@ -212,7 +241,7 @@ async function answer(run: Run, round: Round): Promise<void> {
 			}
 			await mark(finding.id, "replied");
 		}
-		if (comment.kind === "line" && !finding.resolved) { await resolveThread(git, root, repo, pr, thread); await mark(finding.id, "resolved"); }
+		if (comment.kind === "line" && finding.outcome?.fixed && !finding.resolved) { await resolveThread(git, root, repo, pr, thread); await mark(finding.id, "resolved"); }
 	}
 	session.working(ctx, undefined);
 }
@@ -224,8 +253,9 @@ async function close(run: Run, round: Round): Promise<boolean> {
 	return ends;
 }
 
-/** `merge` mira, antes del PUT, los comentarios de personas con escritura que llegaron después de la última ronda. Si quedan rondas,
- * el flujo vuelve a `pr` para otra (true). Si no, `merge` sigue: los comentarios se anotan y se responden. */
+/** `merge` mira, antes del PUT, los comentarios de personas con escritura que ninguna ronda trató: los que llegaron después de la
+ * última, o los que no entraron en ella (una ronda toma hasta 50). Si quedan rondas, el flujo vuelve a `pr` para otra (true). Si
+ * no, `merge` sigue: los comentarios se anotan y se responden. */
 export async function lateComments(session: FlowSession, ctx: ExtensionContext, signal: AbortSignal): Promise<boolean> {
 	const state = session.current(), step = session.config(state).steps.find((item) => item.id === "pr"), last = roundsOf(state).at(-1), pr = state.pr;
 	if (!step || !pr || !last || last.skipped || !omiLenses(step).length) return false;
@@ -233,17 +263,18 @@ export async function lateComments(session: FlowSession, ctx: ExtensionContext, 
 	if (!people.length) return false;
 	const max = maxRounds(step), many = people.length === 1 ? "un comentario" : `${people.length} comentarios`;
 	if (roundsOf(state).length < max) {
-		await session.save((s) => { s.step = "pr"; s.stage = "pending"; });
-		ctx.ui.notify(`Flujo #${state.issue.number} · llegó ${many} después de la última ronda: vuelve a pr para otra.`, "info");
+		// El sí de merge era para el commit de antes, y la ronda nueva puede cambiarlo: merge vuelve a preguntar.
+		await session.save((s) => { s.step = "pr"; s.stage = "pending"; delete s.approved; });
+		ctx.ui.notify(`Flujo #${state.issue.number} · hay ${many} que ninguna ronda trató: vuelve a pr para otra.`, "info");
 		return true;
 	}
-	const why = `llegó después de la última ronda y no quedan rondas (max_rounds: ${max}): lo que se mergea es lo que se revisó`;
+	const why = `no entró en ninguna ronda y no quedan rondas (max_rounds: ${max}): lo que se mergea es lo que se revisó`;
 	await session.save((s) => {
 		const open = roundOf(s, last.number), from = open.findings.length;
 		open.findings.push(...people.map((person, index) => ({ ...asFinding(person, `h${from + index + 1}`), outcome: { fixed: false, note: why } })));
 		s.handled = [...new Set([...s.handled ?? [], ...people.map((person) => person.key)])].slice(-5000);
 	});
 	await answer({ session, ctx, signal, step, max, lenses: omiLenses(step) }, last);
-	ctx.ui.notify(`Flujo #${state.issue.number} · llegó ${many} después de la última ronda y no quedan rondas: queda anotado en el PR y merge sigue.`, "warning");
+	ctx.ui.notify(`Flujo #${state.issue.number} · hay ${many} que ninguna ronda trató y no quedan rondas: queda anotado en el PR y merge sigue.`, "warning");
 	return false;
 }
