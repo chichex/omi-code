@@ -1,8 +1,8 @@
 // Las rondas de `pr` (#143, Fase 3 de OMI Flow): después de abrir o reusar el PR draft, los lentes lo revisan, el verificador (#150)
-// junta sus repetidos y revisa su severidad, y el Implementador corrige, hasta `max_rounds`. Cada llamada recibe el issue y las indicaciones
-// de la persona ya entregadas (#158): una que contradice al issue manda.
-// Una ronda es revisar y corregir; la última revisión sólo anota, así lo que se mergea es lo que se
-// revisó. Con `max_rounds: 2`: revisar → corregir → revisar y anotar → `merge`. Si una revisión no deja nada que corregir, `pr` termina.
+// junta sus repetidos y revisa su severidad, y el Implementador corrige, hasta `max_rounds`. Cada lente, el verificador y el Implementador de la
+// corrección ven el issue y las indicaciones de la persona ya entregadas (#158); la llamada que sólo clasifica comentarios, no. Una ronda es
+// revisar y corregir; la última revisión sólo anota, así lo que se mergea es lo que se revisó. Con `max_rounds: 2`: revisar → corregir →
+// revisar y anotar → `merge`. Si una revisión no deja nada que corregir, `pr` termina.
 // El estado es la verdad: cada parte de la ronda (revisar, comentar, corregir, empujar, responder) queda guardada, y `/omi-flow`
 // sigue en la que estaba sin repetir lo ya publicado: antes de publicar, OMI busca su marcador en GitHub.
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -320,9 +320,8 @@ async function correct(run: Run, round: Round, resumed: boolean): Promise<void> 
 	if (signal.aborted) { await session.leaveImplementer(ctx); signal.throwIfAborted(); }
 	ctx.ui.notify(`Flujo #${state.issue.number} · pr · corrección de la ronda ${round.number} · ${model}`, "info");
 	const marked = await session.save((s) => { for (const item of s.indications) if (!item.delivered) { item.delivered = true; item.step = "pr"; item.round = round.number; } });
-	// Las de esta corrección, también al retomarla: el arranque nuevo no depende de que el chat conserve el anterior.
-	const told = marked.indications.filter((item) => item.step === "pr" && item.round === round.number).map((item) => item.text);
-	session.pi.sendMessage({ customType: FLOW_MESSAGE, content: correctionKickoff(marked, roundOf(marked, round.number), session.config(marked), resumed, told, asks), display: true }, { triggerTurn: true });
+	// Todas las ya entregadas, también al retomar la corrección: el arranque nuevo no depende de que el chat conserve el anterior.
+	session.pi.sendMessage({ customType: FLOW_MESSAGE, content: correctionKickoff(marked, roundOf(marked, round.number), session.config(marked), resumed, asks), display: true }, { triggerTurn: true });
 }
 
 /** Empuja el commit de la corrección al mismo PR, sin force. Desde acá es el commit revisado: `merge` mergea ese. */
