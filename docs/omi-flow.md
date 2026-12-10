@@ -119,8 +119,9 @@ step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
 1. **Revisión.** Cada lente es una llamada aislada al modelo, sin tools, con plazo de 5 min por intento y hasta 3 intentos (error del
    proveedor, plazo vencido o formato inválido). Recibe como datos, nunca como instrucciones, el pedido del issue y el diff del PR
    (de la base fijada al commit revisado); un diff que no entra en una llamada va por partes de 60 000 caracteres. Cada lente revisa
-   hasta 8 partes: lo que pasa de ahí queda sin revisar y la ronda lo dice. Un archivo de credenciales, un lockfile o un archivo
-   generado (`package-lock.json`, `*.min.js`, `*.map`…) va sin su contenido. Usa el modelo de la fila `pr · <lente>` de Perfiles; si
+   hasta 8 partes: lo que pasa de ahí queda sin revisar y la ronda lo dice. Un archivo de credenciales (`.env`, `credentials.json`,
+   una clave), un lockfile o un archivo generado (`package-lock.json`, `*.min.js`, `*.map`…) va sin su contenido; el código que
+   maneja credenciales (`credentials.ts`) sí se revisa. Un hallazgo fuera de formato se descarta sin tirar los demás. Usa el modelo de la fila `pr · <lente>` de Perfiles; si
    está vacía, el del Orquestador. Un modelo que no está o no tiene autenticación pausa el flujo antes de gastar una llamada. Un lente
    que sigue sin resultado queda anotado en el comentario de la ronda y no frena; si **ninguno** dio resultado, no hubo revisión: el
    flujo pausa con el motivo y `/omi-flow` la reintenta.
@@ -132,10 +133,12 @@ step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
    marcador (`<!-- omi-flow:… -->`) en la primera línea y nunca cuentan; tampoco los de alguien sin escritura, los de una app ni los
    que no piden nada («LGTM», «👍», «dale»). Los ids procesados quedan en el estado: no vuelven a contar.
 4. **Un comentario por ronda** en el PR, con marcador: los hallazgos de todos los lentes, lo que quedó anotado y los lentes sin
-   resultado. Antes de publicar, OMI busca su marcador: un corte no lo duplica. GitHub no acepta más de 65 536 caracteres: lo que no
+   resultado. Antes de publicar, OMI busca su marcador en sus propios comentarios (los de quien usa `gh`): un corte no lo duplica, y
+   el marcador en el comentario de otro no le impide publicar. GitHub no acepta más de 65 536 caracteres: lo que no
    entra en el comentario o en el cuerpo del PR dice cuántos hallazgos faltan.
 5. **Corrección.** La hace el Implementador, con sus tools de siempre (sin bash) sobre el mismo worktree. Recibe, como datos, los
-   hallazgos que abren ronda y los comentarios. Un comentario no trae severidad: la asigna él, y un `low` se anota. Su confianza
+   hallazgos que abren ronda y los comentarios. Un comentario no trae severidad: la asigna él (`omi_flow_done` la exige), y un `low`
+   se anota. Su confianza
    decide si pregunta: bajo el umbral de `settings.confidence` (`what` o `how`, según la duda), le pregunta a la persona con
    `omi_ask`, con las opciones que evaluó y la posibilidad de escribir otra respuesta (la pregunta baja el panel, como las de OMI);
    arriba, decide y lo anota. Si la corrección se corta y se retoma, vuelve a recibir las indicaciones de esa ronda. Cierra con
@@ -146,13 +149,15 @@ step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
 7. **Respuestas.** OMI responde cada comentario con lo que hizo: «Corregido en `abc1234`» o «No lo cambio porque…». Si está en una
    línea del diff, responde en su hilo y, si lo corrigió, lo cierra (GraphQL `resolveReviewThread`): uno que no se cambia queda
    abierto, así se ve. GitHub no deja cerrar un comentario general: va una respuesta en el PR, o en el issue si el comentario era del
-   issue.
+   issue. Si el comentario ya no existe o la conversación está bloqueada, OMI avisa y sigue sin esa respuesta.
 
 **Lo que se publica.** Todo texto de un lente, del Implementador o de un comentario ajeno pasa primero por el tapado de los valores
 con forma de secreto y después por `src/flow/markdown.ts`: en GitHub no queda activo ni un link, ni una mención, ni HTML, ni un
 marcador de OMI. Se tapan los tokens con forma conocida (los de GitHub: `ghp_`, `gho_`, `ghs_`, `ghu_` y `github_pat_`; `sk-…`;
-`AKIA…`; `xox…`), lo que sigue a `Bearer`, y el valor de algo que se llama token, key, secret o password (`GH_TOKEN=…`, `api_key: "…"`,
-`password=…`). Una frase como «el GH_TOKEN: queda en el log» no pierde palabras. Es una heurística: no encuentra todo secreto.
+`AKIA…`; `xox…`), lo que sigue a `Bearer`, y el valor de algo que se llama token, key, secret o password: siempre si va pegado
+(`GH_TOKEN=…`, `password=…`) o entre comillas (`api_key: "…"`), y con espacios sólo si parece una credencial. Una frase como «el
+GH_TOKEN: queda en el log» y el código que cita un lente (`token == null`, `key = comment.key`) no pierden nada. Es una heurística:
+no encuentra todo secreto.
 
 **Retomar.** El estado es la verdad: cada ronda guarda en qué parte está (revisar, corregir, empujar o responder) y `/omi-flow #N`
 sigue ahí. Antes de publicar un comentario o una respuesta, OMI busca su marcador en GitHub, así un corte entre publicar y guardar

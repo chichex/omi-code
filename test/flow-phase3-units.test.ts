@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { numbered, opensRound, parseLensReply, redact, safePath } from "../src/flow/findings.ts";
 import { applyHandled, checkHandled } from "../src/flow/handled.ts";
+import { asksNothing } from "../src/flow/people.ts";
 import { LENS_PART_BUDGET, lensParts, lensSystem, lensUser } from "../src/flow/lenses.ts";
 import { pullRequestBody } from "../src/flow/pr-body.ts";
 import { hasMarker, isOmiBody, publishable, replyBody, roundComment } from "../src/flow/review-comment.ts";
@@ -43,6 +44,9 @@ test("lenses: un archivo de credenciales va sin su contenido; un .env.example, n
 		assert.match(lensParts(section(path, 5))[0]!, /\(contenido omitido: lockfile o archivo generado\)\n$/, path);
 	}
 	assert.match(lensParts(section("src/lock.ts", 1))[0]!, /\+línea 0/);
+	// El código que maneja credenciales sí se revisa; un archivo de datos de credenciales, no (review de #147).
+	for (const path of ["src/aws/credentials.ts", "lib/credentials.py", "test/credentials.test.ts", "docs/credentials.md", "src/.env.ts"]) assert.match(lensParts(section(path, 1))[0]!, /\+línea 0/, path);
+	for (const path of ["config/credentials.json", ".env.production", "credentials", ".aws/credentials.yml"]) assert.match(lensParts(section(path, 1))[0]!, /archivo sensible/, path);
 });
 
 test("lenses: el prompt de cada lente trae su criterio, la severidad y el formato; el pedido y el diff van como datos, con cercas que no se rompen", () => {
@@ -61,6 +65,12 @@ test("findings: se leen los hallazgos de un lente, con o sin cerca de código; l
 	assert.deepEqual(parseLensReply(`Acá va:\n\`\`\`json\n${reply}\n\`\`\``, "quality"), ok); assert.deepEqual(parseLensReply(`Mi respuesta: ${reply}. Fin.`, "quality"), ok);
 	assert.deepEqual(parseLensReply('{"findings":[]}', "quality"), { ok: true, findings: [] });
 	for (const bad of ["no es json", "{}", '{"findings":[{"severity":"enorme","text":"x"}]}', '{"findings":[{"severity":"low","text":""}]}', '{"findings":[{"severity":"low"}]}', '{"findings":"nada"}']) assert.equal(parseLensReply(bad, "quality").ok, false, bad);
+	// Un hallazgo fuera de formato no tira los demás: un texto largo se recorta, una ruta inválida queda sin ubicación, uno roto se
+	// descarta y de una lista larga se toman los primeros 100 (review de #147).
+	const mixed = parseLensReply(JSON.stringify({ findings: [{ severity: "high", text: "x".repeat(5000), path: "a".repeat(5000), line: 2 }, { severity: "enorme", text: "roto" }, { severity: "low", text: "Bien", path: "src/b.ts", line: 1.5 }] }), "quality");
+	assert.ok(mixed.ok); assert.deepEqual(mixed.findings.map((item) => [item.severity, item.text.length, item.path, item.line]), [["high", 4000, undefined, undefined], ["low", 4, "src/b.ts", undefined]]);
+	const many = parseLensReply(JSON.stringify({ findings: Array.from({ length: 150 }, (_, i) => ({ severity: "medium", text: `h${i}` })) }), "quality");
+	assert.ok(many.ok); assert.equal(many.findings.length, 100);
 	// Un archivo fuera del repo no se publica como ubicación, y el secreto sale tapado.
 	assert.deepEqual(parseLensReply('{"findings":[{"severity":"high","text":"usa GH_TOKEN=ghp_abcdefghijklmnop","path":"../../etc/passwd","line":4}]}', "security"), { ok: true, findings: [{ source: "security", severity: "high", text: "usa GH_TOKEN=[tapado]" }] });
 	assert.equal(safePath("src/a.ts"), "src/a.ts"); for (const bad of ["/etc/passwd", "a/../b", "a\\b", "a//b", "", "a\nb", "./a"]) assert.equal(safePath(bad), undefined, bad);
@@ -86,8 +96,10 @@ test("findings: los secretos se tapan: tokens de GitHub y los valores de *_TOKEN
 		["DB_PASSWORD=x", "DB_PASSWORD=[tapado]"], ["password: hunter2", "password: [tapado]"], ["Authorization: Bearer abcdef123456", "Authorization: Bearer [tapado]"],
 		[`la clave sk-ant-${"a1".repeat(12)} quedó`, "la clave [tapado] quedó"], ["AKIAABCDEFGHIJKLMNOP", "[tapado]"],
 	]) assert.equal(redact(raw!), want, raw);
-	// Una frase sobre un token no pierde palabras.
-	for (const prose of ["El GH_TOKEN: queda en el log", "GITHUB_TOKEN: se propaga al job", "la key: nombre del campo"]) assert.equal(redact(prose), prose, prose);
+	// Una frase sobre un token no pierde palabras, y el código que cita un lente tampoco: comparar no es asignar (review de #147).
+	for (const prose of ["El GH_TOKEN: queda en el log", "GITHUB_TOKEN: se propaga al job", "la key: nombre del campo", "Si `token == null` el flujo sigue sin auth",
+		"if (key === undefined) return", "if (token==null) return", "const key = finding.comment.key", "el campo `key: Text(64)` corta", "const token = process.env.GH_TOKEN"]) assert.equal(redact(prose), prose, prose);
+	assert.equal(redact("token = abc123def456"), "token = [tapado]", "con espacios, un valor que parece una credencial se tapa igual");
 });
 
 test("review-comment: el marcador de OMI va en la primera línea; sólo ahí es de OMI", () => {
@@ -120,11 +132,17 @@ test("review-comment: la respuesta a un comentario dice lo que se hizo y no deja
 	assert.throws(() => replyBody(finding(), undefined), /Sólo se responde a un comentario/);
 });
 
+test("people: un comentario que sólo aprueba o agradece no pide nada", () => {
+	for (const text of ["LGTM", "lgtm!", "👍", "👍🏽", "✔️", "❤️", "LGTM, thanks!", "dale, gracias", "+1", "ship it 🚀"]) assert.equal(asksNothing(text), true, text);
+	for (const text of ["LGTM, pero falta validar el input", "ok?", "¿y los negativos?", "dale con zod"]) assert.equal(asksNothing(text), false, text);
+});
+
 test("handled: el Implementador dice qué hizo con cada hallazgo que abrió la ronda; un comentario toma la severidad que le asigna", () => {
 	const r = round({ findings: [finding(), finding({ id: "h2", severity: "low" }), finding({ id: "h3", source: "persona", severity: "unknown", comment: { key: "pr:9", kind: "pr", id: 9, author: "maria" } })] });
 	assert.throws(() => checkHandled(r, undefined), /falta h1; falta h3/);
 	assert.throws(() => checkHandled(r, [{ id: "h1", fixed: true }, { id: "h1", fixed: true }, { id: "h3", fixed: false }]), /h1 está repetido; h3: si no lo corregiste, decí por qué en note/);
 	assert.throws(() => checkHandled(r, [{ id: "h1", fixed: true }, { id: "h2", fixed: true }, { id: "h3", fixed: true }]), /h2 no es un hallazgo de esta ronda/, "un low no se le pasó al Implementador");
+	assert.throws(() => checkHandled(r, [{ id: "h1", fixed: true }, { id: "h3", fixed: true }]), /h3 es el comentario de una persona: asignale severity/, "la severidad de un comentario se exige (review de #147)");
 	const list = checkHandled(r, [{ id: "h1", fixed: true, note: "Listo" }, { id: "h3", fixed: false, severity: "low", note: "GH_TOKEN=abc no aplica" }]);
 	applyHandled(r, list);
 	assert.deepEqual(r.findings.map((x) => [x.id, x.severity, x.outcome]), [["h1", "medium", { fixed: true, note: "Listo" }], ["h2", "low", undefined], ["h3", "low", { fixed: false, note: "GH_TOKEN=[tapado] no aplica" }]]);

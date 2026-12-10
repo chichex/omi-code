@@ -31,9 +31,11 @@ export function lensSystem(lens: string): string {
 export const LENS_MAX_PARTS = 8;
 
 // Un diff que se manda a otro proveedor no lleva archivos de credenciales.
-const SENSITIVE = /(^|\/)(?:\.env(?:\..*)?|\.npmrc|\.netrc|\.git-credentials|auth\.json|\.?credentials(?:\..*)?|id_(?:rsa|ed25519)|[^/]+\.(?:pem|key|p12|pfx))$/i;
+const SENSITIVE = /(^|\/)(?:\.env(?:\.[^/]+)?|\.npmrc|\.netrc|\.git-credentials|auth\.json|\.?credentials(?:\.(?:json|ya?ml|ini|toml|xml|conf|cfg|csv))?|id_(?:rsa|ed25519|ecdsa|dsa)|[^/]+\.(?:pem|key|p12|pfx))$/i;
 const SAFE_ENV = /\.env\.(?:example|sample|template|dist)$/;
-const sensitive = (path: string) => SENSITIVE.test(path) && !SAFE_ENV.test(path);
+// El código que maneja credenciales sí se revisa: `.env.ts` o `credentials.ts` son código, no secretos.
+const CODE = /\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|swift|php|cs|md|mdx)$/i;
+const sensitive = (path: string) => SENSITIVE.test(path) && !SAFE_ENV.test(path) && !CODE.test(path);
 // Ni lockfiles ni archivos generados: nadie los revisa línea por línea y pueden ser megas.
 const GENERATED = /(^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|go\.sum|poetry\.lock|Pipfile\.lock|composer\.lock|Gemfile\.lock|[^/]+\.min\.(?:js|css)|[^/]+\.map)$/;
 /** Las rutas que nombra la cabecera de una sección (hasta el primer @@): la de antes y la de después de un rename, también

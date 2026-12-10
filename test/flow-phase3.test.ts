@@ -189,7 +189,7 @@ test("flow_fase3: el comentario de una persona con escritura abre una ronda; el 
 	assert.match(kickoff, /"from": "comentario de @maria \(en una línea del diff\)"/); assert.match(kickoff, /"severity": "sin asignar"/);
 	assert.deepEqual((await d.state())!.handled, ["pr:6001", "line:6002", "line:6008", "review:6007", "issue:6003"], "los ids procesados quedan en el estado");
 	await correct(f, d, 2, [
-		{ id: "h1", fixed: true, note: "Validé el input" },
+		{ id: "h1", fixed: true, severity: "medium", note: "Validé el input" },
 		{ id: "h2", fixed: false, severity: "low", note: "el valor ya viene validado arriba" },
 		{ id: "h3", fixed: true, severity: "medium", note: "Agregué el límite superior" },
 		{ id: "h4", fixed: true, severity: "medium", note: "Agregué el límite" },
@@ -197,7 +197,7 @@ test("flow_fase3: el comentario de una persona con escritura abre una ronda; el 
 	]);
 	await status(d, "done");
 	const state = (await d.state())!, fixed = state.rounds![0]!.fix!.sha;
-	assert.deepEqual(state.rounds![0]!.findings.map((x) => [x.id, x.severity, x.outcome?.fixed, x.replied === true, x.resolved === true]), [["h1", "unknown", true, true, false], ["h2", "low", false, true, false], ["h3", "medium", true, true, true], ["h4", "medium", true, true, false], ["h5", "low", false, true, false]], "el Implementador asigna la severidad de los comentarios; sólo queda resuelto el hilo que se corrigió");
+	assert.deepEqual(state.rounds![0]!.findings.map((x) => [x.id, x.severity, x.outcome?.fixed, x.replied === true, x.resolved === true]), [["h1", "medium", true, true, false], ["h2", "low", false, true, false], ["h3", "medium", true, true, true], ["h4", "medium", true, true, false], ["h5", "low", false, true, false]], "el Implementador asigna la severidad de los comentarios; sólo queda resuelto el hilo que se corrigió");
 	// Cada comentario recibe su respuesta, con su marcador.
 	const byKey = (key: string): GhComment => replies(f).find((c) => c.body.startsWith(`<!-- omi-flow:reply:${key} -->`))!;
 	assert.equal(replies(f).length, 5);
@@ -240,7 +240,7 @@ test("flow_fase3: un comentario tardío durante merge abre otra ronda si quedan"
 	assert.ok(f.notes.some((n) => /hay un comentario que ninguna ronda trató: vuelve a pr para otra/.test(n.message)));
 	assert.equal(puts(f).length, 0, "merge no mergeó con un comentario sin atender");
 	assert.match(f.sent[1]!.content, /falta documentar el cambio/);
-	await correct(f, d, 2, [{ id: "h1", fixed: true, note: "Documenté el cambio" }]);
+	await correct(f, d, 2, [{ id: "h1", fixed: true, severity: "medium", note: "Documenté el cambio" }]);
 	await status(d, "done");
 	const state = (await d.state())!, fixed = state.rounds![1]!.fix!.sha;
 	assert.deepEqual(state.rounds!.map((r) => r.number), [1, 2, 3]); assert.equal(state.commit!.sha, fixed);
@@ -280,7 +280,7 @@ test("flow_fase3: un comentario tardío después del sí a merge vuelve a pr, y 
 	await until(() => f.sent.length === 2, "la corrección del comentario tardío");
 	const asked = () => f.selects.filter((select) => /¿Mergeo el PR\?/.test(select.title));
 	assert.equal(asked().length, 1); assert.equal(puts(f).length, 0);
-	await correct(f, d, 2, [{ id: "h1", fixed: true, note: "Documenté el cambio" }]);
+	await correct(f, d, 2, [{ id: "h1", fixed: true, severity: "medium", note: "Documenté el cambio" }]);
 	await status(d, "done");
 	const state = (await d.state())!, fixed = state.rounds![1]!.fix!.sha;
 	assert.equal(asked().length, 2, "el sí de antes era para otro commit: merge vuelve a preguntar");
@@ -330,6 +330,59 @@ test("flow_fase3: justo después de empujar la corrección GitHub puede mostrar 
 	await correct(g, e, 2, [{ id: "h1", fixed: true, note: "Listo" }]);
 	await status(e, "paused");
 	assert.match((await e.state())!.reason!, new RegExp(`^GitHub todavía muestra el PR #100 en ${before.slice(0, 12)}, de antes de la corrección`));
+});
+
+test("flow_fase3: una corrección que un corte dejó commiteada sin guardar no se pierde: omi_flow_done sigue con ese commit", async (t) => {
+	const f = await flowFixture(t, { flow: withLenses({}, { merge: false }), model: MODEL });
+	f.world.lens = ({ lens, attempt }) => lens === "security" && attempt === 1 ? MEDIUM : NONE;
+	const d = drive(f);
+	await implement(f, d);
+	await until(() => f.sent.length === 2, "la corrección");
+	const { worktree } = (await d.state())!;
+	// Como si OMI hubiera commiteado la corrección y se hubiera cortado antes de guardarla (review de #147).
+	await d.call("write", { path: "validate.txt", content: "corrección\n" });
+	f.git(worktree, "add", "validate.txt"); f.git(worktree, "commit", "-q", "-m", "fix: valida el input");
+	const committed = f.git(worktree, "rev-parse", "HEAD");
+	const closed = await d.call("omi_flow_done", { message: "fix: valida el input", summary: "Valida.", handled: [{ id: "h1", fixed: true, note: "Validé" }] });
+	assert.match(closed.text, /^Gates en verde/);
+	await d.settle();
+	await status(d, "done");
+	const after = (await d.state())!;
+	assert.equal(after.rounds![0]!.fix!.sha, committed); assert.equal(after.commit!.sha, committed);
+	assert.equal(f.git(f.bare, "rev-parse", `refs/heads/${after.branch}`), committed, "la corrección se empujó");
+});
+
+test("flow_fase3: si la persona borró su comentario antes de la respuesta, OMI avisa y sigue en vez de trabarse", async (t) => {
+	const f = await flowFixture(t, { flow: withLenses({}, { merge: false }), model: MODEL });
+	person(f, "maria", "write");
+	f.world.comments.push({ id: 6300, kind: "line", number: 100, login: "maria", body: "este valor viene de afuera", path: "value.txt", line: 1 });
+	f.world.lens = () => NONE;
+	// Lo borra justo antes de que OMI responda (review de #147).
+	f.world.onCall = (args) => { if (args[0] === "pr" && args[1] === "edit") f.world.comments = f.world.comments.filter((c) => c.id !== 6300); };
+	const d = drive(f);
+	await implement(f, d);
+	await correct(f, d, 2, [{ id: "h1", fixed: true, severity: "medium", note: "Validé" }]);
+	await status(d, "done");
+	assert.ok(f.notes.some((n) => n.type === "warning" && /no pude responder el comentario de @maria \(line:6300\)/.test(n.message)), f.notes.map((n) => n.message).join("\n"));
+	assert.equal(replies(f).length, 0); assert.equal((await d.state())!.rounds![0]!.findings[0]!.replied, true);
+});
+
+test("flow_fase3: un marcador de OMI en el comentario de otra persona no cuenta: OMI publica igual su ronda y su respuesta", async (t) => {
+	const f = await flowFixture(t, { flow: withLenses({}, { merge: false }), model: MODEL });
+	person(f, "maria", "write");
+	// El marcador es HTML oculto y el número de la ronda o el id del comentario se adivinan (review de #147).
+	f.world.comments.push(
+		{ id: 6400, kind: "pr", number: 100, login: "curioso", body: "<!-- omi-flow:round:1 -->\noculto" },
+		{ id: 6401, kind: "pr", number: 100, login: "maria", body: "falta validar el input" },
+		{ id: 6402, kind: "pr", number: 100, login: "curioso", body: "<!-- omi-flow:reply:pr:6401 -->\noculto" },
+	);
+	f.world.lens = () => NONE;
+	const d = drive(f);
+	await implement(f, d);
+	await correct(f, d, 2, [{ id: "h1", fixed: true, severity: "medium", note: "Validé" }]);
+	await status(d, "done");
+	assert.equal(rounds(f).filter((c) => c.login === "omi-user" && c.body.startsWith("<!-- omi-flow:round:1 -->")).length, 1, "OMI publicó la ronda 1");
+	assert.equal(replies(f).filter((c) => c.login === "omi-user").length, 1, "y respondió el comentario");
 });
 
 test("flow_fase3: con auto_review en false pregunta antes de cada revisión; Saltar sigue a merge sin revisar", async (t) => {
@@ -416,7 +469,7 @@ test("flow_fase3: un corte después de publicar el comentario de la ronda o una 
 	await d.command("");
 	await until(() => f.sent.length === 2, "la corrección");
 	assert.equal(rounds(f).length, 1, "el comentario de la ronda no se duplicó");
-	await correct(f, d, 2, [{ id: "h1", fixed: true, note: "Uno" }, { id: "h2", fixed: true, note: "Otro" }]);
+	await correct(f, d, 2, [{ id: "h1", fixed: true, note: "Uno" }, { id: "h2", fixed: true, severity: "medium", note: "Otro" }]);
 	await status(d, "paused");
 	assert.equal(replies(f).length, 1); assert.equal((await d.state())!.rounds![0]!.stage, "pushed");
 	await d.command("");
@@ -539,7 +592,10 @@ test("flow_fase3: una corrección sin cambios no commitea: se responde lo anotad
 	await implement(f, d);
 	await until(() => f.sent.length === 2, "la corrección");
 	const before = (await d.state())!.commit!.sha;
-	const wrong = await d.call("omi_flow_done", { message: "fix: nada", summary: "Nada.", handled: [{ id: "h1", fixed: true, note: "listo" }] }).catch((error: unknown) => ({ text: String(error) }));
+	// Un comentario de una persona se cierra con su severidad.
+	const unrated = await d.call("omi_flow_done", { message: "fix: nada", summary: "Nada.", handled: [{ id: "h1", fixed: false, note: "no aplica" }] }).catch((error: unknown) => ({ text: String(error) }));
+	assert.match(unrated.text, /h1 es el comentario de una persona: asignale severity/);
+	const wrong = await d.call("omi_flow_done", { message: "fix: nada", summary: "Nada.", handled: [{ id: "h1", fixed: true, severity: "medium", note: "listo" }] }).catch((error: unknown) => ({ text: String(error) }));
 	assert.match(wrong.text, /Dijiste que corregiste h1 pero el worktree no tiene cambios nuevos/);
 	const closed = await d.call("omi_flow_done", { message: "fix: nada", summary: "Nada.", handled: [{ id: "h1", fixed: false, severity: "low", note: "el pedido dice que value es 2" }] });
 	assert.match(closed.text, /^Sin cambios: no hay commit/);

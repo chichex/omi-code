@@ -71,6 +71,16 @@ export async function canWrite(g: GitHub, root: string, repo: string, login: str
 	return WRITE.has(data.permission) || (typeof data.role_name === "string" && WRITE.has(data.role_name));
 }
 
+/** El login de quien usa `gh`: el autor de lo que publica OMI. undefined si GitHub no lo dice (por ejemplo, con el token de una app). */
+export async function viewer(g: GitHub, root: string): Promise<string | undefined> {
+	try {
+		const login = object(json(await gh(g, root, ["api", "user", "--hostname", "github.com"]))).login;
+		return typeof login === "string" && LOGIN.test(login) ? login : undefined;
+	} catch (error) { if (g.signal?.aborted) throw error; return undefined; }
+}
+/** GitHub no deja publicar ahí: el comentario ya no existe (404) o la conversación está bloqueada (403). Reintentar no cambia nada. */
+export const unreachable = (error: unknown): boolean => error instanceof Error && /HTTP 40[34]\b/.test(error.message);
+
 /** Un comentario general en el PR, o en el issue. */
 export async function postComment(g: GitHub, root: string, repo: string, target: { kind: "pr" | "issue"; number: number }, body: string): Promise<void> {
 	check(repo, target.number);

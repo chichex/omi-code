@@ -7,7 +7,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { DEFAULTS, type FlowStep } from "../../flow/config.ts";
 import { numbered, opensRound, PERSON, redact, safePath } from "../../flow/findings.ts";
 import { assertBranch, headOf, pushBranch, readCommitDiff, remoteHead } from "../../flow/git.ts";
-import { editBody, issueComments, lineComments, postComment, replyInThread, resolveThread } from "../../flow/github-comments.ts";
+import { editBody, issueComments, lineComments, postComment, replyInThread, resolveThread, unreachable, viewer, type RemoteComment } from "../../flow/github-comments.ts";
 import { readPull } from "../../flow/github.ts";
 import { LENS_MAX_PARTS, lensParts, lensSystem, lensUser } from "../../flow/lenses.ts";
 import { peopleComments, type Person } from "../../flow/people.ts";
@@ -31,6 +31,11 @@ function roundOf(state: FlowState, number: number): Round {
 	return round;
 }
 const gitOf = (run: Run) => ({ runner: run.session.runner, signal: run.signal });
+/** Un comentario de OMI ya publicado: su marcador en la primera línea y escrito por quien usa `gh`. El marcador es HTML oculto y
+ * cualquiera puede escribirlo: el de otro autor no cuenta, así no le impide a OMI publicar una ronda o una respuesta. Sin login
+ * (GitHub no lo dijo), vale el marcador solo. */
+const published = (comments: readonly RemoteComment[], marker: string, me: string | undefined) =>
+	comments.some((comment) => hasMarker(comment.body, marker) && (me === undefined || comment.author === me));
 const finish = (run: Run) => run.session.save((s) => moveOn(s, run.session.config(s)));
 /** Los lentes de OMI de `pr`; los propios (`path`) llegan en la Fase 6. */
 export const omiLenses = (step: FlowStep): string[] => step.lenses.filter((lens) => lens.kind === "omi").map((lens) => lens.id);
@@ -171,8 +176,8 @@ async function decide(run: Run, round: Round, yes: boolean): Promise<"fix" | "no
 	const { session, ctx, signal } = run, state = session.current(), pr = state.pr!, git = gitOf(run);
 	if (!round.commented) {
 		session.working(ctx, `publicando la ronda ${round.number} en el PR #${pr.number}`);
-		const marker = ROUND_MARKER(round.number);
-		if (!(await issueComments(git, state.mainRoot, state.repo, pr.number)).some((comment) => hasMarker(comment.body, marker))) await postComment(git, state.mainRoot, state.repo, { kind: "pr", number: pr.number }, roundComment(round, run.max));
+		const marker = ROUND_MARKER(round.number), me = await viewer(git, state.mainRoot);
+		if (!published(await issueComments(git, state.mainRoot, state.repo, pr.number), marker, me)) await postComment(git, state.mainRoot, state.repo, { kind: "pr", number: pr.number }, roundComment(round, run.max));
 		await session.save((s) => { roundOf(s, round.number).commented = true; });
 		session.working(ctx, undefined);
 	}
@@ -223,8 +228,8 @@ async function push(run: Run, round: Round): Promise<boolean> {
  * cerrar: va una respuesta en el PR (o en el issue). */
 async function answer(run: Run, round: Round): Promise<void> {
 	const { session, ctx } = run, state = session.current(), pr = state.pr!.number, git = gitOf(run), { mainRoot: root, repo } = state;
-	const lists = new Map<string, Promise<{ body: string }[]>>();
-	const listed = (key: string, load: () => Promise<{ body: string }[]>) => { if (!lists.has(key)) lists.set(key, load()); return lists.get(key)!; };
+	const lists = new Map<string, Promise<RemoteComment[]>>(), me = await viewer(git, root);
+	const listed = (key: string, load: () => Promise<RemoteComment[]>) => { if (!lists.has(key)) lists.set(key, load()); return lists.get(key)!; };
 	const mark = (id: string, flag: "replied" | "resolved") => session.save((s) => { const finding = roundOf(s, round.number).findings.find((item) => item.id === id); if (finding) finding[flag] = true; });
 	session.working(ctx, "publicando lo que se hizo en el PR", `actualizo el cuerpo del PR #${pr} y respondo los comentarios.`);
 	await editBody(git, root, repo, pr, pullRequestBody(state));
@@ -234,10 +239,14 @@ async function answer(run: Run, round: Round): Promise<void> {
 		const thread = comment.thread ?? comment.id, marker = REPLY_MARKER(comment.key);
 		if (!finding.replied) {
 			const body = replyBody(finding, roundOf(session.current(), round.number).fix?.sha), target = comment.kind === "issue" ? state.issue.number : pr;
-			const already = (await (comment.kind === "line" ? listed("line", () => lineComments(git, root, repo, pr)) : listed(`issue:${target}`, () => issueComments(git, root, repo, target)))).some((item) => hasMarker(item.body, marker));
-			if (!already) {
-				if (comment.kind === "line") await replyInThread(git, root, repo, pr, thread, body);
-				else await postComment(git, root, repo, { kind: comment.kind === "issue" ? "issue" : "pr", number: target }, body);
+			const already = published(await (comment.kind === "line" ? listed("line", () => lineComments(git, root, repo, pr)) : listed(`issue:${target}`, () => issueComments(git, root, repo, target))), marker, me);
+			try {
+				if (!already && comment.kind === "line") await replyInThread(git, root, repo, pr, thread, body);
+				else if (!already) await postComment(git, root, repo, { kind: comment.kind === "issue" ? "issue" : "pr", number: target }, body);
+			} catch (error) {
+				// Un comentario borrado o una conversación bloqueada: no hay a quién responder, y reintentar trabaría el flujo acá.
+				if (!unreachable(error)) throw error;
+				ctx.ui.notify(`Flujo #${state.issue.number} · no pude responder el comentario de @${comment.author} (${comment.key}): ${error instanceof Error ? error.message : "error"}. Sigo sin esa respuesta.`, "warning");
 			}
 			await mark(finding.id, "replied");
 		}
@@ -259,7 +268,8 @@ async function close(run: Run, round: Round): Promise<boolean> {
 export async function lateComments(session: FlowSession, ctx: ExtensionContext, signal: AbortSignal): Promise<boolean> {
 	const state = session.current(), step = session.config(state).steps.find((item) => item.id === "pr"), last = roundsOf(state).at(-1), pr = state.pr;
 	if (!step || !pr || !last || last.skipped || !omiLenses(step).length) return false;
-	const people = await peopleComments({ runner: session.runner, signal }, state.mainRoot, state.repo, { pr: pr.number, handled: state.handled ?? [] });
+	// Como en una ronda, hasta 50 por vez: el estado tiene un tope de hallazgos por ronda. El resto lo ve la próxima mirada.
+	const people = (await peopleComments({ runner: session.runner, signal }, state.mainRoot, state.repo, { pr: pr.number, handled: state.handled ?? [] })).slice(0, 50);
 	if (!people.length) return false;
 	const max = maxRounds(step), many = people.length === 1 ? "un comentario" : `${people.length} comentarios`;
 	if (roundsOf(state).length < max) {

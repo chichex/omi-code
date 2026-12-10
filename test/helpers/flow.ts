@@ -165,6 +165,7 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 			const level = world.permissions.get(permission[1]!);
 			return level ? out({ permission: level, role_name: level, user: { login: permission[1] } }) : fail("gh: Not Found (HTTP 404)");
 		}
+		if (args[0] === "api" && path === "user") return out({ login: world.me, type: "User" });
 		if ((args[0] === "pr" || args[0] === "issue") && args[1] === "comment") return add(args[0] === "pr" ? "pr" : "issue", Number(args[2]), opts?.input ?? "");
 		const reply = /^repos\/test\/repo\/pulls\/(\d+)\/comments\/(\d+)\/replies$/.exec(path);
 		if (args[0] === "api" && reply) {

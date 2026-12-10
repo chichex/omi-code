@@ -75,8 +75,9 @@ export function registerFlowTools(pi: ExtensionAPI, session: FlowSession): void 
 			// Lo que cambió el Implementador, antes de que los gates dejen artefactos (coverage, builds) que nadie revisó.
 			const artifacts = new Set(state.artifacts ?? []);
 			const changed = (await changedFiles(g, state.worktree)).filter((file) => !artifacts.has(file));
-			// Una corrección que no cambia nada (todo anotado) no corre gates ni commitea: no hay nada que revisar.
-			if (round && !changed.length) return closeUnchanged(session, round, handled);
+			// Una corrección que no cambia nada (todo anotado) no corre gates ni commitea: no hay nada que revisar. Si HEAD ya no es
+			// el commit revisado, un corte dejó commiteada la corrección sin guardarla: sigue por los gates y se guarda con ese commit.
+			if (round && !changed.length && await headOf(g, state.worktree) === round.commit) return closeUnchanged(session, round, handled);
 			const runs = await runCommands(checkout, settings.gates ?? [], "gate", signal ?? new AbortController().signal, { ...session.gates, now: session.now });
 			// Cortar los gates no es un cierre en rojo: no gasta un intento.
 			if (signal?.aborted) throw new Error("Se cortaron los gates: no cuenta como intento.");

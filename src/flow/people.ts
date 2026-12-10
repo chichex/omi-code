@@ -11,7 +11,7 @@ import type { Finding } from "./state.ts";
 export interface Person { key: string; kind: NonNullable<Finding["comment"]>["kind"]; id: number; author: string; text: string; path?: string; line?: number; thread?: number }
 
 /** Un comentario que sólo aprueba o agradece: no hay nada que corregir. Ej.: «LGTM», «👍», «dale!», «gracias». */
-const NOTHING_ASKED = /^(?:lgtm|ok(?:ay)?|dale|listo|genial|gracias|thanks|ship\s?it|aprobado|approved?|\+1|[👍✅🚀🎉🙌\s])+[.!¡\s]*$/iu;
+const NOTHING_ASKED = /^(?:lgtm|ok(?:ay)?|dale|listo|genial|gracias|thanks|thank you|ship\s?it|aprobado|approved?|\+1|[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u200D,\s])+[.!¡\s]*$/iu;
 export const asksNothing = (text: string): boolean => NOTHING_ASKED.test(text.trim());
 
 /** `issue`: el issue del flujo y desde cuándo cuentan sus comentarios (cuando arrancó el flujo), sólo en la primera ronda.

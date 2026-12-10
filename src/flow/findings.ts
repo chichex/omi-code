@@ -22,16 +22,20 @@ const BEARER = /\b(Bearer[ \t]+)[A-Za-z0-9._~+/=-]{8,}/gi;
 // Y, por nombre, el valor de algo que se llama token, key, secret o password, sin importar mayúsculas: GH_TOKEN, api_key,
 // «password», DB_PASSWORD. El nombre empieza en un borde: «monkey» no es una key.
 const SECRET_NAME = "(?:[A-Za-z0-9]+[_-])*(?:token|key|secret|passw(?:or)?d|pwd)(?:[_-][A-Za-z0-9]+)*";
-const ASSIGNED = new RegExp(`(?<![A-Za-z0-9_-])(${SECRET_NAME})(["']?[ \\t]*([=:])[ \\t]*)("[^"\\n]*"|'[^'\\n]*'|[^\\s"'\`,;)]+)`, "gi");
-/** Un valor suelto después de «:» es un secreto si no parece una palabra: «GH_TOKEN: queda en el log» es prosa;
- * «password: hunter2», no. Con «=» o entre comillas siempre es un valor. */
-const credential = (value: string) => value.length >= 16 || (value.length >= 6 && /[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]/.test(value));
+// «==» y «===» comparan, no asignan: `token == null` no tiene un valor que tapar.
+const ASSIGNED = new RegExp(`(?<![A-Za-z0-9_-])(${SECRET_NAME})(["']?[ \\t]*(=(?!=)|:)[ \\t]*)("[^"\\n]*"|'[^'\\n]*'|[^\\s"'\`,;)]+)`, "gi");
+/** Un valor suelto es un secreto si no parece una palabra ni código: «GH_TOKEN: queda en el log» es prosa, y
+ * `key = finding.comment.key` o `key: Text(64)` son código; «password: hunter2», no. */
+const credential = (value: string) => (value.length >= 16 || (value.length >= 6 && /[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]/.test(value)))
+	&& !/[()[\]]/.test(value) && !(value.length < 40 && /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/.test(value));
 export const HIDDEN = "[tapado]";
-/** Ej.: «GH_TOKEN=ghp_abc123…» → «GH_TOKEN=[tapado]»; «Authorization: Bearer abc…» → «Authorization: Bearer [tapado]». */
+/** Ej.: «GH_TOKEN=ghp_abc123…» → «GH_TOKEN=[tapado]»; «Authorization: Bearer abc…» → «Authorization: Bearer [tapado]». Un
+ * `NOMBRE=valor` pegado (como en un .env o una línea de comando) o un valor entre comillas siempre se tapa; con espacios, sólo
+ * si el valor parece una credencial. */
 export function redact(value: string): string {
 	return value.replace(KNOWN_TOKEN, HIDDEN).replace(BEARER, (_all, bearer: string) => `${bearer}${HIDDEN}`)
-		.replace(ASSIGNED, (all, name: string, separator: string, operator: string, secret: string) =>
-			operator === "=" || /^["']/.test(secret) || credential(secret) ? `${name}${separator}${HIDDEN}` : all);
+		.replace(ASSIGNED, (all, name: string, separator: string, _operator: string, secret: string) =>
+			separator === "=" || /^["']/.test(secret) || credential(secret) ? `${name}${separator}${HIDDEN}` : all);
 }
 
 /** Una ruta relativa del repo, sin `..` ni controles: lo demás no se publica como ubicación. */
@@ -44,12 +48,10 @@ export const where = (finding: Pick<Finding, "path" | "line">): string | undefin
 
 // Literales escritos: un `map` sobre las severidades pierde el tipo estático de la unión.
 const SeverityType = Type.Union([Type.Literal("critical"), Type.Literal("high"), Type.Literal("medium"), Type.Literal("low"), Type.Literal("unknown")]);
-const ReplySchema = Type.Object({
-	findings: Type.Array(Type.Object({
-		severity: SeverityType, text: Type.String({ minLength: 1, maxLength: 4000, pattern: "\\S" }),
-		path: Type.Optional(Type.Union([Type.String({ maxLength: 4096 }), Type.Null()])), line: Type.Optional(Type.Union([Type.Integer({ minimum: 1 }), Type.Null()])),
-	}), { maxItems: 100 }),
-});
+// Se valida cada hallazgo por separado: uno fuera de formato no tira los demás. Un texto largo se recorta, una ruta inválida queda
+// sin ubicación y de una lista larga se toman los primeros 100.
+const ItemSchema = Type.Object({ severity: SeverityType, text: Type.String({ minLength: 1, pattern: "\\S" }) });
+const MAX_FROM_LENS = 100;
 /** Lo que un lente dice de un hallazgo, ya con los secretos tapados; el id lo pone quien arma la ronda. */
 export type RawFinding = Omit<Finding, "id" | "comment" | "outcome" | "replied" | "resolved">;
 export type LensReply = { ok: true; findings: RawFinding[] } | { ok: false; reason: string };
@@ -73,10 +75,14 @@ function jsonOf(raw: string): unknown {
 export function parseLensReply(raw: string, lens: string): LensReply {
 	const body = jsonOf(raw);
 	if (body === undefined) return { ok: false, reason: "la respuesta no es un JSON" };
-	if (!Value.Check(ReplySchema, body)) return { ok: false, reason: "la respuesta no cumple el formato de hallazgos" };
-	return { ok: true, findings: body.findings.map((item) => {
-		const path = safePath(item.path);
-		return { source: lens, severity: item.severity, text: redact(item.text).slice(0, 4000), ...(path ? { path, ...(item.line ? { line: item.line } : {}) } : {}) };
+	const list = typeof body === "object" && body !== null ? (body as { findings?: unknown }).findings : undefined;
+	if (!Array.isArray(list)) return { ok: false, reason: "la respuesta no cumple el formato de hallazgos" };
+	const valid = list.filter((item): item is Record<string, unknown> & { severity: Severity; text: string } => Value.Check(ItemSchema, item));
+	// Si ninguno cumple, la respuesta no sirve y el lente se reintenta.
+	if (list.length && !valid.length) return { ok: false, reason: "la respuesta no cumple el formato de hallazgos" };
+	return { ok: true, findings: valid.slice(0, MAX_FROM_LENS).map((item) => {
+		const path = safePath(item.path), line = item.line;
+		return { source: lens, severity: item.severity, text: redact(item.text).slice(0, 4000), ...(path ? { path, ...(typeof line === "number" && Number.isSafeInteger(line) && line >= 1 ? { line } : {}) } : {}) };
 	}) };
 }
 

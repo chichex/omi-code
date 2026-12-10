@@ -5,14 +5,17 @@ import type { Round } from "./state.ts";
 
 export interface Handled { id: string; fixed: boolean; note?: string | undefined; severity?: Severity | undefined }
 
-/** Cada hallazgo que abrió la ronda tiene que estar, una sola vez. Lo que no corrigió lleva su motivo. Tira con todo lo que falta. */
+/** Cada hallazgo que abrió la ronda tiene que estar, una sola vez. Lo que no corrigió lleva su motivo, y un comentario de una
+ * persona, la severidad que le asigna. Tira con todo lo que falta. */
 export function checkHandled(round: Round, given: readonly Handled[] | undefined): Handled[] {
 	const list = given ?? [], sent = round.findings.filter(opensRound).map((finding) => finding.id), problems: string[] = [];
+	const commented = new Set(round.findings.filter((finding) => finding.comment).map((finding) => finding.id));
 	for (const id of sent) if (!list.some((handled) => handled.id === id)) problems.push(`falta ${id}`);
 	list.forEach((handled, index) => {
 		if (!sent.includes(handled.id)) problems.push(`${handled.id} no es un hallazgo de esta ronda`);
 		else if (list.findIndex((other) => other.id === handled.id) !== index) problems.push(`${handled.id} está repetido`);
 		else if (!handled.fixed && !handled.note?.trim()) problems.push(`${handled.id}: si no lo corregiste, decí por qué en note`);
+		else if (commented.has(handled.id) && !handled.severity) problems.push(`${handled.id} es el comentario de una persona: asignale severity`);
 	});
 	if (problems.length) throw new Error(`omi_flow_done tiene que decir qué hiciste con cada hallazgo de la ronda (handled: id, fixed y note; severity en los comentarios de personas): ${problems.join("; ")}.`);
 	return [...list];
