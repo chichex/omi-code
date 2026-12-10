@@ -4,6 +4,7 @@
 import { createConnection } from "node:net";
 import type { Args, ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
 import type { Io } from "../cli/io.ts";
+import { FLOW_EVENT, flowView } from "./flow/event.ts";
 
 type State = "idle" | "working" | "blocked";
 export interface HerdrReport {
@@ -106,18 +107,29 @@ export function herdrExtension(io: Io, args: string[], send: HerdrSend = sendHer
 		let working = false;
 		let waiting = false;
 		let message: string | undefined;
+		// El panel de OMI Flow (#145) es un diálogo de Pi, pero no espera a la persona: mientras está, OMI trabaja.
+		let flowBusy = false;
+		let last: ExtensionContext | undefined;
 
 		const report = (ctx: ExtensionContext): void => {
+			last = ctx;
 			if (!active) return;
-			const state: State = waiting ? "blocked" : working ? "working" : "idle";
+			const blocked = waiting && !flowBusy;
+			const state: State = blocked ? "blocked" : working || flowBusy ? "working" : "idle";
 			const resume = resumeCommand(ctx, options);
 			void enqueue("pane.report_agent", {
 				state,
-				...(waiting && message ? { message } : {}),
+				...(blocked && message ? { message } : {}),
 				...(resume ? { agent_session_path: ctx.sessionManager.getSessionFile()!, resume_argv: resume } : {}),
 			});
 		};
 
+		let unsubscribe: (() => void) | undefined = pi.events?.on(FLOW_EVENT, (event) => {
+			const busy = flowView(event)?.busy === true;
+			if (busy === flowBusy) return;
+			flowBusy = busy;
+			if (last) report(last);
+		});
 		pi.on("session_start", (_event, ctx) => {
 			if (ctx.mode !== "tui") return; // RPC también tiene hasUI; no debe apropiarse del pane padre.
 			active = true;
@@ -137,6 +149,7 @@ export function herdrExtension(io: Io, args: string[], send: HerdrSend = sendHer
 		pi.on("model_select", (_event, ctx) => report(ctx));
 		pi.on("thinking_level_select", (_event, ctx) => report(ctx));
 		pi.on("session_shutdown", (event) => {
+			unsubscribe?.(); unsubscribe = undefined;
 			if (!active) return;
 			active = false;
 			if (event.reason === "quit") return enqueue("pane.release_agent");

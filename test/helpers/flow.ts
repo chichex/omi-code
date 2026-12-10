@@ -5,6 +5,7 @@ import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { Component } from "@earendil-works/pi-tui";
 import { processRunner, type Runner } from "../../src/core/exec.ts";
 import { CI_POLICY, type CiPolicy } from "../../src/flow/ci-wait.ts";
 import { readFlowState } from "../../src/flow/state.ts";
@@ -94,6 +95,7 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 	const link = new FlowWorkspaceLink();
 	const session: SessionDouble = { entries: [], answers: [], inputs: [] };
 	const notes: { message: string; type: string | undefined }[] = [], sent: { customType: string; content: string }[] = [], selects: { title: string; options: string[] }[] = [], flows: (FlowView | undefined)[] = [];
+	const panels: Panel[] = [], userMessages: { content: string; deliverAs: string | undefined }[] = [];
 	const io = testIo({ homeDir: home, cwd: root });
 	const ctx = {
 		cwd: root, hasUI: true, mode: "tui", model: undefined, thinkingLevel: "off",
@@ -102,20 +104,29 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 			notify: (message: string, type?: string) => { notes.push({ message, type }); },
 			select: async (title: string, options: string[]) => { selects.push({ title, options }); return session.answers.shift(); },
 			input: async () => session.inputs.shift(), setStatus: () => {},
+			// Como Pi: el componente va en lugar del editor hasta que llama a done; dispose al cerrarse.
+			custom: (factory: (tui: unknown, theme: unknown, keys: unknown, done: () => void) => Component & { dispose?(): void }) => new Promise<void>((resolve) => {
+				const panel: Panel = { open: true, component: undefined as unknown as Component, press: (data) => panel.component.handleInput?.(data), text: () => panel.component.render(120).join("\n") };
+				const done = () => { if (!panel.open) return; panel.open = false; panel.component?.dispose?.(); resolve(); };
+				panel.component = factory({ requestRender: () => {} }, { fg: (_color: string, value: string) => value, bold: (value: string) => value }, {}, done);
+				panels.push(panel);
+			}),
 		},
 		isIdle: () => true, hasPendingMessages: () => false, isProjectTrusted: () => true, abort: () => {},
 		modelRegistry: { find: () => undefined, hasConfiguredAuth: () => true }, getContextUsage: () => undefined,
 	} as unknown as ExtensionContext;
-	return { home, bare, root, git, world, runner, link, session, notes, sent, selects, flows, io, ctx, ci, ...await load({ io, runner, link, session, sent, flows, ci }) };
+	return { home, bare, root, git, world, runner, link, session, notes, sent, selects, flows, panels, userMessages, io, ctx, ci, ...await load({ io, runner, link, session, sent, flows, ci, userMessages }) };
 }
+/** El panel del flujo como lo ve Pi: press le manda una tecla; text, lo que dibuja. */
+export interface Panel { open: boolean; component: Component & { dispose?(): void }; press: (data: string) => void; text: () => string }
 interface SessionDouble { entries: { type: "custom"; customType: string; data: unknown; id: string }[]; answers: (string | undefined)[]; inputs: (string | undefined)[] }
 interface Loaded { tools: Map<string, ToolDefinition>; commands: Map<string, (args: string, ctx: ExtensionContext) => Promise<void>>; handlers: Map<string, ((event: unknown, ctx: ExtensionContext) => unknown)[]>; active: () => string[] }
 /** flows: lo que el flujo le contó al workspace por FLOW_EVENT, en orden. */
-interface Base { home: string; bare: string; root: string; git: (cwd: string, ...args: string[]) => string; world: FlowWorld; runner: Runner; link: FlowWorkspaceLink; session: SessionDouble; notes: { message: string; type: string | undefined }[]; sent: { customType: string; content: string }[]; selects: { title: string; options: string[] }[]; flows: (FlowView | undefined)[]; io: ReturnType<typeof testIo>; ctx: ExtensionContext; ci: CiPolicy }
+interface Base { home: string; bare: string; root: string; git: (cwd: string, ...args: string[]) => string; world: FlowWorld; runner: Runner; link: FlowWorkspaceLink; session: SessionDouble; notes: { message: string; type: string | undefined }[]; sent: { customType: string; content: string }[]; selects: { title: string; options: string[] }[]; flows: (FlowView | undefined)[]; panels: Panel[]; userMessages: { content: string; deliverAs: string | undefined }[]; io: ReturnType<typeof testIo>; ctx: ExtensionContext; ci: CiPolicy }
 export type Fixture = Base & Loaded;
 
 /** Carga la extensión en un Pi falso, como al abrir OMI: el mismo vínculo y la misma rama de la sesión. */
-export async function load(f: Pick<Base, "io" | "runner" | "link" | "session" | "sent"> & Partial<Pick<Base, "flows" | "ci">>): Promise<Loaded> {
+export async function load(f: Pick<Base, "io" | "runner" | "link" | "session" | "sent"> & Partial<Pick<Base, "flows" | "ci" | "userMessages">>): Promise<Loaded> {
 	const tools = new Map<string, ToolDefinition>(), commands = new Map<string, (args: string, ctx: ExtensionContext) => Promise<void>>();
 	const handlers = new Map<string, ((event: unknown, ctx: ExtensionContext) => unknown)[]>();
 	let active = ["read", "bash", "edit", "write"];
@@ -127,6 +138,7 @@ export async function load(f: Pick<Base, "io" | "runner" | "link" | "session" | 
 		getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; },
 		getAllTools: () => [...tools.keys(), "bash"].map((name) => ({ name })),
 		sendMessage: (message: { customType: string; content: string }) => { f.sent.push(message); },
+		sendUserMessage: async (content: string, options?: { deliverAs?: string }) => { f.userMessages?.push({ content, deliverAs: options?.deliverAs }); },
 		setModel: async () => true, setThinkingLevel: () => {},
 		events: { emit: (name: string, data: unknown) => { if (name === FLOW_EVENT) f.flows?.push(flowView(data)); }, on: () => () => {} },
 	} as unknown as ExtensionAPI;

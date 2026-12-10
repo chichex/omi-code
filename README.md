@@ -300,7 +300,7 @@ para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual
 
 | Comando | Qué hace |
 |---|---|
-| `/omi-flow #42` | Toma el issue 42. Si ya tiene un flujo, lo retoma. Enter en Issues hace lo mismo |
+| `/omi-flow #42` | Toma el issue 42. Si ya tiene un flujo, lo retoma. Enter en Issues hace lo mismo. También vale el link del issue |
 | `/omi-flow arreglá el login` | Crea el issue con ese texto y arranca |
 | `/omi-flow` | Retoma el flujo pausado de la sesión |
 | `/omi-flow status` | En qué step está y qué espera |
@@ -322,9 +322,11 @@ para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual
   pasó los gates, nunca con bypass de admin. Un check en rojo, el plazo vencido, un PR que avanzó a otro HEAD o un merge que GitHub rechaza (protección,
   conflictos, permisos) pausan con el motivo. Un merge hecho en GitHub cuenta, y un PR cerrado sin merge termina el flujo. Antes de tocar GitHub mira el
   PR: un corte no mergea dos veces. El flujo termina con el merge.
-- **Perillas.** Con `"auto": false`, OMI pregunta antes del step: **Seguir**, **Comentar** (una indicación para el step) o **Pausar**. Todo fallo pausa con
-  el motivo; `/omi-flow` reintenta ese step. Mientras corre, lo que escribís le llega al flujo como indicación y va en el cuerpo del PR. Con el flujo
-  pausado el chat es libre, sobre el worktree.
+- **Perillas.** Con `"auto": false`, OMI pregunta antes del step: **Seguir**, **Comentar** (una indicación para el step) o **Pausar**. El step que pedís
+  con `/omi-flow` (al arrancar o al retomar) no pregunta: lo pediste vos; los que siguen, sí. Todo fallo pausa con el motivo; `/omi-flow` reintenta ese
+  step. Con el flujo pausado el chat es libre, sobre el worktree.
+- **Pantalla.** Mientras corre, un panel tapa el editor y dice qué corre y desde cuándo («Analizando · Flow #143 · implementation», «npm test (2 de 3)
+  · 0:42»). No se escribe en el chat ni se abren otras vistas. **Esc** pausa el flujo y **c** deja una indicación, que va en el cuerpo del PR.
 - **Estado.** Vive en `<git-common-dir>/omi/flow/<N>.json`, con lock. Cerrar OMI no pierde nada: `/omi-flow #N` sigue donde estaba.
 - **`.omi/flow.json`.** Dice qué steps corren y con qué perillas; se lee de `origin/main`, fijado al arrancar. Sin archivo vale el default, que pide
   confirmación en todo. Los steps que todavía no existen (`triage`, `plan`, `ship` y los propios) se saltean con un aviso. El de este repo:

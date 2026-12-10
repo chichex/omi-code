@@ -107,7 +107,7 @@ test("flow_fase2: si el PR avanzó a otro HEAD, no mergea y pausa con el motivo"
 	assert.equal(f.selects.length, 1, "no vuelve a preguntar: el PR ya no es el revisado");
 });
 
-test("flow_fase2: con auto en false pregunta Seguir o Pausar; Pausar deja el flujo quieto y /omi-flow lo retoma desde merge", async (t) => {
+test("flow_fase2: con auto en false pregunta Seguir o Pausar; Pausar deja el flujo quieto y /omi-flow mergea sin volver a preguntar", async (t) => {
 	const f = await flowFixture(t, { flow: withMerge({ auto: false }) });
 	f.session.answers.push("Pausar");
 	const d = drive(f);
@@ -119,10 +119,10 @@ test("flow_fase2: con auto en false pregunta Seguir o Pausar; Pausar deja el flu
 	assert.equal(paused.step, "merge"); assert.equal(paused.reason, "Pausado por la persona");
 	assert.ok(!f.world.calls.some((args) => args[1] === "ready"), "pausado, no toca el PR");
 	assert.equal(puts(f).length, 0);
-	f.session.answers.push("Seguir");
+	// Pausar, revisar el PR y retomar es decir «ya lo revisé» (#145).
 	await d.command("");
 	await status(d, "done");
-	assert.equal(f.selects.length, 2);
+	assert.equal(f.selects.length, 1);
 	assert.match(puts(f)[0]!.join(" "), /merge_method=squash/);
 });
 

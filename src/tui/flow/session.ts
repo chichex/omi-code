@@ -11,8 +11,10 @@ import { CI_POLICY, type CiPolicy } from "../../flow/ci-wait.ts";
 import { defaultFlowConfig, parseFlowConfig, type FlowConfig } from "../../flow/config.ts";
 import type { GateDeps } from "../../flow/gates.ts";
 import { processAlive, readFlowState, updateFlowState, type FlowState } from "../../flow/state.ts";
+import { stepOf } from "../../flow/steps.ts";
 import { terminalSafe } from "../../flow/terminal.ts";
 import type { LocalProfiles } from "../../profiles/store.ts";
+import type { BusyView, FlowBusy } from "./busy.ts";
 import { HeldLoadout } from "./loadout.ts";
 import { ImplementerModel } from "./model.ts";
 import { FLOW_EVENT, type FlowEvent } from "./event.ts";
@@ -45,6 +47,12 @@ export class FlowSession {
 	readonly loadout: HeldLoadout; readonly model: ImplementerModel;
 	/** El trabajo de OMI que avanza el flujo, si hay uno en curso: uno a la vez. */
 	driving: Promise<void> | undefined;
+	/** El panel que toma la pantalla mientras el flujo corre (#145). Lo pone la extensión. */
+	panel: FlowBusy | undefined;
+	/** Preguntas de OMI abiertas: mientras esperan a la persona, el panel se baja. */
+	private prompts = 0;
+	/** Qué corre y desde cuándo (Date.now), para el reloj del panel. Una pregunta en el medio no lo reinicia. */
+	private activity = ""; private since = 0;
 	private alive = true;
 	private writes: Promise<unknown> = Promise.resolve();
 	/** Sube al soltar o retomar el flujo: un guardado que termina después no vuelve a cargar el flujo en la sesión. */
@@ -164,6 +172,13 @@ export class FlowSession {
 		this.show(ctx);
 	}
 
+	/** OMI le pregunta algo a la persona: el panel se baja mientras tanto, porque lo que corre es la pregunta. */
+	async asking<T>(ctx: ExtensionContext, run: () => Promise<T>): Promise<T> {
+		this.prompts++; this.show(ctx);
+		try { return await run(); }
+		finally { this.prompts--; this.show(ctx); }
+	}
+
 	get hostBusy(): boolean { return this.work !== undefined; }
 	get doing(): string | undefined { return this.work; }
 	/** OMI empieza, sigue o termina trabajo propio. `what` va al pie; `line`, a una línea del chat que se actualiza en su lugar
@@ -180,13 +195,27 @@ export class FlowSession {
 		const s = this.state;
 		const label = s && (s.status === "paused" ? "pausado" : s.status === "done" ? "terminado" : this.implementing ? "Implementador" : this.work ?? "OMI");
 		ctx.ui.setStatus("omi-flow", s ? `Flow #${s.issue.number} · ${s.step} · ${label}` : undefined);
-		const event: FlowEvent = { flow: s && s.status !== "done" ? { issue: s.issue.number, worktree: s.worktree, branch: s.branch, ...(this.work && s.status === "running" ? { work: this.work } : {}) } : undefined };
+		const activity = s?.status === "running" ? (this.implementing ? "Implementador" : this.work ?? s.step) : "";
+		if (activity !== this.activity) { this.activity = activity; this.since = Date.now(); }
+		this.panel?.sync(ctx, this.busy());
+		const busy = this.panel?.showing ? { busy: true as const } : {};
+		const event: FlowEvent = { flow: s && s.status !== "done" ? { issue: s.issue.number, worktree: s.worktree, branch: s.branch, ...(this.work && s.status === "running" ? { work: this.work } : {}), ...busy } : undefined };
 		this.pi.events?.emit(FLOW_EVENT, event);
 	}
 
-	/** Al cerrar la sesión: un flujo que corría acá queda pausado, sin tocar la pantalla. */
+	/** Lo que muestra el panel; undefined si no corre nada o si OMI espera una respuesta de la persona. */
+	private busy(): BusyView | undefined {
+		const s = this.state;
+		if (!s || s.status !== "running" || this.prompts > 0) return undefined;
+		const view: BusyView = { issue: s.issue.number, step: s.step, implementing: this.implementing, since: this.since, ...(this.work ? { work: this.work } : {}) };
+		if (!this.implementing) return view;
+		const max = stepOf(this.config(s), "implementation").settings.max_attempts ?? 3;
+		return { ...view, attempt: `intento ${Math.min(s.attempts + 1, max)} de ${max}` };
+	}
+
+	/** Al cerrar la sesión: un flujo que corría acá queda pausado y el panel se baja; nada más de la pantalla. */
 	async shutdown(): Promise<void> {
-		this.alive = false; this.controller.abort();
+		this.alive = false; this.controller.abort(); this.panel?.close();
 		const state = this.state;
 		if (!state || state.status !== "running" || state.owner?.pid !== process.pid) return;
 		await this.save((s) => { if (s.status === "running") { s.status = "paused"; s.reason = "La sesión de OMI se cerró con el flujo corriendo"; delete s.owner; } }).catch(() => {});

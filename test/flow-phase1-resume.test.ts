@@ -54,25 +54,24 @@ test("flow_fase1: si el PR ya se abrió antes de un corte, al retomar lo reusa e
 	assert.ok(!f.world.calls.some((args) => args[0] === "pr" && args[1] === "create"));
 });
 
-test("flow_fase1: con auto en false pide Seguir, Comentar o Pausar; Comentar le llega al Implementador y Pausar deja el flujo quieto", async (t) => {
+test("flow_fase1: con auto en false, el step que pedís con /omi-flow no pregunta; el siguiente pide Seguir o Pausar, y retomarlo no vuelve a preguntar", async (t) => {
 	const f = await flowFixture(t, { flow: flowFile({ auto: false }, { auto: false }) });
 	const d = drive(f);
-	f.session.answers.push("Comentar"); f.session.inputs.push("sí, pero sin tocar la API");
 	await d.command("#42");
 	await until(() => f.sent.length === 1, "el arranque");
-	assert.deepEqual(f.selects[0]!.options, ["Seguir", "Comentar", "Pausar"]); assert.match(f.selects[0]!.title, /¿Implemento el pedido\?/);
-	assert.match(f.sent[0]!.content, /## Indicaciones de la persona\n- sí, pero sin tocar la API/);
+	assert.equal(f.selects.length, 0, "implementation lo pediste vos (#145): no pregunta «¿Implemento el pedido?»");
 	await d.call("write", { path: "value.txt", content: "2\n" });
 	f.session.answers.push("Pausar");
 	await d.call("omi_flow_done", { message: "fix: value vale 2", summary: "Listo." });
 	await d.settle();
 	await until(async () => (await d.state())?.status === "paused", "la pausa antes del PR");
-	assert.deepEqual(f.selects[1]!.options, ["Seguir", "Pausar"], "antes del PR no hay Comentar");
+	assert.deepEqual(f.selects[0]!.options, ["Seguir", "Pausar"], "antes del PR no hay Comentar");
+	assert.match(f.selects[0]!.title, /¿Abro el PR draft\?/);
 	assert.equal(f.world.pulls.length, 0);
-	f.session.answers.push("Seguir");
 	await d.command("");
 	await until(async () => (await d.state())?.status === "done", "el PR draft");
-	assert.match(f.world.pulls[0]!.body, /## Indicaciones de la persona\n- sí, pero sin tocar la API/);
+	assert.equal(f.selects.length, 1, "retomar con /omi-flow es pedirlo: no vuelve a preguntar");
+	assert.equal(f.world.pulls.length, 1);
 });
 
 test("flow_fase1: /omi-flow <pedido> crea el issue con el texto y arranca", async (t) => {
@@ -135,8 +134,8 @@ test("flow_fase1: un .omi/flow.json inválido no arranca nada; sin archivo vale 
 
 	const f = await flowFixture(t);
 	const d = drive(f);
-	// implementation, pr y merge piden confirmación.
-	f.session.answers.push("Seguir", "Seguir", "Seguir");
+	// Todo pide confirmación, salvo implementation: la pediste con /omi-flow.
+	f.session.answers.push("Seguir", "Seguir");
 	await d.command("#42");
 	await until(() => f.sent.length === 1, "el arranque");
 	assert.match(f.sent[0]!.content, /no declara gates/);

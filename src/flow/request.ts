@@ -1,0 +1,29 @@
+// Qué se le pide a `/omi-flow` (#145): un issue (`#N`, `N` o su link de GitHub) o el texto de un pedido. Antes, el link de un
+// issue no se reconocía: se tomaba como pedido y creaba otro issue con el link de título y de cuerpo (#141, #144).
+
+/** issue: toma ese issue; `repo` viene del link y tiene que ser el de la sesión. text: crea el issue con ese texto. */
+export type FlowRequest = { issue: number; repo?: string } | { text: string };
+
+// El link entero, con o sin esquema y www. Después del número vale cualquier sufijo: `/`, `#issuecomment-…`, `?…`, `/files`.
+const LINK = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+)\/(issues|pull)\/(\d+)(?:[/?#]\S*)?$/i;
+
+/** undefined: sin argumento. Un link de PR no es un pedido: falla y dice qué usar. Un texto con un link adentro es un pedido. */
+export function parseFlowRequest(input: string): FlowRequest | undefined {
+	const text = input.trim();
+	if (!text) return undefined;
+	const number = /^#?(\d+)$/.exec(text)?.[1];
+	if (number) return { issue: Number(number) };
+	const link = LINK.exec(text);
+	if (!link) return { text };
+	const [, owner, name, kind, n] = link;
+	if (kind!.toLowerCase() === "pull") throw new Error(`El link es del PR #${n}: /omi-flow toma issues. Usá el issue que cierra el PR, por ejemplo /omi-flow #N.`);
+	return { issue: Number(n), repo: `${owner}/${name}` };
+}
+
+/** Dueño y repo de GitHub no distinguen mayúsculas. */
+export const sameRepo = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/** El link es de otro repo: no se crea ni se retoma nada. */
+export function assertSameRepo(request: FlowRequest, repo: string): void {
+	if ("issue" in request && request.repo && !sameRepo(request.repo, repo)) throw new Error(`El link es de ${request.repo}, y OMI Flow trabaja en ${repo}, el repo de esta sesión. Usá un issue de ${repo}.`);
+}

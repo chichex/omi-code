@@ -14,14 +14,31 @@ Nada arranca solo: el chat es libre y el agente no tiene una tool para empezar u
 | Comando | Qué hace |
 |---|---|
 | `/omi-flow #42` | Toma el issue 42. Si ya tiene un flujo, lo retoma. **Enter** en la pestaña Issues hace lo mismo |
+| `/omi-flow https://github.com/<dueño>/<repo>/issues/42` | Lo mismo que `/omi-flow #42`, si el link es del repo de la sesión |
 | `/omi-flow arreglá el login` | Crea el issue con ese texto y arranca |
 | `/omi-flow` | Retoma el flujo pausado de la sesión |
 | `/omi-flow status` | En qué step está y qué espera |
 | `/omi-flow stop` | Pausa el flujo y vuelve al repo principal. `/omi-flow #N` lo retoma; no borra nada |
 
-Una sesión tiene un solo flujo a la vez. Mientras corre, lo que escribís le llega al flujo como indicación: al Implementador
-si está trabajando, o al step siguiente si OMI está corriendo algo por su cuenta. Las de antes del PR van en su cuerpo;
-las de después quedan en el estado del flujo.
+El link vale entero, con sus variantes: `/` al final, `#issuecomment-…`, `?…`, `http://` o `www.`. Un link de otro repo o de
+un PR no crea ni retoma nada, y dice por qué. Un texto que lleva un link adentro sigue siendo un pedido.
+
+Una sesión tiene un solo flujo a la vez. Mientras corre, un panel tapa el editor y dice qué corre y desde cuándo:
+
+```text
+◐ Analizando · Flow #143 · implementation
+  npm test (2 de 3) · 0:42
+  Esc pausa · c comenta
+```
+
+Con el panel no se escribe en el chat, no corren comandos y no se abren otras vistas; el chat de arriba se sigue viendo.
+Sólo responden dos teclas:
+
+- **Esc** pausa el flujo, como **Pausar**. Si el Implementador tiene el turno, lo corta. Vuelve el editor y `/omi-flow` lo retoma.
+- **c** pide una indicación. Le llega al Implementador si está trabajando, o al step siguiente si OMI corre algo por su
+  cuenta. Las de antes del PR van en su cuerpo; las de después quedan en el estado del flujo.
+
+Las preguntas de OMI bajan el panel mientras esperan la respuesta. Con el flujo pausado o terminado no hay panel.
 
 ## Qué pasa al arrancar
 
@@ -57,7 +74,8 @@ no existen (`triage`, `plan`, `ship` y los steps propios) se saltean con un avis
   1. Mira el PR. Si ya está mergeado (en GitHub, o por un corte entre el merge y el guardado), el step termina bien y anota el
      commit del merge, sin volver a mergear. Si se cerró sin merge, el flujo termina con ese motivo, sin error. Si avanzó a
      otro HEAD, pausa: OMI mergea sólo el commit que pasó los gates.
-  2. Con `auto: false`, pregunta **Seguir** o **Pausar**. El sí queda guardado: un corte durante la espera no vuelve a preguntar.
+  2. Con `auto: false`, pregunta **Seguir** o **Pausar**, salvo que lo retomes con `/omi-flow`. El sí queda guardado: un corte
+     durante la espera no vuelve a preguntar.
   3. Pasa el PR draft a listo.
   4. Espera el CI hasta 30 min, mirando cada 20 s. Un check en rojo pausa enseguida con los que fallaron; el plazo vencido, con
      los que siguen pendientes. Una lectura de GitHub que falla de a ratos no corta la espera; tres seguidas, sí. Si en un
@@ -78,6 +96,10 @@ de un issue ajeno se lee antes de correrlo.
 ## Perillas y pausas
 
 - Con `"auto": false`, OMI pregunta antes del step: **Seguir**, **Comentar** (una indicación para el step) o **Pausar**.
+- El step que pedís con `/omi-flow` corre sin preguntar, aunque tenga `auto: false`: lo pediste vos. Vale al arrancar, al
+  retomar y con **Enter** en Issues. Los steps que siguen preguntan según su `auto`. Con el `.omi/flow.json` de este repo:
+  - `/omi-flow #143` implementa sin preguntar. Después pregunta «¿Abro el PR draft?» y «¿Mergeo el PR?».
+  - Si pausaste en «¿Mergeo el PR?», `/omi-flow` mergea sin volver a preguntar: pausar, revisar y retomar es decir «ya lo revisé».
 - Todo fallo pausa con el motivo; `/omi-flow` reintenta ese step.
 - Con el flujo pausado, el chat es libre y trabaja sobre el worktree hasta `/omi-flow stop`.
 - Cerrar OMI con el flujo corriendo lo deja pausado.

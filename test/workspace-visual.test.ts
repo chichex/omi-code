@@ -685,7 +685,16 @@ test("workspace_flow: con un flujo atado, la bienvenida y el pie muestran su wor
 		assert.match(screen(), /^ {2}Flujo #137 · Worktree · omi-137 · omi\/137-merge/m, "la bienvenida");
 		assert.match(screen(), /│ Flujo #137 · omi-137 +│/, "la lateral: el checkout sigue siendo el principal, pero la sesión trabaja en el worktree");
 		assert.doesNotMatch(screen(), /● Listo|cambios locales/);
-		ui.events.emit(FLOW_EVENT, { flow: { issue: 137, worktree: join(home, "repo-worktrees", "omi-137"), branch: "omi/137-merge" } });
+		// El panel del flujo (#145) es un diálogo de Pi, pero no espera a la persona: el pie sigue diciendo qué corre.
+		const worktree = join(home, "repo-worktrees", "omi-137");
+		ui.emitSession("ui_prompt_start");
+		ui.events.emit(FLOW_EVENT, { flow: { issue: 137, worktree, branch: "omi/137-merge", work: "npm test (3 de 3)", busy: true } });
+		assert.match(screen(), /● npm test \(3 de 3\) · Flujo #137/, "con el panel, el pie dice qué corre");
+		ui.events.emit(FLOW_EVENT, { flow: { issue: 137, worktree, branch: "omi/137-merge", busy: true } });
+		assert.match(screen(), /● Analizando · Flujo #137/);
+		ui.events.emit(FLOW_EVENT, { flow: { issue: 137, worktree, branch: "omi/137-merge" } });
+		assert.match(screen(), /● Esperando decisión · Flujo #137/, "una pregunta del flujo sí espera a la persona");
+		ui.emitSession("ui_prompt_end");
 		assert.match(screen(), /● Listo · Flujo #137/, "sin trabajo de OMI, el pie vuelve a Listo");
 		ui.events.emit(FLOW_EVENT, { flow: undefined });
 		assert.match(screen(), /● Listo · Repo principal · main/);

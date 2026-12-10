@@ -17,11 +17,11 @@ const context = (overrides: Record<string, unknown> = {}): ExtensionContext => (
 	...overrides,
 }) as unknown as ExtensionContext;
 
-async function bind(extension: InlineExtension) {
+async function bind(extension: InlineExtension, events?: { on: (name: string, listener: (data: unknown) => void) => () => void }) {
 	const handlers = new Map<string, (event: Record<string, unknown>, ctx: ExtensionContext) => unknown>();
 	assert.equal(typeof extension, "object");
 	if (typeof extension === "function") throw new Error("se esperaba una extensión con nombre");
-	await extension.factory({ on: (name: string, handler: (event: Record<string, unknown>, ctx: ExtensionContext) => unknown) => {
+	await extension.factory({ events, on: (name: string, handler: (event: Record<string, unknown>, ctx: ExtensionContext) => unknown) => {
 		handlers.set(name, handler);
 	} } as never);
 	return async (name: string, event: Record<string, unknown> = {}, ctx = context()) => {
@@ -91,6 +91,23 @@ test("Herdr_working hasta agent_settled, blocked durante decisiones, vuelve al e
 	await fire("ui_prompt_start", { title: "Elegir sesión" });
 	await fire("ui_prompt_end");
 	assert.deepEqual(calls.map(({ params }) => params.state), ["idle", "working", "working", "blocked", "working", "idle", "blocked", "idle"]);
+});
+
+test("Herdr_el panel de OMI Flow no es una decisión: sigue working; una pregunta del flujo sí es blocked", async () => {
+	const { calls, send } = recorder();
+	const listeners = new Map<string, (data: unknown) => void>();
+	const fire = await bind(herdrExtension(testIo(env), [], send), { on: (name, listener) => { listeners.set(name, listener); return () => listeners.delete(name); } });
+	const flow = async (busy: boolean) => { listeners.get("omi:flow")?.({ flow: { issue: 145, worktree: "/w", branch: "omi/145-x", ...(busy ? { busy: true } : {}) } }); await setImmediate(); };
+	await fire("session_start");
+	// El panel sube: Pi avisa ui_prompt_start, pero nadie espera a la persona.
+	await flow(true); await fire("ui_prompt_start");
+	// Una confirmación del flujo baja el panel y espera la respuesta.
+	await flow(false); await fire("ui_prompt_end"); await fire("ui_prompt_start", { title: "¿Abro el PR draft?" });
+	assert.equal(calls.at(-1)!.params.message, "¿Abro el PR draft?");
+	await fire("ui_prompt_end");
+	assert.deepEqual(calls.map(({ params }) => params.state), ["idle", "working", "working", "blocked", "idle", "blocked", "idle"]);
+	await fire("session_shutdown", { reason: "quit" });
+	assert.equal(listeners.size, 0, "deja de escuchar al cerrar");
 });
 
 for (const reason of ["reload", "new", "resume", "fork"]) {
