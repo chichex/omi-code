@@ -39,7 +39,7 @@ Sólo responden dos teclas:
   Si la pausa no se puede guardar (por ejemplo, porque otro proceso tiene el estado del flujo), la sesión lo suelta como
   `/omi-flow stop`: vuelve al repo principal y avisa por qué.
 - **c** pide una indicación. Le llega al Implementador si está trabajando, o al step siguiente si OMI corre algo por su
-  cuenta. Las de antes del PR van en su cuerpo; las de después quedan en el estado del flujo. El flujo sigue mientras
+  cuenta. Las de antes del PR van en su cuerpo; las de después quedan en el estado del flujo y le llegan al Implementador en la próxima corrección de `pr`. El flujo sigue mientras
   escribís: si llega a una pregunta, la pregunta espera a que termines; si termina, OMI avisa que no anotó el texto. Si le
   llega al Implementador mientras corren los gates de su cierre, el step no se cierra: la atiende y vuelve a cerrar.
 
@@ -74,8 +74,11 @@ no existen (`triage`, `plan`, `ship` y los steps propios) se saltean con un avis
        no, gasta un intento y le devuelve la salida. Al agotar `max_attempts`, el flujo se pausa.
   3. El commit lleva lo que cambió el Implementador. Lo que dejaron el setup y los gates (coverage, builds) queda afuera y se avisa.
 - **`pr`.** Push del commit y PR draft con `Closes #N`, titulado con el commit. Si la rama ya tiene PR, lo reusa: un corte no
-  abre otro.
+  abre otro. Con lentes en `pr`, después corren las rondas de revisión (ver [Rondas de `pr`](#rondas-de-pr)).
 - **`merge`.** Lo hace OMI, como `pr`:
+  0. Con lentes en `pr`, mira los comentarios de personas con escritura que llegaron después de la última ronda, antes de pasar el
+     PR a listo y de nuevo antes del PUT. Si quedan rondas, el flujo vuelve a `pr` para otra; si no, sigue y los anota: los
+     responde en el PR con el motivo.
   1. Mira el PR. Si ya está mergeado (en GitHub, o por un corte entre el merge y el guardado), el step termina bien y anota el
      commit del merge, sin volver a mergear. Si se cerró sin merge, el flujo termina con ese motivo, sin error. Si avanzó a
      otro HEAD, pausa: OMI mergea sólo el commit que pasó los gates.
@@ -98,9 +101,65 @@ no cuenta como cambio de la persona. Un flujo sin `merge` termina en el PR draft
 `.omi/flow.json`. Pero esos comandos corren el código del worktree, que el Implementador edita, con tus credenciales. Un pedido
 de un issue ajeno se lee antes de correrlo.
 
+## Rondas de `pr`
+
+Después de abrir o reusar el PR draft, `pr` corre rondas con los lentes de OMI que declara el step (`consistency`, `quality`,
+`breaking_changes`, `best_practices` y `security` en el default). **Una ronda es revisar y corregir**, hasta `max_rounds`. **La
+última revisión sólo anota**, así lo que se mergea es lo que se revisó:
+
+| `max_rounds` | Qué pasa |
+|---|---|
+| 1 | revisa una vez y anota; sigue a `merge` |
+| 2 | revisar → corregir → revisar y anotar → `merge` |
+
+Si una revisión no deja nada que corregir, `pr` termina ahí. Sin lentes de OMI en `pr` no hay rondas, ni lecturas de comentarios: el
+step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
+
+1. **Revisión.** Cada lente es una llamada aislada al modelo, sin tools, con plazo de 5 min por intento y hasta 3 intentos (error del
+   proveedor, plazo vencido o formato inválido). Recibe como datos, nunca como instrucciones, el pedido del issue y el diff del PR
+   (de la base fijada al commit revisado); un diff que no entra en una llamada va por partes, y un archivo de credenciales va sin su
+   contenido. Usa el modelo de la fila `pr · <lente>` de Perfiles; si está vacía, el del Orquestador. Un modelo que no está o no tiene
+   autenticación pausa el flujo antes de gastar una llamada. Un lente que sigue sin resultado queda anotado en el comentario de la
+   ronda y no frena.
+2. **Hallazgos.** Un formato único: severidad (`critical`, `high`, `medium`, `low` o `unknown`), texto, archivo y línea. Un `low` se
+   anota y no abre ronda. El criterio de severidad es el de `src/flow/severity.ts`, el mismo de Claude Review.
+3. **Comentarios de personas.** En cada ronda cuentan como hallazgos los comentarios del PR de personas con permiso de escritura
+   (`admin`, `maintain` o `write`): los generales, los que van en líneas del diff y el cuerpo de las reviews. La primera ronda lee
+   también los del issue que nadie atendió. Los de OMI llevan su marcador (`<!-- omi-flow:… -->`) en la primera línea y nunca
+   cuentan; tampoco los de alguien sin escritura ni los de una app. Los ids procesados quedan en el estado: no vuelven a contar.
+4. **Un comentario por ronda** en el PR, con marcador: los hallazgos de todos los lentes, lo que quedó anotado y los lentes sin
+   resultado. Antes de publicar, OMI busca su marcador: un corte no lo duplica.
+5. **Corrección.** La hace el Implementador, con sus tools de siempre (sin bash) sobre el mismo worktree. Recibe, como datos, los
+   hallazgos que abren ronda y los comentarios. Un comentario no trae severidad: la asigna él, y un `low` se anota. Su confianza
+   decide si pregunta: bajo el umbral de `settings.confidence` (`what` o `how`, según la duda), le pregunta a la persona con
+   `omi_ask`, con las opciones que evaluó y la posibilidad de escribir otra respuesta; arriba, decide y lo anota. Cierra con
+   `omi_flow_done`: los gates tienen que pasar, rige `max_attempts` y `handled` dice, por cada hallazgo, si lo corrigió (`fixed`) o,
+   si no, por qué (`note`). Si no cambió nada, no hay commit: OMI responde y `pr` termina.
+6. **Push y cuerpo.** OMI empuja el commit al mismo PR, sin force, y actualiza el cuerpo con las rondas. El commit nuevo pasa a ser
+   el revisado (`state.commit`): la ronda siguiente lo revisa y `merge` mergea ese.
+7. **Respuestas.** OMI responde cada comentario con lo que hizo: «Corregido en `abc1234`» o «No lo cambio porque…». Si está en una
+   línea del diff, responde en su hilo y lo cierra (GraphQL `resolveReviewThread`). GitHub no deja cerrar un comentario general: va
+   una respuesta en el PR, o en el issue si el comentario era del issue.
+
+**Lo que se publica.** Todo texto de un lente, del Implementador o de un comentario ajeno pasa primero por el tapado de secretos
+(los valores de `*_TOKEN`, `*_KEY` y `*SECRET*` y los tokens de GitHub: `ghp_`, `gho_`, `ghs_`, `ghu_` y `github_pat_`) y después por
+`src/flow/markdown.ts`: en GitHub no queda activo ni un link, ni una mención, ni HTML, ni un marcador de OMI.
+
+**Retomar.** El estado es la verdad: cada ronda guarda en qué parte está (revisar, corregir, empujar o responder) y `/omi-flow #N`
+sigue ahí. Antes de publicar un comentario o una respuesta, OMI busca su marcador en GitHub, así un corte entre publicar y guardar
+no duplica nada.
+
 ## Perillas y pausas
 
 - Con `"auto": false`, OMI pregunta antes del step: **Seguir**, **Comentar** (una indicación para el step) o **Pausar**.
+- En `pr`, `auto` sigue siendo la confirmación antes de abrir el PR. Con lentes, dos perillas más preguntan en cada ronda:
+
+  | Perilla en `false` | Cuándo pregunta | Opciones |
+  |---|---|---|
+  | `auto_review` | Antes de cada revisión | **Seguir**, **Saltar** (sigue a `merge` sin revisar) o **Pausar** |
+  | `auto_fix` | Antes de cada corrección | **Seguir**, **Comentar** (una indicación para el Implementador) o **Pausar** |
+
+  Retomar con `/omi-flow` una pausa en esas preguntas es el sí a esa pregunta.
 - Un step con `auto: false` no pregunta si ya tiene tu sí. Hay dos formas de darlo:
   - El `/omi-flow` que arranca un flujo (o **Enter** en Issues) es el sí al primer step que hace algo.
   - Si pausaste en la pregunta de un step, el `/omi-flow` que lo retoma es el sí a esa pregunta.
@@ -125,7 +184,7 @@ arranca nada y dice qué está mal.
 |---|---|
 | `disambiguation` | ninguna |
 | `implementation` | `auto`, `setup` (comandos), `gates` (comandos), `max_attempts` (por defecto 3) |
-| `pr` | `auto` |
+| `pr` | `auto`; con `lenses`: `auto_review`, `auto_fix` y `max_rounds` (por defecto 2) |
 | `merge` | `auto`, `method` (`squash`, `merge` o `rebase`; por defecto `squash`) |
 
 El de este repo:
@@ -137,20 +196,31 @@ El de este repo:
     { "id": "disambiguation" },
     { "id": "implementation",
       "settings": { "auto": false, "setup": ["npm ci"], "gates": ["npm run typecheck", "npm test"], "max_attempts": 3 } },
-    { "id": "pr", "settings": { "auto": false } },
+    { "id": "pr",
+      "settings": { "auto": false, "auto_review": false, "auto_fix": false, "max_rounds": 2 },
+      "lenses": [{ "id": "consistency" }, { "id": "quality" }, { "id": "breaking_changes" }, { "id": "best_practices" }, { "id": "security" }] },
     { "id": "merge", "settings": { "auto": false, "method": "squash" } }
   ]
 }
 ```
 
+El umbral de confianza del Implementador sale de `settings.confidence` (`what` y `how`, 80 por defecto). Como el archivo se lee de
+`origin/main` fijado al arrancar, un cambio rige recién en el flujo siguiente.
+
 ## Estado
 
 Vive en `<git-common-dir>/omi/flow/<N>.json`, con lock y revisión: un guardado no pisa otro. Guarda el issue, la base fijada,
-el worktree, el step, los gates de base, el commit, las indicaciones, el PR y el commit del merge. Un flujo que corre en otro OMI vivo no se toma
+el worktree, el step, los gates de base, el commit, las indicaciones, el PR, las rondas de `pr` (el commit revisado, los hallazgos, lo que
+se hizo con cada uno, los lentes sin resultado y lo ya publicado), los comentarios procesados y el commit del merge. Un flujo que corre en otro OMI vivo no se toma
 desde esta sesión.
 
 ## Perfiles
 
-La tabla de Perfiles (OMI › **p**) muestra el **Orquestador**, que es el modelo del chat, y el **Implementador**. Lo elegido
-en otras filas queda guardado para los steps que las usen. El Implementador toma el modelo mientras trabaja y lo devuelve al
-cerrar o pausar el step; mientras tanto, el Orquestador no lo pisa.
+La tabla de Perfiles (OMI › **p**) muestra el **Orquestador**, que es el modelo del chat, el **Implementador** y una fila por cada
+lente de `pr`: `pr · consistency`, `pr · quality`, `pr · breaking_changes`, `pr · best_practices` y `pr · security` (clave
+`pr.<lente>`). Lo elegido en otras filas queda guardado para los steps que las usen. El Implementador toma el modelo mientras trabaja
+y lo devuelve al cerrar o pausar el step; mientras tanto, el Orquestador no lo pisa. Un lente con la fila vacía usa el modelo del
+Orquestador.
+
+El valor inicial de cada fila `pr · <lente>` sale de «Review local», la fila del harness anterior: al leer el catálogo se copia de
+una vez a las cinco filas y recién después se borra, sin pisar una que ya elegiste.

@@ -1,5 +1,5 @@
 // GitHub de OMI Flow, por `gh`: el repo del flujo, el issue (leerlo o crearlo con el pedido), el PR draft de la rama y su
-// merge (leer el PR con sus checks, pasarlo a listo y mergear el commit revisado).
+// merge (leer el PR con sus checks, pasarlo a listo y mergear el commit revisado). Los comentarios del PR van en github-comments.ts.
 // Lo que vuelve de GitHub es dato: se valida antes de usarlo y nunca se ejecuta.
 import type { Runner } from "../core/exec.ts";
 import { MERGE_METHODS, type MergeMethod } from "./config.ts";
@@ -16,16 +16,16 @@ export interface Check { name: string; state: "passed" | "failed" | "pending" }
 export interface PullView extends PullRequest { mergeCommit?: string; mergedAt?: string; checks: Check[] }
 
 const ENV = { GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", GH_PAGER: "cat", GIT_TERMINAL_PROMPT: "0", NO_COLOR: "1" };
-async function gh(g: GitHub, cwd: string, args: string[], input?: string): Promise<string> {
+export async function gh(g: GitHub, cwd: string, args: string[], input?: string): Promise<string> {
 	g.signal?.throwIfAborted();
 	const result = await g.runner.run("gh", args, { cwd, env: ENV, maxOutputBytes: 8 * 1024 * 1024, ...(g.signal ? { signal: g.signal } : {}), ...(input === undefined ? {} : { input }) });
 	if (result.code !== 0) throw new Error(`GitHub no pudo completar gh ${args[0]} ${args[1]}${result.stderr.trim() ? `: ${result.stderr.trim().split("\n").slice(-3).join(" ").slice(0, 600)}` : ""}`);
 	return result.stdout;
 }
-function json(raw: string): unknown {
+export function json(raw: string): unknown {
 	try { return JSON.parse(raw); } catch { throw new Error("GitHub devolvió algo que no es JSON"); }
 }
-const object = (value: unknown): Record<string, unknown> => {
+export const object = (value: unknown): Record<string, unknown> => {
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Respuesta de GitHub inválida");
 	return Object.fromEntries(Object.entries(value));
 };

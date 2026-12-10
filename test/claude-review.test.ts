@@ -12,7 +12,7 @@ import { runReadonlyGhaReview } from "../scripts/review-runner.ts";
 import { inspectReviewSubject, prepareReviewMaterial } from "../scripts/review-workflow.ts";
 import { buildReviewArtifact, ModelReviewSchema, parseReviewDispatchInputs } from "../scripts/review/contract.ts";
 import { MAX_REVIEW_MATERIAL_BYTES } from "../scripts/review/material.ts";
-import { SEVERITY_CRITERIA } from "../scripts/review/severity.ts";
+import { SEVERITY_CRITERIA } from "../src/flow/severity.ts";
 
 const repo = "acme/app", head = "b".repeat(40), base = "a".repeat(40), workflowSha = "e".repeat(40), correlationId = "12345678-1234-4234-8234-123456789abc";
 const metadata = () => ({ repo, pr: 42, headSha: head, baseSha: base, diffBaseSha: base, materialHash: "f".repeat(64), materialComplete: true, fileCount: 1, correlationId, workflowSha, runId: 1001, runAttempt: 1 });

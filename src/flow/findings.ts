@@ -1,0 +1,78 @@
+// Hallazgos de las revisiones de `pr` (#143): un formato único para los lentes y para los comentarios de personas, qué abre una
+// ronda, el tapado de secretos y cómo se lee la respuesta de un lente. Lógica pura: sin Git, GitHub ni Pi.
+import { Type } from "typebox";
+import { Value } from "typebox/value";
+import type { Finding } from "./state.ts";
+
+export const SEVERITIES = ["critical", "high", "medium", "low", "unknown"] as const;
+export type Severity = (typeof SEVERITIES)[number];
+/** La fuente de un hallazgo que sale del comentario de una persona. */
+export const PERSON = "persona";
+
+/** Un `low` se anota y no abre ronda. Todo lo demás sí, también `unknown` y el comentario de una persona, que no trae severidad
+ * hasta que el Implementador la asigna. */
+export const opensRound = (finding: Pick<Finding, "severity">): boolean => finding.severity !== "low";
+
+// Tapar secretos va antes de cualquier otro tratamiento de un texto que se publica o se guarda: lo que escribe un lente, el
+// Implementador o una persona puede traer un token pegado de un log.
+// Los tokens de GitHub (también el de `gh`) y, por nombre, los valores de `*_TOKEN`, `*_KEY` y `*SECRET*`.
+const GITHUB_TOKEN = /\b(?:gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,})/g;
+const SECRET_NAME = "(?:[A-Z][A-Z0-9_]*_)?(?:TOKEN|KEY)|[A-Z0-9_]*SECRET[A-Z0-9_]*";
+const ASSIGNED = new RegExp(`\\b(${SECRET_NAME})(["']?\\s*[=:]\\s*)("[^"\\n]*"|'[^'\\n]*'|[^\\s"'\`,;)]+)`, "g");
+export const HIDDEN = "[tapado]";
+/** Ej.: «GH_TOKEN=ghp_abc123…» → «GH_TOKEN=[tapado]». */
+export function redact(value: string): string {
+	return value.replace(GITHUB_TOKEN, HIDDEN).replace(ASSIGNED, (_all, name: string, separator: string) => `${name}${separator}${HIDDEN}`);
+}
+
+/** Una ruta relativa del repo, sin `..` ni controles: lo demás no se publica como ubicación. */
+export function safePath(path: unknown): string | undefined {
+	if (typeof path !== "string" || !path || path.length > 4096 || path.startsWith("/") || path.includes("\\") || /[\x00-\x1f\x7f]/.test(path)) return undefined;
+	return path.split("/").some((part) => part === "" || part === "." || part === "..") ? undefined : path;
+}
+/** Ej.: «src/a.ts:12»; sin línea, sólo el archivo; sin archivo, undefined. */
+export const where = (finding: Pick<Finding, "path" | "line">): string | undefined => finding.path ? (finding.line ? `${finding.path}:${finding.line}` : finding.path) : undefined;
+
+// Literales escritos: un `map` sobre las severidades pierde el tipo estático de la unión.
+const SeverityType = Type.Union([Type.Literal("critical"), Type.Literal("high"), Type.Literal("medium"), Type.Literal("low"), Type.Literal("unknown")]);
+const ReplySchema = Type.Object({
+	findings: Type.Array(Type.Object({
+		severity: SeverityType, text: Type.String({ minLength: 1, maxLength: 4000, pattern: "\\S" }),
+		path: Type.Optional(Type.Union([Type.String({ maxLength: 4096 }), Type.Null()])), line: Type.Optional(Type.Union([Type.Integer({ minimum: 1 }), Type.Null()])),
+	}), { maxItems: 100 }),
+});
+/** Lo que un lente dice de un hallazgo, ya con los secretos tapados; el id lo pone quien arma la ronda. */
+export type RawFinding = Omit<Finding, "id" | "comment" | "outcome" | "replied" | "resolved">;
+export type LensReply = { ok: true; findings: RawFinding[] } | { ok: false; reason: string };
+
+/** El formato de respuesta que se le pide a un lente. */
+export const REPLY_FORMAT = [
+	"Respondé sólo con un JSON, sin texto antes ni después, con esta forma:",
+	'{"findings":[{"severity":"critical|high|medium|low|unknown","text":"qué está mal y por qué, en castellano","path":"ruta relativa del archivo, o null","line":número de línea, o null}]}',
+	'Sin hallazgos, {"findings":[]}. Hasta 20 hallazgos, los que más importan; uno por problema, con el archivo y la línea cuando se puedan ubicar.',
+].join("\n");
+
+function jsonOf(raw: string): unknown {
+	const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(raw)?.[1];
+	for (const candidate of [raw.trim(), fenced, raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1)]) {
+		if (!candidate) continue;
+		try { return JSON.parse(candidate); } catch { /* el siguiente candidato */ }
+	}
+	return undefined;
+}
+/** Lee la respuesta de un lente. Una que no es JSON o no cumple el formato no vale: el lente se reintenta. */
+export function parseLensReply(raw: string, lens: string): LensReply {
+	const body = jsonOf(raw);
+	if (body === undefined) return { ok: false, reason: "la respuesta no es un JSON" };
+	if (!Value.Check(ReplySchema, body)) return { ok: false, reason: "la respuesta no cumple el formato de hallazgos" };
+	return { ok: true, findings: body.findings.map((item) => {
+		const path = safePath(item.path);
+		return { source: lens, severity: item.severity, text: redact(item.text).slice(0, 4000), ...(path ? { path, ...(item.line ? { line: item.line } : {}) } : {}) };
+	}) };
+}
+
+/** Los hallazgos de una ronda, con id propio (h1, h2…) y en orden de gravedad. */
+export function numbered(found: readonly RawFinding[], from = 0): Finding[] {
+	const rank = (finding: RawFinding) => SEVERITIES.indexOf(finding.severity);
+	return [...found].sort((a, b) => rank(a) - rank(b)).map((finding, index) => ({ ...finding, id: `h${from + index + 1}` }));
+}

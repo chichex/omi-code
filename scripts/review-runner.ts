@@ -5,7 +5,7 @@ import { Value } from "typebox/value";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import { ModelReviewSchema } from "./review/contract.ts";
 import { MAX_REVIEW_MATERIAL_BYTES } from "./review/material.ts";
-import { SEVERITY_CRITERIA } from "./review/severity.ts";
+import { SEVERITY_CRITERIA } from "../src/flow/severity.ts";
 export type ReadonlyReviewQuery = (input: { prompt: string; options: Options }) => AsyncIterable<unknown> & { close?: () => void };
 export interface ReadonlyReviewOptions {
  material: string; cwd: string; model: string; effort: "low" | "medium" | "high" | "xhigh" | "max";

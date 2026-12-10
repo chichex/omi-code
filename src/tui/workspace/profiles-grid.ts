@@ -5,8 +5,9 @@ import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { profileCell, profileModelKey, type ProfileCatalog, type ProfileCell, type ProfileRowDef } from "../../profiles/catalog.ts";
 import { text } from "./presentation.ts";
 
-/** Ancho de la columna de etiquetas, con su margen. */
+/** Ancho de la columna de etiquetas, con su margen: el de siempre, o más si una fila lo pide (`pr · breaking_changes`). */
 const LABEL = 15;
+const labelWidth = (rows: readonly ProfileRowDef[]): number => Math.max(LABEL, ...rows.map((row) => visibleWidth(text(row.label)) + 2));
 const MIN_COLUMN = 18, MAX_COLUMN = 30;
 export const EMPTY_CELL = "·";
 export const DEFAULT_MARK = "★", SESSION_MARK = "▸";
@@ -27,8 +28,9 @@ export interface GridLayout { column: number; visible: number }
 export function gridLayout(catalog: ProfileCatalog, width: number, rows: readonly ProfileRowDef[]): GridLayout {
 	const widest = Math.max(0, ...catalog.profiles.flatMap((profile) => [visibleWidth(text(profile.name)) + 4, ...rows.map((row) => visibleWidth(cellLabel(profileCell(profile, row.key))))]));
 	// Cada columna gasta su ancho más la barra y un espacio a cada lado.
-	const column = Math.max(4, Math.min(Math.max(MIN_COLUMN, Math.min(MAX_COLUMN, widest)), width - LABEL - 3));
-	return { column, visible: Math.max(1, Math.min(catalog.profiles.length, Math.floor((width - LABEL) / (column + 3)))) };
+	const label = labelWidth(rows);
+	const column = Math.max(4, Math.min(Math.max(MIN_COLUMN, Math.min(MAX_COLUMN, widest)), width - label - 3));
+	return { column, visible: Math.max(1, Math.min(catalog.profiles.length, Math.floor((width - label) / (column + 3)))) };
 }
 /** La primera columna visible que deja a `col` en pantalla. */
 export function gridFirst(first: number, col: number, visible: number, count: number): number {
@@ -54,15 +56,16 @@ export function gridLines(theme: Theme, view: GridView, width: number): string[]
 	const shown = catalog.profiles.slice(first, first + visible);
 	const pad = (value: string, size = column) => { const cut = truncateToWidth(value, size, "…"); return cut + " ".repeat(Math.max(0, size - visibleWidth(cut))); };
 	const bar = theme.fg("border", "│");
-	const header = " ".repeat(LABEL) + shown.map((profile) => {
+	const margin = labelWidth(view.rows);
+	const header = " ".repeat(margin) + shown.map((profile) => {
 		const marks = `${catalog.defaultProfile === profile.name ? ` ${DEFAULT_MARK}` : ""}${view.session === profile.name ? ` ${SESSION_MARK}` : ""}`;
 		// Las marcas no se recortan: el nombre cede el lugar.
 		const name = truncateToWidth(text(profile.name), Math.max(1, column - visibleWidth(marks)), "…");
 		return `${bar} ${theme.bold(name)}${theme.fg("accent", marks)}${" ".repeat(Math.max(0, column - visibleWidth(name) - visibleWidth(marks)))} `;
 	}).join("");
-	const rule = theme.fg("border", "─".repeat(LABEL) + shown.map(() => `┼${"─".repeat(column + 2)}`).join(""));
+	const rule = theme.fg("border", "─".repeat(margin) + shown.map(() => `┼${"─".repeat(column + 2)}`).join(""));
 	const rows = view.rows.map((row, index) => {
-		const label = ` ${row.label}`.padEnd(LABEL);
+		const label = ` ${row.label}`.padEnd(margin);
 		return (row.key === "orchestrator" ? theme.bold(label) : label) + shown.map((profile, offset) => {
 			const cell = profileCell(profile, row.key), value = pad(cellLabel(cell));
 			if (cursor && cursor.row === index && cursor.col === first + offset) return `${bar}${theme.style(`[${value}]`, { fg: "accent", bold: true })}`;

@@ -1,0 +1,249 @@
+// Las rondas de `pr` (#143, Fase 3 de OMI Flow): después de abrir o reusar el PR draft, los lentes lo revisan y el Implementador
+// corrige, hasta `max_rounds`. Una ronda es revisar y corregir; la última revisión sólo anota, así lo que se mergea es lo que se
+// revisó. Con `max_rounds: 2`: revisar → corregir → revisar y anotar → `merge`. Si una revisión no deja nada que corregir, `pr` termina.
+// El estado es la verdad: cada parte de la ronda (revisar, comentar, corregir, empujar, responder) queda guardada, y `/omi-flow`
+// sigue en la que estaba sin repetir lo ya publicado: antes de publicar, OMI busca su marcador en GitHub.
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { DEFAULTS, type FlowStep } from "../../flow/config.ts";
+import { numbered, opensRound, PERSON, redact, safePath } from "../../flow/findings.ts";
+import { assertBranch, headOf, pushBranch, readCommitDiff, remoteHead } from "../../flow/git.ts";
+import { editBody, issueComments, lineComments, postComment, replyInThread, resolveThread } from "../../flow/github-comments.ts";
+import { readPull } from "../../flow/github.ts";
+import { lensParts, lensSystem, lensUser } from "../../flow/lenses.ts";
+import { peopleComments, type Person } from "../../flow/people.ts";
+import { pullRequestBody } from "../../flow/pr-body.ts";
+import { hasMarker, REPLY_MARKER, replyBody, ROUND_MARKER, roundComment } from "../../flow/review-comment.ts";
+import type { Finding, FlowState, Round } from "../../flow/state.ts";
+import { moveOn } from "../../flow/steps.ts";
+import { resolveSessionProfile, sessionProfileName } from "../../profiles/session.ts";
+import { canAsk } from "../questions/ask.ts";
+import { ASK_TOOL } from "../questions/tool.ts";
+import { ask } from "./ask.ts";
+import { callLens, lensModel } from "./lens-call.ts";
+import { correctionKickoff, FLOW_MESSAGE, IMPLEMENTER_TOOLS } from "./prompts.ts";
+import type { FlowSession } from "./session.ts";
+
+interface Run { session: FlowSession; ctx: ExtensionContext; signal: AbortSignal; step: FlowStep; max: number; lenses: string[] }
+const roundsOf = (state: FlowState): Round[] => state.rounds ?? [];
+function roundOf(state: FlowState, number: number): Round {
+	const round = state.rounds?.find((item) => item.number === number);
+	if (!round) throw new Error(`La ronda ${number} no está en el estado del flujo`);
+	return round;
+}
+const gitOf = (run: Run) => ({ runner: run.session.runner, signal: run.signal });
+const finish = (run: Run) => run.session.save((s) => moveOn(s, run.session.config(s)));
+/** Los lentes de OMI de `pr`; los propios (`path`) llegan en la Fase 6. */
+export const omiLenses = (step: FlowStep): string[] => step.lenses.filter((lens) => lens.kind === "omi").map((lens) => lens.id);
+const maxRounds = (step: FlowStep) => step.settings.max_rounds ?? DEFAULTS.max_rounds;
+/** Cuántas llamadas de lentes corren a la vez: un diff por partes y varios lentes no tiran de golpe decenas de pedidos al proveedor. */
+const LENS_CALLS_AT_ONCE = 4;
+/** Como Promise.all sobre `items`, pero con a lo sumo `limit` en vuelo; los resultados salen en el orden de `items`. */
+async function pooled<T, R>(items: readonly T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
+	const results: R[] = [];
+	let next = 0;
+	await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+		while (next < items.length) { const at = next++; results[at] = await work(items[at]!); }
+	}));
+	return results;
+}
+
+/** `pr` después de abrir el PR: las rondas. Sin lentes de OMI, el step termina enseguida. true: el step terminó y el flujo sigue;
+ * false: quedó pausado o el turno pasó al Implementador. `requested`: el /omi-flow que retomó es el sí a la primera pregunta. */
+export async function reviewRounds(session: FlowSession, ctx: ExtensionContext, step: FlowStep, signal: AbortSignal, requested: boolean): Promise<boolean> {
+	const lenses = omiLenses(step);
+	if (!lenses.length) { await session.save((s) => moveOn(s, session.config(s))); return true; }
+	const run: Run = { session, ctx, signal, step, max: maxRounds(step), lenses };
+	let yes = requested, fresh = false;
+	for (;;) {
+		signal.throwIfAborted();
+		const round = roundsOf(session.current()).at(-1);
+		if (!round || round.stage === "done") {
+			const began = await begin(run, yes);
+			yes = false;
+			if (began === "go") continue;
+			return began === "end";
+		}
+		switch (round.stage) {
+			case "review": await review(run, round); break;
+			case "found": {
+				const next = await decide(run, round, yes);
+				yes = false;
+				if (next === "stop") return false;
+				fresh = next === "fix";
+				break;
+			}
+			case "fixing": await correct(run, round, !fresh); return false;
+			case "fixed": if (!await push(run, round)) return false; break;
+			case "pushed": await answer(run, round); if (await close(run, round)) return true; break;
+		}
+	}
+}
+
+/** Arranca la ronda siguiente: mira el PR, pregunta si `auto_review` es false y deja la ronda en `review`. */
+async function begin(run: Run, yes: boolean): Promise<"go" | "end" | "stop"> {
+	const { session, ctx, signal } = run, state = session.current(), { commit, pr } = state;
+	if (!commit || !pr) { await session.pause(ctx, "No hay un PR del flujo para revisar"); return "stop"; }
+	const number = roundsOf(state).length + 1, git = gitOf(run);
+	if (number > run.max) { await finish(run); return "end"; }
+	await assertBranch(git, state.worktree, state.branch);
+	const head = await headOf(git, state.worktree);
+	if (head !== commit.sha) { await session.pause(ctx, `El worktree avanzó a ${head.slice(0, 12)} después de que pasaron los gates sobre ${commit.sha.slice(0, 12)}. Volvé a ese commit y seguí con /omi-flow.`); return "stop"; }
+	session.working(ctx, `leyendo el PR #${pr.number}`);
+	const pull = await readPull(git, state.mainRoot, state.repo, pr.number, state.branch);
+	session.working(ctx, undefined);
+	// Mergeado o cerrado afuera: lo ve `merge`, que sabe terminar el flujo.
+	if (pull.state !== "OPEN") { await finish(run); return "end"; }
+	if (pull.headSha !== commit.sha) { await session.pause(ctx, `El PR #${pr.number} avanzó a ${pull.headSha.slice(0, 12)}: OMI revisa sólo el commit que pasó los gates (${commit.sha.slice(0, 12)}). Volvé la rama a ese commit y seguí con /omi-flow.`); return "stop"; }
+	if (!run.step.settings.auto_review && !yes) {
+		const answered = await ask(session, ctx, "pr", `Revisión · issue #${state.issue.number} · ronda ${number} de ${run.max}\nPR #${pr.number} · ${commit.sha.slice(0, 7)}\nLentes: ${run.lenses.join(", ")}\n¿Reviso el PR?`, ["Seguir", "Saltar", "Pausar"], signal);
+		if (answered === "stop") return "stop";
+		if (answered === "skip") {
+			await session.save((s) => { (s.rounds ??= []).push({ number, commit: commit.sha, stage: "done", findings: [], missing: [], skipped: true }); moveOn(s, session.config(s)); });
+			ctx.ui.notify(`Flujo #${state.issue.number} · ronda ${number} salteada: sigue a merge sin revisar.`, "info");
+			return "end";
+		}
+	}
+	await session.save((s) => { (s.rounds ??= []).push({ number, commit: commit.sha, stage: "review", findings: [], missing: [] }); });
+	return "go";
+}
+
+const asFinding = (person: Person, id: string): Finding => {
+	const path = person.path ? safePath(person.path) : undefined;
+	return { id, source: PERSON, severity: "unknown", text: redact(person.text).slice(0, 4000), ...(path ? { path, ...(person.line ? { line: person.line } : {}) } : {}),
+		comment: { key: person.key, kind: person.kind, id: person.id, author: person.author.slice(0, 100), ...(person.thread ? { thread: person.thread } : {}) } };
+};
+
+/** Cada lente revisa el diff del commit y las personas con escritura aportan sus comentarios: todo queda en la ronda. */
+async function review(run: Run, round: Round): Promise<void> {
+	const { session, ctx, signal } = run, state = session.current(), pr = state.pr!, git = gitOf(run);
+	session.working(ctx, `revisando el PR con ${run.lenses.length} ${run.lenses.length === 1 ? "lente" : "lentes"}`, `reviso el PR #${pr.number} (ronda ${round.number} de ${run.max}) con ${run.lenses.join(", ")}.`);
+	const parts = lensParts(await readCommitDiff(git, state.worktree, state.base.commit, round.commit));
+	// Un modelo que no está frena la revisión antes de gastar una sola llamada.
+	const { profile } = resolveSessionProfile(await session.profiles.readCatalog(), sessionProfileName(ctx));
+	const models = run.lenses.map((lens) => ({ lens, model: lensModel(ctx, profile, lens) }));
+	const people = await peopleComments(git, state.mainRoot, state.repo, { pr: pr.number, ...(round.number === 1 ? { issue: state.issue.number } : {}), handled: state.handled ?? [] });
+	const calls = models.flatMap(({ lens, model }) => parts.map((part, index) => ({ lens, model, part, index })));
+	const results = await pooled(calls, LENS_CALLS_AT_ONCE, async ({ lens, model, part, index }) => ({
+		lens, index, result: await callLens(ctx, { lens, model, system: lensSystem(lens), user: lensUser({ issue: state.issue, base: state.base.commit, commit: round.commit, part, index, total: parts.length }) }, signal, session.lens),
+	}));
+	const found = results.flatMap(({ result }) => result.ok ? result.findings : []);
+	const missing = results.flatMap(({ lens, index, result }) => result.ok ? [] : [{ lens, reason: `${parts.length > 1 ? `parte ${index + 1} de ${parts.length}: ` : ""}${result.reason}`.slice(0, 500) }]);
+	// El estado tiene un tope de tamaño: una ronda guarda lo más grave de los lentes y los primeros comentarios.
+	const lensFindings = numbered(found).slice(0, 150), asked = people.slice(0, 50);
+	await session.save((s) => {
+		const open = roundOf(s, round.number);
+		open.findings = [...lensFindings, ...asked.map((person, index) => asFinding(person, `h${lensFindings.length + index + 1}`))]; open.missing = missing.slice(0, 50); open.stage = "found";
+		s.handled = [...new Set([...s.handled ?? [], ...asked.map((person) => person.key)])].slice(-5000);
+	});
+	session.working(ctx, undefined);
+}
+
+/** Publica el comentario de la ronda (si GitHub no lo tiene ya, por su marcador) y decide: corregir o sólo anotar. Con `auto_fix`
+ * en false pregunta antes de corregir. */
+async function decide(run: Run, round: Round, yes: boolean): Promise<"fix" | "noted" | "stop"> {
+	const { session, ctx, signal } = run, state = session.current(), pr = state.pr!, git = gitOf(run);
+	if (!round.commented) {
+		session.working(ctx, `publicando la ronda ${round.number} en el PR #${pr.number}`);
+		const marker = ROUND_MARKER(round.number);
+		if (!(await issueComments(git, state.mainRoot, state.repo, pr.number)).some((comment) => hasMarker(comment.body, marker))) await postComment(git, state.mainRoot, state.repo, { kind: "pr", number: pr.number }, roundComment(round, run.max));
+		await session.save((s) => { roundOf(s, round.number).commented = true; });
+		session.working(ctx, undefined);
+	}
+	const opening = round.findings.filter(opensRound), last = round.number >= run.max;
+	if (last || !opening.length) {
+		const why = last ? "es la última revisión del PR y sólo anota: lo que se mergea es lo que se revisó" : "no abre ronda";
+		await session.save((s) => { const open = roundOf(s, round.number); for (const finding of open.findings) if (finding.comment && !finding.outcome) finding.outcome = { fixed: false, note: why }; open.stage = "pushed"; });
+		return "noted";
+	}
+	if (!run.step.settings.auto_fix && !yes) {
+		const told = state.indications.filter((item) => !item.delivered).length;
+		const answered = await ask(session, ctx, "pr", `Corrección · issue #${state.issue.number} · ronda ${round.number} de ${run.max}\n${opening.length} ${opening.length === 1 ? "hallazgo abre" : "hallazgos abren"} ronda${told ? ` · ${told === 1 ? "tu indicación le llega" : `tus ${told} indicaciones le llegan`} al Implementador` : ""}\n¿Lo corrijo?`, ["Seguir", "Comentar", "Pausar"], signal);
+		if (answered !== "yes") return "stop";
+	}
+	await session.save((s) => { roundOf(s, round.number).stage = "fixing"; s.attempts = 0; });
+	return "fix";
+}
+
+/** El turno pasa al Implementador, con los hallazgos como datos. Al cerrar con omi_flow_done, la extensión vuelve a llamar a `drive`. */
+async function correct(run: Run, round: Round, resumed: boolean): Promise<void> {
+	const { session, ctx, signal } = run, state = session.current(), asks = canAsk(ctx);
+	// Bajo el umbral de confianza el Implementador le pregunta a la persona con omi_ask, si hay pantalla.
+	const model = await session.enterImplementer(ctx, asks ? [...IMPLEMENTER_TOOLS, ASK_TOOL] : IMPLEMENTER_TOOLS);
+	if (signal.aborted) { await session.leaveImplementer(ctx); signal.throwIfAborted(); }
+	ctx.ui.notify(`Flujo #${state.issue.number} · pr · corrección de la ronda ${round.number} · ${model}`, "info");
+	const told = state.indications.filter((item) => !item.delivered).map((item) => item.text);
+	const marked = await session.save((s) => { for (const item of s.indications) if (!item.delivered) { item.delivered = true; item.step = "pr"; } });
+	session.pi.sendMessage({ customType: FLOW_MESSAGE, content: correctionKickoff(marked, roundOf(marked, round.number), session.config(marked), resumed, told, asks), display: true }, { triggerTurn: true });
+}
+
+/** Empuja el commit de la corrección al mismo PR, sin force. Desde acá es el commit revisado: `merge` mergea ese. */
+async function push(run: Run, round: Round): Promise<boolean> {
+	const { session, ctx } = run, state = session.current(), fix = round.fix, git = gitOf(run);
+	if (!fix) throw new Error(`La ronda ${round.number} no tiene un commit de corrección`);
+	session.working(ctx, "empujando la corrección", `empujo ${fix.sha.slice(0, 7)} al PR #${state.pr!.number}.`);
+	await assertBranch(git, state.worktree, state.branch);
+	const head = await headOf(git, state.worktree);
+	if (head !== fix.sha) { await session.pause(ctx, `El worktree avanzó a ${head.slice(0, 12)} después de la corrección ${fix.sha.slice(0, 12)}. Volvé a ese commit y seguí con /omi-flow.`); return false; }
+	if (await remoteHead(git, state.worktree, state.branch) !== head) await pushBranch(git, state.worktree, head, state.branch);
+	await session.save((s) => { if (s.commit) s.commit.sha = fix.sha; roundOf(s, round.number).stage = "pushed"; });
+	session.working(ctx, undefined);
+	return true;
+}
+
+/** Actualiza el cuerpo del PR con las rondas y responde cada comentario de una persona con lo que se hizo. Si está en una línea del
+ * diff, además cierra su hilo; un comentario general no se puede cerrar, así que va una respuesta en el PR (o en el issue). */
+async function answer(run: Run, round: Round): Promise<void> {
+	const { session, ctx } = run, state = session.current(), pr = state.pr!.number, git = gitOf(run), { mainRoot: root, repo } = state;
+	const lists = new Map<string, Promise<{ body: string }[]>>();
+	const listed = (key: string, load: () => Promise<{ body: string }[]>) => { if (!lists.has(key)) lists.set(key, load()); return lists.get(key)!; };
+	const mark = (id: string, flag: "replied" | "resolved") => session.save((s) => { const finding = roundOf(s, round.number).findings.find((item) => item.id === id); if (finding) finding[flag] = true; });
+	session.working(ctx, "publicando lo que se hizo en el PR", `actualizo el cuerpo del PR #${pr} y respondo los comentarios.`);
+	await editBody(git, root, repo, pr, pullRequestBody(state));
+	for (const finding of roundOf(session.current(), round.number).findings) {
+		const comment = finding.comment;
+		if (!comment) continue;
+		const thread = comment.thread ?? comment.id, marker = REPLY_MARKER(comment.key);
+		if (!finding.replied) {
+			const body = replyBody(finding, roundOf(session.current(), round.number).fix?.sha), target = comment.kind === "issue" ? state.issue.number : pr;
+			const already = (await (comment.kind === "line" ? listed("line", () => lineComments(git, root, repo, pr)) : listed(`issue:${target}`, () => issueComments(git, root, repo, target)))).some((item) => hasMarker(item.body, marker));
+			if (!already) {
+				if (comment.kind === "line") await replyInThread(git, root, repo, pr, thread, body);
+				else await postComment(git, root, repo, { kind: comment.kind === "issue" ? "issue" : "pr", number: target }, body);
+			}
+			await mark(finding.id, "replied");
+		}
+		if (comment.kind === "line" && !finding.resolved) { await resolveThread(git, root, repo, pr, thread); await mark(finding.id, "resolved"); }
+	}
+	session.working(ctx, undefined);
+}
+
+/** La ronda terminó. Sin corrección no hay otro commit que revisar y `pr` termina; con una, sigue la ronda siguiente. */
+async function close(run: Run, round: Round): Promise<boolean> {
+	const ends = !round.fix;
+	await run.session.save((s) => { roundOf(s, round.number).stage = "done"; if (ends) moveOn(s, run.session.config(s)); });
+	return ends;
+}
+
+/** `merge` mira, antes del PUT, los comentarios de personas con escritura que llegaron después de la última ronda. Si quedan rondas,
+ * el flujo vuelve a `pr` para otra (true). Si no, `merge` sigue: los comentarios se anotan y se responden. */
+export async function lateComments(session: FlowSession, ctx: ExtensionContext, signal: AbortSignal): Promise<boolean> {
+	const state = session.current(), step = session.config(state).steps.find((item) => item.id === "pr"), last = roundsOf(state).at(-1), pr = state.pr;
+	if (!step || !pr || !last || last.skipped || !omiLenses(step).length) return false;
+	const people = await peopleComments({ runner: session.runner, signal }, state.mainRoot, state.repo, { pr: pr.number, handled: state.handled ?? [] });
+	if (!people.length) return false;
+	const max = maxRounds(step), many = people.length === 1 ? "un comentario" : `${people.length} comentarios`;
+	if (roundsOf(state).length < max) {
+		await session.save((s) => { s.step = "pr"; s.stage = "pending"; });
+		ctx.ui.notify(`Flujo #${state.issue.number} · llegó ${many} después de la última ronda: vuelve a pr para otra.`, "info");
+		return true;
+	}
+	const why = `llegó después de la última ronda y no quedan rondas (max_rounds: ${max}): lo que se mergea es lo que se revisó`;
+	await session.save((s) => {
+		const open = roundOf(s, last.number), from = open.findings.length;
+		open.findings.push(...people.map((person, index) => ({ ...asFinding(person, `h${from + index + 1}`), outcome: { fixed: false, note: why } })));
+		s.handled = [...new Set([...s.handled ?? [], ...people.map((person) => person.key)])].slice(-5000);
+	});
+	await answer({ session, ctx, signal, step, max, lenses: omiLenses(step) }, last);
+	ctx.ui.notify(`Flujo #${state.issue.number} · llegó ${many} después de la última ronda y no quedan rondas: queda anotado en el PR y merge sigue.`, "warning");
+	return false;
+}
