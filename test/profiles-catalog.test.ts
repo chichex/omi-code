@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { defaultFlowConfig } from "../src/flow/config.ts";
-import { isProfileModelId, parseProfileCatalog, PR_LENS_ROWS, PR_LENSES, profileCell, type ModelProfile } from "../src/profiles/catalog.ts";
+import { isProfileModelId, parseProfileCatalog, PR_LENS_ROWS, PR_LENSES, PR_VERIFIER_ROW, profileCell, type ModelProfile } from "../src/profiles/catalog.ts";
 import { modelProfileStore } from "../src/profiles/store.ts";
 
 const fast = { provider: "fake-fast", id: "same/model" };
@@ -51,6 +51,10 @@ test("Review local del harness viejo pasa de una vez a todas las filas pr · <le
 	assert.deepEqual(read(moved), moved, "leerlo otra vez no cambia nada");
 	delete moved["pr.quality"];
 	assert.equal(read(moved)["pr.quality"], undefined, "vaciar una fila no la vuelve a llenar: la vieja ya no está");
+	// El verificador (#150) no es un lente: su fila nace vacía y Review local no la llena.
+	assert.deepEqual([PR_VERIFIER_ROW.key, PR_VERIFIER_ROW.label], ["pr.verificador", "pr · verificador"]); assert.ok(!PR_LENS_ROWS.some((row) => row.key === PR_VERIFIER_ROW.key));
+	assert.equal(read({ reviewLocal: fast })[PR_VERIFIER_ROW.key], undefined);
+	assert.deepEqual(read({ [PR_VERIFIER_ROW.key]: deep }), { [PR_VERIFIER_ROW.key]: deep }, "la clave la acepta el formato");
 });
 
 test("persiste el catálogo con permisos privados, en el directorio de siempre", async t => {

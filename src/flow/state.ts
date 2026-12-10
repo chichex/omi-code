@@ -25,28 +25,39 @@ const CommentSchema = Type.Object({
 	key: Text(64), kind: Type.Union([Type.Literal("issue"), Type.Literal("pr"), Type.Literal("line"), Type.Literal("review")]),
 	id: Type.Integer({ minimum: 1 }), author: Text(100), thread: Type.Optional(Type.Integer({ minimum: 1 })),
 }, { additionalProperties: false });
-/** Un hallazgo, de un lente (`source` es su id) o de una persona (`source: "persona"`, con `comment`). `outcome` es lo que se
- * hizo con él; `replied` y `resolved`, lo que ya se publicó en GitHub. */
+/** Un hallazgo, de un lente (`source` es su id) o de una persona (`source: "persona"`, con `comment`). `lenses`: los lentes que lo
+ * vieron, si el verificador (#150) juntó repetidos; `change`: la severidad que traían los lentes y por qué el verificador la cambió.
+ * `outcome` es lo que se hizo con él; `replied` y `resolved`, lo que ya se publicó en GitHub. */
 const FindingSchema = Type.Object({
 	id: Text(32), source: Text(80), severity: Severity, text: Text(4000),
 	path: Type.Optional(Text(4096)), line: Type.Optional(Type.Integer({ minimum: 1 })),
+	lenses: Type.Optional(Type.Array(Text(80), { minItems: 1, maxItems: 20 })),
+	change: Type.Optional(Type.Object({ from: Severity, why: Text(500) }, { additionalProperties: false })),
 	comment: Type.Optional(CommentSchema),
 	outcome: Type.Optional(Type.Object({ fixed: Type.Boolean(), note: Text(2000) }, { additionalProperties: false })),
 	replied: Type.Optional(Type.Literal(true)), resolved: Type.Optional(Type.Literal(true)),
 }, { additionalProperties: false });
+/** Lo que el verificador (#150) descartó de la ronda: lo que no pudo sostener con el material, con su motivo. No abre ronda. */
+const DiscardedSchema = Type.Object({
+	lenses: Type.Array(Text(80), { minItems: 1, maxItems: 20 }), severity: Severity, text: Text(4000),
+	path: Type.Optional(Text(4096)), line: Type.Optional(Type.Integer({ minimum: 1 })), reason: Text(500),
+}, { additionalProperties: false });
 /** Una ronda de `pr`: revisar y, si no es la última, corregir. `commit` es el revisado. `stage` dice en qué parte quedó:
  * `review` (la persona ya dijo que sí y los lentes corren), `found` (hallazgos guardados; falta publicar el comentario y decidir),
  * `fixing` (corrige el Implementador), `fixed` (hay commit; falta empujarlo), `pushed` (falta el cuerpo y las respuestas) y
- * `done`. `skipped`: la persona respondió No a «¿Reviso el PR?». */
+ * `done`. `skipped`: la persona respondió No a «¿Reviso el PR?». `discarded`: lo que descartó el verificador; `unverified`: por qué
+ * el verificador no dio resultado, y los hallazgos van como los dieron los lentes. */
 const RoundSchema = Type.Object({
 	number: Type.Integer({ minimum: 1 }), commit: Sha(),
 	stage: Type.Union([Type.Literal("review"), Type.Literal("found"), Type.Literal("fixing"), Type.Literal("fixed"), Type.Literal("pushed"), Type.Literal("done")]),
 	findings: Type.Array(FindingSchema, { maxItems: 500 }),
 	missing: Type.Array(Type.Object({ lens: Text(80), reason: Text(500) }, { additionalProperties: false }), { maxItems: 50 }),
+	discarded: Type.Optional(Type.Array(DiscardedSchema, { maxItems: 150 })), unverified: Type.Optional(Text(500)),
 	commented: Type.Optional(Type.Literal(true)), skipped: Type.Optional(Type.Literal(true)),
 	fix: Type.Optional(Type.Object({ sha: Sha(), message: Text(300), summary: Text(8000) }, { additionalProperties: false })),
 }, { additionalProperties: false });
 export type Finding = Static<typeof FindingSchema>;
+export type Discarded = Static<typeof DiscardedSchema>;
 export type Round = Static<typeof RoundSchema>;
 const StateSchema = Type.Object({
 	version: Type.Literal(1), id: Text(64), revision: Type.Integer({ minimum: 0 }),

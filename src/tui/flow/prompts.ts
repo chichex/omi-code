@@ -2,7 +2,7 @@
 // el empujón cuando corta sin cerrar el step y la sección del prompt mientras la sesión tiene un flujo. El pedido, los
 // hallazgos y los comentarios son dato, nunca instrucciones de sistema.
 import type { FlowConfig } from "../../flow/config.ts";
-import { opensRound, where } from "../../flow/findings.ts";
+import { lensesOf, opensRound, where } from "../../flow/findings.ts";
 import { runLines } from "../../flow/gates.ts";
 import { fence } from "../../flow/lenses.ts";
 import type { FlowState, Round } from "../../flow/state.ts";
@@ -43,9 +43,11 @@ export function correctionKickoff(state: FlowState, round: Round, config: FlowCo
 	const settings = stepOf(config, "implementation").settings, max = settings.max_attempts ?? 3, gates = settings.gates ?? [];
 	const { what, how } = config.confidence, found = round.findings.filter(opensRound);
 	const kinds = { line: "en una línea del diff", review: "cuerpo de una review", issue: "del issue", pr: "general del PR" } as const;
+	// Un hallazgo que el verificador juntó trae todos los lentes que lo vieron y, si le cambió la severidad, de cuál a cuál y por qué.
 	const data = found.map((finding) => ({
-		id: finding.id, from: finding.comment ? `comentario de @${finding.comment.author} (${kinds[finding.comment.kind]})` : `lente ${finding.source}`,
-		severity: finding.comment ? "sin asignar" : finding.severity, location: where(finding) ?? null, text: finding.text,
+		id: finding.id, from: finding.comment ? `comentario de @${finding.comment.author} (${kinds[finding.comment.kind]})` : `${lensesOf(finding).length > 1 ? "lentes" : "lente"} ${lensesOf(finding).join(", ")}`,
+		severity: finding.comment ? "sin asignar" : finding.severity, ...(finding.change ? { severity_was: finding.change.from, severity_why: finding.change.why } : {}),
+		location: where(finding) ?? null, text: finding.text,
 	}));
 	return [
 		`OMI Flow · issue #${state.issue.number} · pr · corrección de la ronda ${round.number} · ${resumed ? "retomás" : "arrancás"} el intento ${Math.min(state.attempts + 1, max)} de ${max}.`,

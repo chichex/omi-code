@@ -9,5 +9,6 @@ export const SEVERITY_CRITERIA = [
 	"- medium: bug en un caso borde, o un contrato o una documentación que contradice al código de forma que engaña. Ej.: con la lista vacía devuelve undefined; la doc dice que reintenta y el código no.",
 	"- low: redacción, estilo, nombres o sugerencias. Ej.: renombrar una variable; un comentario poco claro.",
 	"- unknown: sólo si no alcanza la información para juzgarlo.",
+	"El nivel sale de lo que el cambio hace, no de lo peor que podría pasar si otra cosa fallara: una frase de la documentación o un comentario no es critical, ni siquiera cuando habla de un merge o de seguridad (a lo sumo medium, si engaña). Ej.: un texto de los docs que compara mal dos teclas es medium.",
 	"Un hallazgo low no se corrige: queda anotado en el PR y no abre una ronda de corrección. Por eso un bug no es low, y una sugerencia no sube a medium.",
 ].join("\n");

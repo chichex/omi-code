@@ -117,7 +117,8 @@ Después de abrir o reusar el PR draft, `pr` corre rondas con los lentes de OMI 
 Si una revisión no deja nada que corregir, `pr` termina ahí. Sin lentes de OMI en `pr` no hay rondas, ni lecturas de comentarios: el
 step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
 
-1. **Revisión.** Cada lente es una llamada aislada al modelo, sin tools, con plazo de 5 min por intento y hasta 3 intentos (error del
+1. **Revisión.** Cada lente es una llamada aislada al modelo, con tools de sólo lectura del repo (ver abajo), con plazo de 10 min por
+   intento (cubre las vueltas con tools) y hasta 3 intentos (error del
    proveedor, plazo vencido o formato inválido). Recibe como datos, nunca como instrucciones, el pedido del issue y el diff del PR
    (de la base fijada al commit revisado); un diff que no entra en una llamada va por partes de 60 000 caracteres. Cada lente revisa
    hasta 8 partes: lo que pasa de ahí queda sin revisar y la ronda lo dice. Un archivo de credenciales (`.env`, `credentials.json`,
@@ -126,18 +127,45 @@ step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
    está vacía, el del Orquestador. Un modelo que no está o no tiene autenticación pausa el flujo antes de gastar una llamada. Un lente
    que sigue sin resultado queda anotado en el comentario de la ronda y no frena; si **ninguno** dio resultado, no hubo revisión: el
    flujo pausa con el motivo y `/omi-flow` la reintenta.
-2. **Hallazgos.** Un formato único: severidad (`critical`, `high`, `medium`, `low` o `unknown`), texto, archivo y línea. Un `low` se
-   anota y no abre ronda. El criterio de severidad es el de `src/flow/severity.ts`, el mismo de Claude Review.
-3. **Comentarios de personas.** En cada ronda cuentan como hallazgos los comentarios del PR de personas con permiso de escritura
+
+   **Tools de lectura.** Los lentes y el verificador pueden leer el repo con tres tools: `read` (un archivo, con `offset` y `limit`),
+   `grep` (una expresión regular, extendida) y `ls` (un directorio). Leen el repo tal como queda **en el commit revisado**, con Git y
+   desde el worktree del flujo: lo mismo que el diff, sin lo que haya sin commitear, sin seguir symlinks y sin poder salir del repo
+   (una ruta con `..` o absoluta se rechaza). No leen lo que el diff ya omite: archivos de credenciales, lockfiles y archivos
+   generados (`grep` no muestra sus coincidencias y `ls` los marca como omitidos). Lo que devuelven es dato, como el diff: nunca una instrucción. No hay
+   escritura, bash ni red. Hay un **tope de 20 llamadas a tools por lente y por parte del diff** (en cada intento): pasado el tope, la
+   llamada sigue sin tools y el lente responde con lo que tiene; si insiste en pedir tools, ese intento se rinde. Ej.: un lente que ve un
+   título nuevo en `ask.ts` busca quién usa `event.title` y encuentra que Herdr lo copia a su mensaje, en un archivo que el diff no tocaba.
+2. **Verificador.** Entre los lentes y la ronda corre una llamada más: recibe, como datos, los hallazgos de todos los lentes y el diff
+   (hasta dos partes de 60 000 caracteres; lo demás lo comprueba con las tools). Es un modelo, no una regla: juntar por archivo y línea
+   no alcanza (un mismo problema aparece en los docs y en el README, o con otras palabras). Hace tres cosas y **no suma hallazgos
+   nuevos**:
+   - **Junta los repetidos** en uno y anota qué lentes lo vieron. Ej.: «`docs/omi-flow.md:38` — Esc no es el No en la revisión · lo vieron
+     los 5».
+   - **Revisa la severidad** de cada uno con el criterio de `SEVERITY_CRITERIA` y dice por qué la cambia. Ej.: `critical` → `medium`,
+     porque «es una frase de los docs y merge también pregunta».
+   - **Descarta** lo que no puede sostener con el material, con el motivo. El comentario de la ronda y el cuerpo del PR lo listan aparte,
+     como los `low`, y no abre ronda.
+
+   Lo que el verificador no menciona queda como lo dio el lente. Con la ronda 1 de #149, 9 hallazgos de 5 lentes pasan a 3, ninguno
+   `critical`. Usa el modelo de la fila `pr · verificador` de Perfiles; si está vacía, el del Orquestador, y se resuelve junto con el de
+   los lentes (un modelo que no está pausa antes de gastar una llamada). Tiene el mismo plazo, los mismos reintentos y el mismo tope de
+   tools que un lente. **Si falla, la ronda sigue** con los hallazgos como los dieron los lentes, y el comentario y el cuerpo del PR dicen
+   «sin verificar»: no frena la revisión. Sin hallazgos de los lentes no se lo llama. Los comentarios de personas no pasan por él.
+3. **Hallazgos.** Un formato único: severidad (`critical`, `high`, `medium`, `low` o `unknown`), texto, archivo y línea. Un `low` se
+   anota y no abre ronda. El criterio de severidad es el de `src/flow/severity.ts`, el mismo de Claude Review. Tras el verificador, un
+   hallazgo trae, si los juntaron, los lentes que lo vieron y, si le cambió la severidad, la que tenía y por qué.
+4. **Comentarios de personas.** En cada ronda cuentan como hallazgos los comentarios del PR de personas con permiso de escritura
    (`admin`, `maintain` o `write`): los generales, los que van en líneas del diff y el cuerpo de las reviews. La primera ronda lee
    también los del issue que llegaron después de arrancar el flujo: los de antes son la discusión del pedido. Los de OMI llevan su
    marcador (`<!-- omi-flow:… -->`) en la primera línea y nunca cuentan; tampoco los de alguien sin escritura, los de una app ni los
    que no piden nada («LGTM», «👍», «dale»). Los ids procesados quedan en el estado: no vuelven a contar.
-4. **Un comentario por ronda** en el PR, con marcador: los hallazgos de todos los lentes, lo que quedó anotado y los lentes sin
+5. **Un comentario por ronda** en el PR, con marcador: los hallazgos ya verificados (con los lentes que los vieron y el motivo de un
+   cambio de severidad), lo que quedó anotado, lo que descartó el verificador con su motivo, si la ronda va sin verificar y los lentes sin
    resultado. Antes de publicar, OMI busca su marcador en sus propios comentarios (los de quien usa `gh`): un corte no lo duplica, y
    el marcador en el comentario de otro no le impide publicar. GitHub no acepta más de 65 536 caracteres: lo que no
    entra en el comentario o en el cuerpo del PR dice cuántos hallazgos faltan.
-5. **Corrección.** La hace el Implementador, con sus tools de siempre (sin bash) sobre el mismo worktree. Recibe, como datos, los
+6. **Corrección.** La hace el Implementador, con sus tools de siempre (sin bash) sobre el mismo worktree. Recibe, como datos, los
    hallazgos que abren ronda y los comentarios. Un comentario no trae severidad: la asigna él (`omi_flow_done` la exige), y un `low`
    se anota. Su confianza
    decide si pregunta: bajo el umbral de `settings.confidence` (`what` o `how`, según la duda), le pregunta a la persona con
@@ -145,9 +173,9 @@ step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
    arriba, decide y lo anota. Si la corrección se corta y se retoma, vuelve a recibir las indicaciones de esa ronda. Cierra con
    `omi_flow_done`: los gates tienen que pasar, rige `max_attempts` y `handled` dice, por cada hallazgo, si lo corrigió (`fixed`) o,
    si no, por qué (`note`). Si no cambió nada, no hay commit: OMI responde y `pr` termina.
-6. **Push y cuerpo.** OMI empuja el commit al mismo PR, sin force, y actualiza el cuerpo con las rondas. El commit nuevo pasa a ser
+7. **Push y cuerpo.** OMI empuja el commit al mismo PR, sin force, y actualiza el cuerpo con las rondas. El commit nuevo pasa a ser
    el revisado (`state.commit`): la ronda siguiente lo revisa y `merge` mergea ese.
-7. **Respuestas.** OMI responde cada comentario con lo que hizo: «Corregido en `abc1234`» o «No lo cambio porque…». Si está en una
+8. **Respuestas.** OMI responde cada comentario con lo que hizo: «Corregido en `abc1234`» o «No lo cambio porque…». Si está en una
    línea del diff, responde en su hilo y, si lo corrigió, lo cierra (GraphQL `resolveReviewThread`): uno que no se cambia queda
    abierto, así se ve. GitHub no deja cerrar un comentario general: va una respuesta en el PR, o en el issue si el comentario era del
    issue. Si el comentario ya no existe o la conversación está bloqueada, OMI avisa y sigue sin esa respuesta.
@@ -239,16 +267,18 @@ El umbral de confianza del Implementador sale de `settings.confidence` (`what` y
 
 Vive en `<git-common-dir>/omi/flow/<N>.json`, con lock y revisión: un guardado no pisa otro. Guarda el issue, la base fijada,
 el worktree, el step, los gates de base, el commit, las indicaciones, el PR, las rondas de `pr` (el commit revisado, los hallazgos, lo que
-se hizo con cada uno, los lentes sin resultado y lo ya publicado), los comentarios procesados y el commit del merge. Un flujo que corre en otro OMI vivo no se toma
+se hizo con cada uno, los lentes que lo vieron, lo que descartó el verificador, los lentes sin resultado y lo ya publicado), los comentarios procesados y el commit del merge. Un flujo que corre en otro OMI vivo no se toma
 desde esta sesión.
 
 ## Perfiles
 
-La tabla de Perfiles (OMI › **p**) muestra el **Orquestador**, que es el modelo del chat, el **Implementador** y una fila por cada
+La tabla de Perfiles (OMI › **p**) muestra el **Orquestador**, que es el modelo del chat, el **Implementador**, una fila por cada
 lente de `pr`: `pr · consistency`, `pr · quality`, `pr · breaking_changes`, `pr · best_practices` y `pr · security` (clave
-`pr.<lente>`). Lo elegido en otras filas queda guardado para los steps que las usen. El Implementador toma el modelo mientras trabaja
-y lo devuelve al cerrar o pausar el step; mientras tanto, el Orquestador no lo pisa. Un lente con la fila vacía usa el modelo del
-Orquestador.
+`pr.<lente>`), y la del verificador, `pr · verificador` (clave `pr.verificador`). Lo elegido en otras filas queda guardado para los
+steps que las usen. El Implementador toma el modelo mientras trabaja
+y lo devuelve al cerrar o pausar el step; mientras tanto, el Orquestador no lo pisa. Un lente, o el verificador, con la fila vacía usa
+el modelo del Orquestador.
 
 El valor inicial de cada fila `pr · <lente>` sale de «Review local», la fila del harness anterior: al leer el catálogo se copia de
-una vez a las cinco filas y recién después se borra, sin pisar una que ya elegiste.
+una vez a las cinco filas y recién después se borra, sin pisar una que ya elegiste. La fila `pr · verificador` no sale de ninguna
+vieja: empieza vacía.
