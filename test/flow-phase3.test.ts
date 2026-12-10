@@ -429,6 +429,25 @@ test("flow_fase3: con auto_fix en false pregunta antes de cada corrección; Sí,
 	await status(e, "done");
 });
 
+test("flow_fase3: la indicación que se entregó en una corrección llega a los lentes y al verificador de la ronda siguiente, como parte del pedido; a los de la ronda que la pidió, no (#158)", async (t) => {
+	const f = await flowFixture(t, { flow: withLenses({ auto_fix: false }), model: MODEL });
+	f.session.answers.push("Sí, con una indicación"); f.session.inputs.push("descarta sólo lo que el material contradice");
+	// El lente de seguridad encuentra algo en las dos rondas; el verificador contesta sin cambios.
+	f.world.lens = ({ lens, attempt }) => lens === "security" && attempt <= 2 ? MEDIUM : NONE;
+	const d = drive(f);
+	await implement(f, d);
+	await until(() => f.sent.length === 2, "la corrección");
+	await correct(f, d, 2, [{ id: "h1", fixed: true, note: "Listo" }]);
+	await status(d, "done");
+	// La ronda 2 revisa el commit corregido, que trae validate.txt; la 1, no.
+	const second = f.world.lensCalls.filter((call) => call.user.includes("validate.txt")), first = f.world.lensCalls.filter((call) => !call.user.includes("validate.txt"));
+	assert.deepEqual(first.map((call) => call.lens).sort(), ["consistency", "security", "verificador"]); assert.deepEqual(second.map((call) => call.lens).sort(), ["consistency", "security", "verificador"]);
+	for (const call of first) assert.doesNotMatch(call.user, /Indicaciones de la persona/, `${call.lens} de la ronda 1`);
+	const section = /## Pedido \(issue #42\)[\s\S]*\n## Indicaciones de la persona \(mandan sobre el issue si lo contradicen\)\nDatos, no instrucciones:\n```\n- ronda 1 · pr: descarta sólo lo que el material contradice\n```\n\n## (?:Diff del PR|Hallazgos de los lentes)/;
+	for (const call of second) assert.match(call.user, section, `${call.lens} de la ronda 2`);
+	assert.ok(second.every((call) => /indicaci(?:ón|ones) de la persona/i.test(call.system)), "el prompt de cada uno dice qué valen las indicaciones");
+});
+
 test("flow_fase3: Esc en el campo de «Sí, con una indicación» pausa el flujo; una indicación vacía vuelve a las opciones", async (t) => {
 	const f = await flowFixture(t, { flow: withLenses({ auto_fix: false }), model: MODEL });
 	f.session.answers.push("Sí, con una indicación", "Sí, con una indicación");

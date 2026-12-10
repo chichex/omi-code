@@ -1,5 +1,7 @@
 // Las rondas de `pr` (#143, Fase 3 de OMI Flow): después de abrir o reusar el PR draft, los lentes lo revisan, el verificador (#150)
-// junta sus repetidos y revisa su severidad, y el Implementador corrige, hasta `max_rounds`. Una ronda es revisar y corregir; la última revisión sólo anota, así lo que se mergea es lo que se
+// junta sus repetidos y revisa su severidad, y el Implementador corrige, hasta `max_rounds`. Cada llamada recibe el issue y las indicaciones
+// de la persona ya entregadas (#158): una que contradice al issue manda.
+// Una ronda es revisar y corregir; la última revisión sólo anota, así lo que se mergea es lo que se
 // revisó. Con `max_rounds: 2`: revisar → corregir → revisar y anotar → `merge`. Si una revisión no deja nada que corregir, `pr` termina.
 // El estado es la verdad: cada parte de la ronda (revisar, comentar, corregir, empujar, responder) queda guardada, y `/omi-flow`
 // sigue en la que estaba sin repetir lo ya publicado: antes de publicar, OMI busca su marcador en GitHub.
@@ -227,7 +229,7 @@ async function verify(run: Run, round: Round, found: Finding[], people: readonly
 	const items = `${found.length === 1 ? "el hallazgo" : `los ${found.length} hallazgos`} de los lentes${send.length ? ` y ${send.length === 1 ? "el comentario" : `los ${send.length} comentarios`} de personas` : ""}`;
 	const { diff, shown } = verifierDiff(parts);
 	const result = await withVerifier(run, profile, { label: `verificando ${items}`, detail: `verifico ${items} del PR #${state.pr?.number ?? "?"} (ronda ${round.number} de ${run.max}).` },
-		(model) => callVerifier(ctx, { model, system: verifierSystem(), user: verifierUser({ issue: state.issue, base: state.base.commit, commit: round.commit, findings: found, comments: send, diff, shown, total: parts.length }), tools, known: new Set(found.map((finding) => finding.id)) }, signal, session.lens));
+		(model) => callVerifier(ctx, { model, system: verifierSystem(), user: verifierUser({ issue: state.issue, indications: state.indications, base: state.base.commit, commit: round.commit, findings: found, comments: send, diff, shown, total: parts.length }), tools, known: new Set(found.map((finding) => finding.id)) }, signal, session.lens));
 	if (!result.ok) {
 		ctx.ui.notify(`Flujo #${state.issue.number} · el verificador no dio resultado: ${result.reason}. La ronda sigue con los hallazgos sin verificar${send.length ? " y los comentarios sin clasificar: entran todos" : ""}.`, "warning");
 		return { ...same, unverified: result.reason.slice(0, 500) };
@@ -253,7 +255,7 @@ async function review(run: Run, round: Round): Promise<boolean> {
 	const people = await peopleComments(git, state.mainRoot, state.repo, { pr: pr.number, ...(round.number === 1 ? { issue: { number: state.issue.number, since: state.createdAt } } : {}), handled: state.handled ?? [] });
 	const calls = models.flatMap(({ lens, model }) => parts.map((part, index) => ({ lens, model, part, index })));
 	const results = await pooled(calls, LENS_CALLS_AT_ONCE, async ({ lens, model, part, index }) => ({
-		lens, index, result: await callLens(ctx, { lens, model, system: lensSystem(lens), user: lensUser({ issue: state.issue, base: state.base.commit, commit: round.commit, part, index, total: all.length }), tools }, signal, session.lens),
+		lens, index, result: await callLens(ctx, { lens, model, system: lensSystem(lens), user: lensUser({ issue: state.issue, indications: state.indications, base: state.base.commit, commit: round.commit, part, index, total: all.length }), tools }, signal, session.lens),
 	}));
 	// Sin un solo resultado no hubo revisión: seguir a merge sería mergear algo que ningún lente leyó.
 	if (!results.some(({ result }) => result.ok)) {

@@ -51,7 +51,8 @@ test("workspace_fase0 real: d en Issues muestra el detalle, Enter corre /omi-flo
 	const requests: string[] = [];
 	const server = createServer((request, response) => {
 		let body = ""; request.on("data", (data: Buffer) => { body += data; });
-		request.on("end", () => { requests.push(body); response.writeHead(500); response.end(); });
+		// Hablarle al modelo es un POST a /v1/chat/completions: otras lecturas del proveedor (un GET sin cuerpo) no cuentan, como en los demás tests de runtime.
+		request.on("end", () => { if (request.method === "POST" && request.url === "/v1/chat/completions") requests.push(body); response.writeHead(500); response.end(); });
 	});
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 	t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));

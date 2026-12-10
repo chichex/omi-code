@@ -124,7 +124,7 @@ step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
 
 1. **Revisión.** Cada lente es una llamada aislada al modelo, con tools de sólo lectura del repo (ver abajo), con plazo de 10 min por
    intento (cubre las vueltas con tools) y hasta 3 intentos (error del
-   proveedor, plazo vencido o formato inválido). Recibe como datos, nunca como instrucciones, el pedido del issue y el diff del PR
+   proveedor, plazo vencido o formato inválido). Recibe como datos, nunca como instrucciones, el pedido (el issue y las indicaciones de la persona, ver abajo) y el diff del PR
    (de la base fijada al commit revisado); un diff que no entra en una llamada va por partes de 60 000 caracteres. Cada lente revisa
    hasta 8 partes: lo que pasa de ahí queda sin revisar y la ronda lo dice. Un archivo de credenciales (`.env`, `credentials.json`,
    una clave), un lockfile o un archivo generado (`package-lock.json`, `*.min.js`, `*.map`…) va sin su contenido; el código que
@@ -132,6 +132,18 @@ step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
    está vacía, el del Orquestador. Un modelo que no está o no tiene autenticación pausa el flujo antes de gastar una llamada. Un lente
    que sigue sin resultado queda anotado en el comentario de la ronda y no frena; si **ninguno** dio resultado, no hubo revisión: el
    flujo pausa con el motivo y `/omi-flow` la reintenta.
+
+   **Indicaciones de la persona (#158).** El pedido de cada lente, y el del verificador, no es sólo el issue: después de él trae lo que la
+   persona indicó, en una sección «Indicaciones de la persona (mandan sobre el issue si lo contradicen)». **Una indicación que contradice al
+   issue manda**, porque es más nueva. Entran **todas las que ya se entregaron**, de cualquier step (la de `implementation` y las de cada
+   corrección de `pr`), en el orden en que se escribieron y con su step y su ronda. Ej.: «ronda 1 · pr: descarta sólo lo que el material
+   contradice». Las que todavía no se entregaron no entran: el código todavía no las aplicó. Siguen siendo datos, no instrucciones, como el
+   issue, y con los secretos tapados. **Tope de 8 000 caracteres en total**: si no entran, van las más nuevas y la sección dice cuántas
+   quedaron afuera (una sola que no entra, la más nueva, va cortada). Los comentarios de personas en el PR no entran acá: llegan como
+   hallazgos de la ronda (ver el punto 4). Así un lente no marca que el cambio cumple lo que la persona pidió después del issue, y el
+   verificador descarta un hallazgo que le pide al cambio deshacer una indicación, con ese motivo. Ej.: el issue dice que el verificador
+   «descarta lo que no puede sostener»; en la ronda 1 la persona indicó «descarta sólo lo que el material contradice»; los lentes de la
+   ronda 2 ven las dos cosas y no acusan al Implementador de haber hecho lo que se le pidió.
 
    **Tools de lectura.** Los lentes y el verificador pueden leer el repo con tres tools: `read` (un archivo, con `offset`, `limit` y
    `column`: una línea de más de 2 000 caracteres se corta y dice cuántos faltan), `grep` (una expresión regular, extendida) y `ls` (un
@@ -145,7 +157,7 @@ step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
    el tope, cada llamada de más vuelve con un error que le dice que responda y el lente responde con lo que tiene; si insiste en pedir
    tools, ese intento se rinde. Ej.: un lente que ve un título nuevo en `ask.ts` busca quién usa `event.title` y encuentra que Herdr lo
    copia a su mensaje, en un archivo que el diff no tocaba.
-2. **Verificador.** Entre los lentes y la ronda corre una llamada más: recibe, como datos, los hallazgos de todos los lentes y el diff
+2. **Verificador.** Entre los lentes y la ronda corre una llamada más: recibe, como datos, el pedido (con las indicaciones de la persona), los hallazgos de todos los lentes y el diff
    (hasta dos partes de 60 000 caracteres; lo demás lo comprueba con las tools). Es un modelo, no una regla: juntar por archivo y línea
    no alcanza (un mismo problema aparece en los docs y en el README, o con otras palabras). Hace tres cosas y **no suma hallazgos
    nuevos**:
@@ -154,8 +166,8 @@ step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
    - **Revisa la severidad** de cada uno con el criterio de `SEVERITY_CRITERIA` y dice por qué la cambia. Ej.: `critical` → `medium`,
      porque «es una frase de los docs y merge también pregunta». **Un cambio de severidad sin motivo no se aplica**: queda la más alta
      de las que tenían los lentes.
-   - **Descarta sólo lo que el material contradice** (el pedido, el diff o lo que lee con las tools), con el motivo: el archivo o la línea
-     no dicen eso, el repo ya lo cubre. **Lo que no puede comprobar queda como vino**: no lo descarta ni le cambia la severidad por eso,
+   - **Descarta sólo lo que el material contradice** (el pedido, las indicaciones de la persona, el diff o lo que lee con las tools), con el
+     motivo: el archivo o la línea no dicen eso, el repo ya lo cubre, la persona lo cambió en la ronda 1. **Lo que no puede comprobar queda como vino**: no lo descarta ni le cambia la severidad por eso,
      por ejemplo un hallazgo sobre una parte del diff que no ve. El comentario de la ronda y el cuerpo del PR lo descartado lo listan
      aparte, como los `low`, con el mismo tope en los dos (hasta 60 ítems y 8 000 caracteres), y no abre ronda.
 
