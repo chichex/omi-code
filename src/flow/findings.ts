@@ -1,0 +1,93 @@
+// Hallazgos de las revisiones de `pr` (#143): un formato único para los lentes y para los comentarios de personas, qué abre una
+// ronda, el tapado de secretos y cómo se lee la respuesta de un lente. Lógica pura: sin Git, GitHub ni Pi.
+import { Type } from "typebox";
+import { Value } from "typebox/value";
+import type { Finding } from "./state.ts";
+
+export const SEVERITIES = ["critical", "high", "medium", "low", "unknown"] as const;
+export type Severity = (typeof SEVERITIES)[number];
+/** La fuente de un hallazgo que sale del comentario de una persona. */
+export const PERSON = "persona";
+
+/** Un `low` se anota y no abre ronda. Todo lo demás sí, también `unknown` y el comentario de una persona, que no trae severidad
+ * hasta que el Implementador la asigna. */
+export const opensRound = (finding: Pick<Finding, "severity">): boolean => finding.severity !== "low";
+
+// Tapar secretos va antes de cualquier otro tratamiento de un texto que se publica o se guarda: lo que escribe un lente, el
+// Implementador o una persona puede traer un token pegado de un log.
+// Los tokens con forma conocida: los de GitHub (también el de `gh`), los `sk-…` (Anthropic, OpenAI), los de AWS (`AKIA…`) y los
+// de Slack (`xox…`), y lo que sigue a `Bearer`.
+const KNOWN_TOKEN = /\b(?:gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|sk-(?:ant-)?[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{8,})/g;
+const BEARER = /\b(Bearer[ \t]+)[A-Za-z0-9._~+/=-]{8,}/gi;
+// Y, por nombre, el valor de algo que se llama token, key, secret o password, sin importar mayúsculas: GH_TOKEN, api_key,
+// «password», DB_PASSWORD. El nombre empieza en un borde: «monkey» no es una key.
+const SECRET_NAME = "(?:[A-Za-z0-9]+[_-])*(?:token|key|secret|passw(?:or)?d|pwd)(?:[_-][A-Za-z0-9]+)*";
+// «==» y «===» comparan, no asignan: `token == null` no tiene un valor que tapar.
+const ASSIGNED = new RegExp(`(?<![A-Za-z0-9_-])(${SECRET_NAME})(["']?[ \\t]*(=(?!=)|:)[ \\t]*)("[^"\\n]*"|'[^'\\n]*'|[^\\s"'\`,;)]+)`, "gi");
+/** Un valor suelto es un secreto si no parece una palabra ni código: «GH_TOKEN: queda en el log» es prosa, y
+ * `key = finding.comment.key` o `key: Text(64)` son código; «password: hunter2», no. */
+const credential = (value: string) => (value.length >= 16 || (value.length >= 6 && /[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]/.test(value)))
+	&& !/[()[\]]/.test(value) && !(value.length < 40 && /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/.test(value));
+export const HIDDEN = "[tapado]";
+/** Ej.: «GH_TOKEN=ghp_abc123…» → «GH_TOKEN=[tapado]»; «Authorization: Bearer abc…» → «Authorization: Bearer [tapado]». Un
+ * `NOMBRE=valor` pegado (como en un .env o una línea de comando) o un valor entre comillas siempre se tapa; con espacios, sólo
+ * si el valor parece una credencial. */
+export function redact(value: string): string {
+	return value.replace(KNOWN_TOKEN, HIDDEN).replace(BEARER, (_all, bearer: string) => `${bearer}${HIDDEN}`)
+		.replace(ASSIGNED, (all, name: string, separator: string, _operator: string, secret: string) =>
+			separator === "=" || /^["']/.test(secret) || credential(secret) ? `${name}${separator}${HIDDEN}` : all);
+}
+
+/** Una ruta relativa del repo, sin `..` ni controles: lo demás no se publica como ubicación. */
+export function safePath(path: unknown): string | undefined {
+	if (typeof path !== "string" || !path || path.length > 4096 || path.startsWith("/") || path.includes("\\") || /[\x00-\x1f\x7f]/.test(path)) return undefined;
+	return path.split("/").some((part) => part === "" || part === "." || part === "..") ? undefined : path;
+}
+/** Ej.: «src/a.ts:12»; sin línea, sólo el archivo; sin archivo, undefined. */
+export const where = (finding: Pick<Finding, "path" | "line">): string | undefined => finding.path ? (finding.line ? `${finding.path}:${finding.line}` : finding.path) : undefined;
+
+// Literales escritos: un `map` sobre las severidades pierde el tipo estático de la unión.
+const SeverityType = Type.Union([Type.Literal("critical"), Type.Literal("high"), Type.Literal("medium"), Type.Literal("low"), Type.Literal("unknown")]);
+// Se valida cada hallazgo por separado: uno fuera de formato no tira los demás. Un texto largo se recorta, una ruta inválida queda
+// sin ubicación y de una lista larga se toman los primeros 100.
+const ItemSchema = Type.Object({ severity: SeverityType, text: Type.String({ minLength: 1, pattern: "\\S" }) });
+const MAX_FROM_LENS = 100;
+/** Lo que un lente dice de un hallazgo, ya con los secretos tapados; el id lo pone quien arma la ronda. */
+export type RawFinding = Omit<Finding, "id" | "comment" | "outcome" | "replied" | "resolved">;
+export type LensReply = { ok: true; findings: RawFinding[] } | { ok: false; reason: string };
+
+/** El formato de respuesta que se le pide a un lente. */
+export const REPLY_FORMAT = [
+	"Respondé sólo con un JSON, sin texto antes ni después, con esta forma:",
+	'{"findings":[{"severity":"critical|high|medium|low|unknown","text":"qué está mal y por qué, en castellano","path":"ruta relativa del archivo, o null","line":número de línea, o null}]}',
+	'Sin hallazgos, {"findings":[]}. Hasta 20 hallazgos, los que más importan; uno por problema, con el archivo y la línea cuando se puedan ubicar.',
+].join("\n");
+
+function jsonOf(raw: string): unknown {
+	const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(raw)?.[1];
+	for (const candidate of [raw.trim(), fenced, raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1)]) {
+		if (!candidate) continue;
+		try { return JSON.parse(candidate); } catch { /* el siguiente candidato */ }
+	}
+	return undefined;
+}
+/** Lee la respuesta de un lente. Una que no es JSON o no cumple el formato no vale: el lente se reintenta. */
+export function parseLensReply(raw: string, lens: string): LensReply {
+	const body = jsonOf(raw);
+	if (body === undefined) return { ok: false, reason: "la respuesta no es un JSON" };
+	const list = typeof body === "object" && body !== null ? (body as { findings?: unknown }).findings : undefined;
+	if (!Array.isArray(list)) return { ok: false, reason: "la respuesta no cumple el formato de hallazgos" };
+	const valid = list.filter((item): item is Record<string, unknown> & { severity: Severity; text: string } => Value.Check(ItemSchema, item));
+	// Si ninguno cumple, la respuesta no sirve y el lente se reintenta.
+	if (list.length && !valid.length) return { ok: false, reason: "la respuesta no cumple el formato de hallazgos" };
+	return { ok: true, findings: valid.slice(0, MAX_FROM_LENS).map((item) => {
+		const path = safePath(item.path), line = item.line;
+		return { source: lens, severity: item.severity, text: redact(item.text).slice(0, 4000), ...(path ? { path, ...(typeof line === "number" && Number.isSafeInteger(line) && line >= 1 ? { line } : {}) } : {}) };
+	}) };
+}
+
+/** Los hallazgos de una ronda, con id propio (h1, h2…) y en orden de gravedad. */
+export function numbered(found: readonly RawFinding[], from = 0): Finding[] {
+	const rank = (finding: RawFinding) => SEVERITIES.indexOf(finding.severity);
+	return [...found].sort((a, b) => rank(a) - rank(b)).map((finding, index) => ({ ...finding, id: `h${from + index + 1}` }));
+}

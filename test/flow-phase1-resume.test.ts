@@ -134,8 +134,8 @@ test("flow_fase1: un .omi/flow.json inválido no arranca nada; sin archivo vale 
 
 	const f = await flowFixture(t);
 	const d = drive(f);
-	// Todo pide confirmación, salvo implementation: la pediste con /omi-flow.
-	f.session.answers.push("Seguir", "Seguir");
+	// Todo pide confirmación, salvo implementation: la pediste con /omi-flow. Con los lentes de pr, también antes de revisar (Saltar).
+	f.session.answers.push("Seguir", "Saltar", "Seguir");
 	await d.command("#42");
 	await until(() => f.sent.length === 1, "el arranque");
 	assert.match(f.sent[0]!.content, /no declara gates/);
@@ -146,6 +146,7 @@ test("flow_fase1: un .omi/flow.json inválido no arranca nada; sin archivo vale 
 	const state = (await d.state())!;
 	assert.deepEqual(state.skipped.map((s) => s.step), ["triage", "plan", "ship"]);
 	assert.match(state.skipped[2]!.reason, /Fase 6/);
+	assert.deepEqual(state.rounds!.map((round) => [round.number, round.skipped]), [[1, true]], "Saltar deja la revisión sin hacer, anotada en el estado");
 	assert.ok(state.merge, "el default mergea");
 	await until(() => f.notes.some((n) => n.message.includes("La sesión volvió al repo principal")), "el cierre del flujo");
 	assert.deepEqual(await readdir(join(f.home, "repo-worktrees")), [], "y al terminar borra el worktree");

@@ -9,17 +9,24 @@ export interface ProfileRowDef { key: string; label: string }
 export const ORCHESTRATOR_ROW: ProfileRowDef = { key: "orchestrator", label: "Orquestador" };
 /** El agente de `implementation` en OMI Flow (#133, Fase 1). */
 export const IMPLEMENTER_ROW: ProfileRowDef = { key: "implementer", label: "Implementador" };
-/** Cada fila nueva de OMI Flow toma su valor de la vieja equivalente, así no hay que volver a elegir. La vieja se mueve una vez:
- * si quedara, vaciar la nueva la volvería a copiar. Ej.: `implement` (Implementar) → `implementer` (Implementador). */
-const ROW_ORIGINS: Readonly<Record<string, string>> = { implementer: "implement" };
+/** Los lentes de `pr` en OMI Flow (#133, Fase 3): los del default de `.omi/flow.json`. Cada uno tiene su fila `pr · <lens>`; sin
+ * celda, el lente usa el modelo del Orquestador. */
+export const PR_LENSES = ["consistency", "quality", "breaking_changes", "best_practices", "security"] as const;
+export const PR_LENS_ROWS: readonly ProfileRowDef[] = PR_LENSES.map((lens) => ({ key: `pr.${lens}`, label: `pr · ${lens}` }));
+/** Cada fila nueva de OMI Flow toma su valor de la vieja equivalente, así no hay que volver a elegir. Una vieja puede alimentar a
+ * varias nuevas: se copia a todas de una vez y recién después se borra, así ninguna se queda sin su valor. Se mueve una sola vez:
+ * si quedara, vaciar la nueva la volvería a copiar.
+ * Ej.: `implement` (Implementar) → `implementer` (Implementador); `reviewLocal` (Review local) → `pr.security`, `pr.quality`… */
+const ROW_ORIGINS: Readonly<Record<string, string>> = { implementer: "implement", ...Object.fromEntries(PR_LENS_ROWS.map((row) => [row.key, "reviewLocal"])) };
 function withRowOrigins(profile: ModelProfile): ModelProfile {
-	const models = { ...profile.models };
+	const models = { ...profile.models }, moved = new Set<string>();
 	for (const [row, origin] of Object.entries(ROW_ORIGINS)) {
-		const old = models[origin];
+		const old = profile.models[origin];
 		if (old === undefined) continue;
 		if (models[row] === undefined) models[row] = old;
-		delete models[origin];
+		moved.add(origin);
 	}
+	for (const origin of moved) delete models[origin];
 	return { ...profile, models };
 }
 export const PROFILE_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;

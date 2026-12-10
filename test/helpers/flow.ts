@@ -1,16 +1,20 @@
 // Frontera de OMI Flow para tests: Git real (origin es un repo bare local detrás de la URL de GitHub), `gh` falso en memoria
-// y un Pi falso que registra tools, comandos, eventos y lo que se le manda al modelo. Nunca red ni modelo.
+// (issues, PRs, comentarios, permisos, hilos y el GraphQL que los cierra) y un Pi falso que registra tools, comandos, eventos y
+// lo que se le manda al modelo, con un `streamSimple` falso que contesta lo que pide cada test. Nunca red ni modelo.
 import { execFileSync } from "node:child_process";
 import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
+import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
 import { processRunner, type Runner } from "../../src/core/exec.ts";
 import { CI_POLICY, type CiPolicy } from "../../src/flow/ci-wait.ts";
 import { readFlowState } from "../../src/flow/state.ts";
+import type { ProfileCatalog } from "../../src/profiles/catalog.ts";
 import { flowExtension } from "../../src/tui/flow/extension.ts";
 import { FLOW_EVENT, flowView, type FlowView } from "../../src/tui/flow/event.ts";
+import type { LensPolicy } from "../../src/tui/flow/lens-call.ts";
 import { FlowWorkspaceLink } from "../../src/tui/flow/workspace.ts";
 import { tempDir, testIo } from "./io.ts";
 import { emitLikePi } from "./pi-events.ts";
@@ -25,6 +29,17 @@ export const flowFile = (implementation: Record<string, unknown> = {}, pr: Recor
 export const check = (name: string, conclusion?: string, startedAt = "2026-12-09T12:00:00Z") =>
 	({ __typename: "CheckRun", name, workflowName: "CI", status: conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion: conclusion ?? "", startedAt });
 
+/** Un modelo falso: lo que `ctx.model` y el registro devuelven. */
+export const MODEL = { provider: "fake", id: "orquestador", api: "openai-completions", reasoning: false, maxTokens: 4096, contextWindow: 100000 };
+/** Un comentario de GitHub. kind: general del PR (`pr`), del issue (`issue`), en una línea del diff (`line`, con `path`, `line` y, si
+ * es una respuesta, `root`) o el cuerpo de una review (`review`). `number` es el del PR o del issue donde está. */
+/** `at`: cuándo se escribió; sin esto, GitHub lo informa como recién escrito. */
+export interface GhComment { id: number; kind: "issue" | "pr" | "line" | "review"; number: number; login: string; body: string; path?: string; line?: number; root?: number; resolved?: boolean; at?: string }
+/** Lo que recibe el lente falso en cada llamada. `attempt` cuenta las llamadas de ese lente. */
+export interface LensCall { lens: string; system: string; user: string; attempt: number; model: unknown; tools: unknown; options: unknown }
+/** Un lente que no contesta nunca: el plazo lo corta. */
+export const HANG = Symbol("hang");
+
 export interface Pull { number: number; head: string; title: string; body: string; state: "OPEN" | "MERGED" | "CLOSED"; isDraft?: boolean; merge?: string }
 /** checks: el statusCheckRollup del HEAD en cada lectura del PR. refuse: el PUT del merge falla con ese stderr, como una
  * rama protegida. onMerge: corre después de que el PUT mergeó, antes de responder (un corte entre el merge y el guardado).
@@ -32,9 +47,42 @@ export interface Pull { number: number; head: string; title: string; body: strin
 export interface FlowWorld {
 	issues: Map<number, { title: string; body: string }>; pulls: Pull[]; calls: string[][];
 	checks: (pull: Pull) => unknown[]; refuse?: string; onMerge?: (pull: Pull) => void | Promise<void>; onCreate?: () => void | Promise<void>; onNow?: () => void;
+	/** Los comentarios de GitHub, de las personas y de OMI (que publica con el login `me`). */
+	comments: GhComment[]; me: string;
+	/** El permiso de cada login en el repo; sin entrada, GitHub responde 404 (una app, o alguien que no existe). */
+	permissions: Map<string, string>;
+	/** Lo que contesta cada lente (texto, un Error, o HANG); sin esto, el lente falla. `lensCalls` las anota todas. */
+	lens?: (call: LensCall) => string | Error | typeof HANG | Promise<string | Error | typeof HANG>; lensCalls: LensCall[];
+	/** Corre después de publicar un comentario; si devuelve un texto, `gh` falla con él, como un corte entre publicar y guardar. */
+	afterPost?: (comment: GhComment) => string | void; onCall?: (args: string[]) => void | Promise<void>;
+	/** Perfiles de modelos y los modelos que existen en esta máquina ("proveedor/id"). */
+	catalog: ProfileCatalog; models: Map<string, unknown>;
+	/** El HEAD que GitHub informa de un PR, dado el de la rama: así se simula que todavía no muestra un push. */
+	headOf?: (sha: string) => string;
 }
 
-export async function flowFixture(t: TestContext, options: { flow?: unknown; dirty?: Record<string, string>; ci?: Partial<CiPolicy> } = {}): Promise<Fixture> {
+/** Un `streamSimple` falso: contesta lo que diga `world.lens`. */
+function lensStream(world: FlowWorld, model: unknown, context: { systemPrompt?: string; messages: { content: unknown }[]; tools?: unknown }, options: unknown): ReturnType<typeof createAssistantMessageEventStream> {
+	const stream = createAssistantMessageEventStream();
+	const system = context.systemPrompt ?? "", content = context.messages[0]?.content, user = typeof content === "string" ? content : JSON.stringify(content);
+	const lens = /lente «([a-z_]+)»/.exec(system)?.[1] ?? "?", attempt = world.lensCalls.filter((call) => call.lens === lens).length + 1;
+	const call: LensCall = { lens, system, user, attempt, model, tools: context.tools, options };
+	world.lensCalls.push(call);
+	const message = (text: string, error?: string): AssistantMessage => ({
+		role: "assistant", content: [{ type: "text", text }], api: "openai-completions", provider: "fake", model: "orquestador", stopReason: error ? "error" : "stop", ...(error ? { errorMessage: error } : {}), timestamp: Date.now(),
+		usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+	});
+	void (async () => {
+		const reply = world.lens ? await world.lens(call) : new Error("sin lente falso");
+		if (reply === HANG) return;
+		if (reply instanceof Error) stream.push({ type: "error", reason: "error", error: message("", reply.message) });
+		else stream.push({ type: "done", reason: "stop", message: message(reply) });
+	})();
+	return stream;
+}
+
+/** model: el del chat (`ctx.model`), con el que revisan los lentes sin fila propia. lens: plazo y reintentos de un lente, sin esperas. */
+export async function flowFixture(t: TestContext, options: { flow?: unknown; dirty?: Record<string, string>; ci?: Partial<CiPolicy>; model?: unknown; lens?: Partial<LensPolicy> } = {}): Promise<Fixture> {
 	const home = await realpath(await tempDir(t)), bare = join(home, "origin.git"), root = join(home, "repo");
 	const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 	await mkdir(bare); git(bare, "init", "--bare", "-b", "main"); await mkdir(root);
@@ -44,7 +92,11 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 	if (options.flow !== undefined) { await mkdir(join(root, ".omi")); await writeFile(join(root, ".omi/flow.json"), JSON.stringify(options.flow, null, 2)); }
 	git(root, "add", "."); git(root, "commit", "-q", "-m", "chore: inicial"); git(root, "push", "-q", "origin", "main");
 	for (const [path, content] of Object.entries(options.dirty ?? {})) await writeFile(join(root, path), content);
-	const world: FlowWorld = { issues: new Map([[42, { title: "Que value valga 2", body: "El valor tiene que ser 2." }]]), pulls: [], calls: [], checks: () => [check("tests", "SUCCESS")] };
+	const world: FlowWorld = {
+		issues: new Map([[42, { title: "Que value valga 2", body: "El valor tiene que ser 2." }]]), pulls: [], calls: [], checks: () => [check("tests", "SUCCESS")],
+		comments: [], me: "omi-user", permissions: new Map([["omi-user", "admin"]]), lensCalls: [], catalog: { version: 1, defaultProfile: null, profiles: [] }, models: new Map(),
+	};
+	const lens: LensPolicy = { timeoutMs: 2000, attempts: 3, delayMs: 0, ...options.lens };
 	// Reloj falso: esperar el CI no tarda nada y el plazo se mide igual.
 	let clock = 0;
 	const ci: CiPolicy = { ...CI_POLICY, now: () => clock, sleep: async (milliseconds, signal) => { signal.throwIfAborted(); clock += milliseconds; await new Promise((resolve) => setImmediate(resolve)); }, ...options.ci };
@@ -52,9 +104,10 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 		if (command === "git" && args.includes("get-url")) return { code: 0, stdout: `${URL}\n`, stderr: "" };
 		if (command !== "gh") return processRunner.run(command, args, opts);
 		world.calls.push(args);
+		await world.onCall?.(args);
 		const out = (value: unknown) => ({ code: 0, stdout: JSON.stringify(value), stderr: "" });
 		const issueJson = (n: number) => { const issue = world.issues.get(n); return issue && { number: n, ...issue, url: `https://github.com/${REPO}/issues/${n}`, state: "OPEN" }; };
-		const pullJson = (p: Pull) => ({ number: p.number, url: `https://github.com/${REPO}/pull/${p.number}`, state: p.state, isDraft: p.isDraft ?? true, headRefName: p.head, headRefOid: git(bare, "rev-parse", `refs/heads/${p.head}`), isCrossRepository: false });
+		const pullJson = (p: Pull) => ({ number: p.number, url: `https://github.com/${REPO}/pull/${p.number}`, state: p.state, isDraft: p.isDraft ?? true, headRefName: p.head, headRefOid: ((sha: string) => world.headOf?.(sha) ?? sha)(git(bare, "rev-parse", `refs/heads/${p.head}`)), isCrossRepository: false });
 		const pull = (n: number) => world.pulls.find((p) => p.number === n);
 		const fail = (stderr: string) => ({ code: 1, stdout: "", stderr });
 		if (args[0] === "repo" && args[1] === "view") return out({ nameWithOwner: REPO, hasIssuesEnabled: true, isFork: false, defaultBranchRef: { name: "main" } });
@@ -92,6 +145,49 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 			await world.onMerge?.(p);
 			return out({ sha: merged, merged: true, message: "Pull Request successfully merged" });
 		}
+		// Comentarios (#143): leerlos, publicar, responder en un hilo, cerrarlo y editar el cuerpo del PR.
+		const path = args[1] ?? "", listing = args[0] === "api" && args.includes("--slurp");
+		const json = (c: GhComment) => ({ id: c.id, body: c.body, user: { login: c.login, type: "User" }, created_at: c.at ?? new Date().toISOString(), ...(c.kind === "line" ? { path: c.path, line: c.line ?? null, original_line: c.line ?? null, in_reply_to_id: c.root ?? null } : { state: "COMMENTED" }) });
+		const of = (kinds: GhComment["kind"][], number: string | undefined) => world.comments.filter((c) => kinds.includes(c.kind) && c.number === Number(number));
+		const add = (kind: GhComment["kind"], number: number, body: string, more: Partial<GhComment> = {}) => {
+			const comment: GhComment = { id: 5000 + world.comments.length, kind, number, login: world.me, body, ...more };
+			world.comments.push(comment);
+			const error = world.afterPost?.(comment);
+			return error ? fail(error) : { code: 0, stdout: `https://github.com/${REPO}/${kind === "issue" ? "issues" : "pull"}/${number}#issuecomment-${comment.id}\n`, stderr: "" };
+		};
+		const listed = /^repos\/test\/repo\/(issues|pulls)\/(\d+)\/(comments|reviews)$/.exec(path);
+		if (listing && listed) {
+			const [, area, number, what] = listed;
+			return out([of(area === "issues" ? ["issue", "pr"] : what === "reviews" ? ["review"] : ["line"], number).map(json)]);
+		}
+		const permission = /^repos\/test\/repo\/collaborators\/([^/]+)\/permission$/.exec(path);
+		if (args[0] === "api" && permission) {
+			const level = world.permissions.get(permission[1]!);
+			return level ? out({ permission: level, role_name: level, user: { login: permission[1] } }) : fail("gh: Not Found (HTTP 404)");
+		}
+		if (args[0] === "api" && path === "user") return out({ login: world.me, type: "User" });
+		if ((args[0] === "pr" || args[0] === "issue") && args[1] === "comment") return add(args[0] === "pr" ? "pr" : "issue", Number(args[2]), opts?.input ?? "");
+		const reply = /^repos\/test\/repo\/pulls\/(\d+)\/comments\/(\d+)\/replies$/.exec(path);
+		if (args[0] === "api" && reply) {
+			const parent = world.comments.find((c) => c.id === Number(reply[2]) && c.kind === "line");
+			if (!parent) return fail("gh: Not Found (HTTP 404)");
+			if (parent.root) return fail("gh: Validation Failed (HTTP 422)");
+			return add("line", Number(reply[1]), String((JSON.parse(opts?.input ?? "{}") as { body?: string }).body ?? ""), { path: parent.path ?? "", root: parent.id, ...(parent.line ? { line: parent.line } : {}) });
+		}
+		if (args[0] === "api" && path === "graphql") {
+			const field = (name: string) => args.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1) ?? "";
+			const query = field("query");
+			if (query.includes("resolveReviewThread")) {
+				const root = world.comments.find((c) => `T${c.id}` === field("thread"));
+				if (!root) return fail("gh: Could not resolve to a node (HTTP 200)");
+				root.resolved = true;
+				return out({ data: { resolveReviewThread: { thread: { id: `T${root.id}`, isResolved: true } } } });
+			}
+			const roots = world.comments.filter((c) => c.kind === "line" && !c.root);
+			const nodes = roots.map((root) => ({ id: `T${root.id}`, isResolved: root.resolved === true, comments: { nodes: [root, ...world.comments.filter((c) => c.root === root.id)].map((c) => ({ databaseId: c.id })) } }));
+			return out({ data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } } });
+		}
+		if (args[0] === "pr" && args[1] === "edit") { const p = pull(Number(args[2])); if (!p) return fail("no existe"); p.body = opts?.input ?? ""; return { code: 0, stdout: "", stderr: "" }; }
 		throw new Error(`gh no previsto: ${args.join(" ")}`);
 	} };
 	const link = new FlowWorkspaceLink();
@@ -107,7 +203,7 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 	};
 	const io = testIo({ homeDir: home, cwd: root });
 	const ctx = {
-		cwd: root, hasUI: true, mode: "tui", model: undefined, thinkingLevel: "off",
+		cwd: root, hasUI: true, mode: "tui", model: options.model, thinkingLevel: "off",
 		sessionManager: { getSessionId: () => "s1", getBranch: () => session.entries, getEntries: () => session.entries, getSessionFile: () => join(home, "s1.jsonl") },
 		ui: {
 			notify: (message: string, type?: string) => { notes.push({ message, type }); },
@@ -122,20 +218,21 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 			})),
 		},
 		isIdle: () => true, hasPendingMessages: () => false, isProjectTrusted: () => true, abort: () => {},
-		modelRegistry: { find: () => undefined, hasConfiguredAuth: () => true }, getContextUsage: () => undefined,
+		modelRegistry: { find: (provider: string, id: string) => world.models.get(`${provider}/${id}`), hasConfiguredAuth: () => true, streamSimple: (model: unknown, context: Parameters<typeof lensStream>[2], options: unknown) => lensStream(world, model, context, options) },
+		getContextUsage: () => undefined,
 	} as unknown as ExtensionContext;
-	return { home, bare, root, git, world, runner, link, session, notes, sent, selects, flows, panels, userMessages, prompts, io, ctx, ci, ...await load({ io, runner, link, session, sent, flows, ci, userMessages, now: () => { world.onNow?.(); return new Date().toISOString(); } }) };
+	return { home, bare, root, git, world, runner, link, session, notes, sent, selects, flows, panels, userMessages, prompts, io, ctx, ci, lens, ...await load({ io, runner, link, session, sent, flows, ci, userMessages, world, lens, now: () => { world.onNow?.(); return new Date().toISOString(); } }) };
 }
 /** El panel del flujo como lo ve Pi: press le manda una tecla; text, lo que dibuja. */
 export interface Panel { open: boolean; component: Component & { dispose?(): void }; press: (data: string) => void; text: () => string }
 interface SessionDouble { entries: { type: "custom"; customType: string; data: unknown; id: string }[]; answers: (string | undefined)[]; inputs: (string | undefined | Promise<string | undefined>)[] }
 interface Loaded { tools: Map<string, ToolDefinition>; commands: Map<string, (args: string, ctx: ExtensionContext) => Promise<void>>; handlers: Map<string, ((event: unknown, ctx: ExtensionContext) => unknown)[]>; active: () => string[] }
 /** flows: lo que el flujo le contó al workspace por FLOW_EVENT, en orden. */
-interface Base { home: string; bare: string; root: string; git: (cwd: string, ...args: string[]) => string; world: FlowWorld; runner: Runner; link: FlowWorkspaceLink; session: SessionDouble; notes: { message: string; type: string | undefined }[]; sent: { customType: string; content: string }[]; selects: { title: string; options: string[] }[]; flows: (FlowView | undefined)[]; panels: Panel[]; userMessages: { content: string; deliverAs: string | undefined }[]; prompts: string[]; io: ReturnType<typeof testIo>; ctx: ExtensionContext; ci: CiPolicy }
+interface Base { lens: LensPolicy; home: string; bare: string; root: string; git: (cwd: string, ...args: string[]) => string; world: FlowWorld; runner: Runner; link: FlowWorkspaceLink; session: SessionDouble; notes: { message: string; type: string | undefined }[]; sent: { customType: string; content: string }[]; selects: { title: string; options: string[] }[]; flows: (FlowView | undefined)[]; panels: Panel[]; userMessages: { content: string; deliverAs: string | undefined }[]; prompts: string[]; io: ReturnType<typeof testIo>; ctx: ExtensionContext; ci: CiPolicy }
 export type Fixture = Base & Loaded;
 
 /** Carga la extensión en un Pi falso, como al abrir OMI: el mismo vínculo y la misma rama de la sesión. */
-export async function load(f: Pick<Base, "io" | "runner" | "link" | "session" | "sent"> & Partial<Pick<Base, "flows" | "ci" | "userMessages">> & { now?: () => string }): Promise<Loaded> {
+export async function load(f: Pick<Base, "io" | "runner" | "link" | "session" | "sent"> & Partial<Pick<Base, "flows" | "ci" | "userMessages" | "world" | "lens">> & { now?: () => string }): Promise<Loaded> {
 	const tools = new Map<string, ToolDefinition>(), commands = new Map<string, (args: string, ctx: ExtensionContext) => Promise<void>>();
 	const handlers = new Map<string, ((event: unknown, ctx: ExtensionContext) => unknown)[]>();
 	let active = ["read", "bash", "edit", "write"];
@@ -151,8 +248,8 @@ export async function load(f: Pick<Base, "io" | "runner" | "link" | "session" | 
 		setModel: async () => true, setThinkingLevel: () => {},
 		events: { emit: (name: string, data: unknown) => { if (name === FLOW_EVENT) f.flows?.push(flowView(data)); }, on: () => () => {} },
 	} as unknown as ExtensionAPI;
-	const profiles = { readCatalog: async () => ({ version: 1 as const, defaultProfile: null, profiles: [] }) };
-	await flowExtension(f.io, [], { link: f.link, offline: false, profiles, runner: f.runner, ...(f.ci ? { ci: f.ci } : {}), ...(f.now ? { now: f.now } : {}) }).factory(pi);
+	const profiles = { readCatalog: async () => f.world?.catalog ?? { version: 1 as const, defaultProfile: null, profiles: [] } };
+	await flowExtension(f.io, [], { link: f.link, offline: false, profiles, runner: f.runner, ...(f.ci ? { ci: f.ci } : {}), ...(f.lens ? { lens: f.lens } : {}), ...(f.now ? { now: f.now } : {}) }).factory(pi);
 	return { tools, commands, handlers, active: () => active };
 }
 
@@ -164,8 +261,12 @@ export function drive(f: Fixture, loaded: Loaded = f) {
 		/** Una llamada del modelo: pasa por tool_call como en Pi. */
 		async call(name: string, params: Record<string, unknown>) {
 			const blocked = await emit("tool_call", { toolName: name, input: params, toolCallId: "c" });
-			if (blocked && typeof blocked === "object" && "block" in blocked) return { blocked: true, text: String((blocked as { reason?: string }).reason ?? "") };
+			if (blocked && typeof blocked === "object" && "block" in blocked) {
+				await emit("tool_execution_end", { toolName: name, toolCallId: "c", isError: true });
+				return { blocked: true, text: String((blocked as { reason?: string }).reason ?? "") };
+			}
 			const result = await loaded.tools.get(name)!.execute("c", params, new AbortController().signal, undefined, f.ctx as never);
+			await emit("tool_execution_end", { toolName: name, toolCallId: "c", result, isError: false });
 			return { blocked: false, result, text: result.content.map((part: { type: string; text?: string }) => part.type === "text" ? part.text ?? "" : "").join("\n") };
 		},
 		/** Fin del turno del modelo, como lo cierra Pi. */

@@ -18,6 +18,36 @@ const GateRunSchema = Type.Object({
 	outcome: Type.Union([Type.Literal("passed"), Type.Literal("failed"), Type.Literal("interrupted")]), output: Text(12000), at: Text(64),
 }, { additionalProperties: false });
 export type GateRun = Static<typeof GateRunSchema>;
+const Severity = Type.Union([Type.Literal("critical"), Type.Literal("high"), Type.Literal("medium"), Type.Literal("low"), Type.Literal("unknown")]);
+/** El comentario de una persona que originó un hallazgo. `key` es `<tipo>:<id>`, único en el flujo (ej.: «line:2001»); `thread`
+ * es el comentario raíz del hilo de una línea del diff: a él se responde. */
+const CommentSchema = Type.Object({
+	key: Text(64), kind: Type.Union([Type.Literal("issue"), Type.Literal("pr"), Type.Literal("line"), Type.Literal("review")]),
+	id: Type.Integer({ minimum: 1 }), author: Text(100), thread: Type.Optional(Type.Integer({ minimum: 1 })),
+}, { additionalProperties: false });
+/** Un hallazgo, de un lente (`source` es su id) o de una persona (`source: "persona"`, con `comment`). `outcome` es lo que se
+ * hizo con él; `replied` y `resolved`, lo que ya se publicó en GitHub. */
+const FindingSchema = Type.Object({
+	id: Text(32), source: Text(80), severity: Severity, text: Text(4000),
+	path: Type.Optional(Text(4096)), line: Type.Optional(Type.Integer({ minimum: 1 })),
+	comment: Type.Optional(CommentSchema),
+	outcome: Type.Optional(Type.Object({ fixed: Type.Boolean(), note: Text(2000) }, { additionalProperties: false })),
+	replied: Type.Optional(Type.Literal(true)), resolved: Type.Optional(Type.Literal(true)),
+}, { additionalProperties: false });
+/** Una ronda de `pr`: revisar y, si no es la última, corregir. `commit` es el revisado. `stage` dice en qué parte quedó:
+ * `review` (la persona ya dijo que sí y los lentes corren), `found` (hallazgos guardados; falta publicar el comentario y decidir),
+ * `fixing` (corrige el Implementador), `fixed` (hay commit; falta empujarlo), `pushed` (falta el cuerpo y las respuestas) y
+ * `done`. `skipped`: la persona eligió Saltar la revisión. */
+const RoundSchema = Type.Object({
+	number: Type.Integer({ minimum: 1 }), commit: Sha(),
+	stage: Type.Union([Type.Literal("review"), Type.Literal("found"), Type.Literal("fixing"), Type.Literal("fixed"), Type.Literal("pushed"), Type.Literal("done")]),
+	findings: Type.Array(FindingSchema, { maxItems: 500 }),
+	missing: Type.Array(Type.Object({ lens: Text(80), reason: Text(500) }, { additionalProperties: false }), { maxItems: 50 }),
+	commented: Type.Optional(Type.Literal(true)), skipped: Type.Optional(Type.Literal(true)),
+	fix: Type.Optional(Type.Object({ sha: Sha(), message: Text(300), summary: Text(8000) }, { additionalProperties: false })),
+}, { additionalProperties: false });
+export type Finding = Static<typeof FindingSchema>;
+export type Round = Static<typeof RoundSchema>;
 const StateSchema = Type.Object({
 	version: Type.Literal(1), id: Text(64), revision: Type.Integer({ minimum: 0 }),
 	repo: Type.String({ pattern: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", maxLength: 200 }),
@@ -43,13 +73,20 @@ const StateSchema = Type.Object({
 	/** Lo que dejaron el setup y los gates (los de antes de tocar código y los del cierre): no es del Implementador, no entra
 	 * en el commit y no frena el borrado del worktree al terminar. */
 	artifacts: Type.Optional(Type.Array(Text(4096), { maxItems: 2000 })),
+	/** El commit revisado, el que mergea `merge`. `message` y `summary` son los de implementation (titulan el PR); `sha` avanza con
+	 * cada corrección de una ronda de `pr`. */
 	commit: Type.Optional(Type.Object({ sha: Sha(), message: Text(300), summary: Text(8000) }, { additionalProperties: false })),
 	/** `closed`: el PR se cerró sin merge y el flujo terminó con eso. */
 	pr: Type.Optional(Type.Object({ number: Type.Integer({ minimum: 1 }), url: Text(2048), closed: Type.Optional(Type.Literal(true)) }, { additionalProperties: false })),
+	/** Las rondas de revisión de `pr`, en orden (#143). Sin lentes en `pr`, no hay. */
+	rounds: Type.Optional(Type.Array(RoundSchema, { maxItems: 50 })),
+	/** Los comentarios de personas que ya entraron en una ronda (su `key`): no vuelven a contar. */
+	handled: Type.Optional(Type.Array(Text(64), { maxItems: 5000 })),
 	/** El merge del PR: el commit que dejó en main y cuándo. Lo recibe `ship`. */
 	merge: Type.Optional(Type.Object({ commit: Sha(), at: Text(64) }, { additionalProperties: false })),
-	/** Lo que la persona escribió para el flujo (Comentar, o mientras corría) y el step que lo recibe. */
-	indications: Type.Array(Type.Object({ at: Text(64), step: Text(64), text: Text(8000), delivered: Type.Boolean() }, { additionalProperties: false }), { maxItems: 100 }),
+	/** Lo que la persona escribió para el flujo (Comentar, o mientras corría) y el step que lo recibe. `round`: la ronda de `pr`
+	 * cuya corrección la recibió; si la corrección se retoma, se le vuelve a dar. */
+	indications: Type.Array(Type.Object({ at: Text(64), step: Text(64), text: Text(8000), delivered: Type.Boolean(), round: Type.Optional(Type.Integer({ minimum: 1 })) }, { additionalProperties: false }), { maxItems: 100 }),
 	skipped: Type.Array(Type.Object({ step: Text(64), reason: Text(500) }, { additionalProperties: false }), { maxItems: 20 }),
 	/** Quién lo está corriendo: un solo proceso a la vez. */
 	owner: Type.Optional(Type.Object({ pid: Type.Integer({ minimum: 1 }), hostname: Text(255), session: Text(200) }, { additionalProperties: false })),

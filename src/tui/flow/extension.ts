@@ -6,9 +6,10 @@ import type { Io } from "../../cli/io.ts";
 import { assertSameRepo, parseFlowRequest } from "../../flow/request.ts";
 import { readFlowState } from "../../flow/state.ts";
 import { terminalSafe } from "../../flow/terminal.ts";
+import { ASK_TOOL } from "../questions/tool.ts";
 import { FlowBusy } from "./busy.ts";
 import { begin, drive, resume } from "./driver.ts";
-import { flowSection, IMPLEMENTER_TOOLS, nudge, statusText, FLOW_MESSAGE } from "./prompts.ts";
+import { flowSection, nudge, statusText, FLOW_MESSAGE } from "./prompts.ts";
 import { FlowSession, type FlowDeps } from "./session.ts";
 import { registerFlowTools } from "./tools.ts";
 import { registerWorkspaceTools, type FlowWorkspaceLink } from "./workspace.ts";
@@ -22,7 +23,14 @@ export interface FlowExtensionDeps extends FlowDeps { link: FlowWorkspaceLink; o
 async function record(session: FlowSession, text: string, delivered: boolean): Promise<string | undefined> {
 	const state = session.state;
 	if (!state) return "la sesión ya no tiene el flujo";
-	try { await session.save((s) => { s.indications.push({ at: session.now(), step: state.step, text: text.slice(0, 8000), delivered }); }); return undefined; }
+	try {
+		await session.save((s) => {
+			// Una que le llega al Implementador en plena corrección es de esa ronda: si la corrección se retoma, se le vuelve a dar.
+			const fixing = delivered && s.step === "pr" ? s.rounds?.findLast((round) => round.stage === "fixing")?.number : undefined;
+			s.indications.push({ at: session.now(), step: state.step, text: text.slice(0, 8000), delivered, ...(fixing ? { round: fixing } : {}) });
+		});
+		return undefined;
+	}
 	catch (error) { return message(error); }
 }
 
@@ -33,7 +41,7 @@ async function noted(session: FlowSession, ctx: ExtensionContext, text: string):
 	const failed = await record(session, text, false);
 	const running = state.status === "running";
 	const doing = running && session.doing ? ` OMI sigue con lo suyo: ${terminalSafe(session.doing)}.` : "";
-	// Con el PR ya abierto, el cuerpo no cambia: la indicación queda en el estado del flujo.
+	// Con el PR ya abierto, el cuerpo no cambia por esto: la indicación queda en el estado del flujo y le llega al Implementador si corrige.
 	const where = state.pr ? "queda en el estado del flujo" : running ? "le llega al próximo step y va en el cuerpo del PR" : "le llega al step cuando retomes el flujo con /omi-flow, y va en el cuerpo del PR";
 	ctx.ui.notify(failed ? `No se pudo anotar tu indicación (${failed}): escribila de nuevo cuando el flujo te pregunte o con /omi-flow pausado.` : `Anotado para el flujo #${state.issue.number}: ${where}.${doing}`, failed ? "warning" : "info");
 }
@@ -143,10 +151,14 @@ function registerTurns(pi: ExtensionAPI, session: FlowSession): void {
 		event.systemPromptOptions.sections ??= {};
 		event.systemPromptOptions.sections.omi_flow = flowSection(state, session.implementing);
 	});
-	pi.on("tool_call", (event) => {
-		if (session.fenced && !(IMPLEMENTER_TOOLS as readonly string[]).includes(event.toolName)) return { block: true, reason: `El Implementador de OMI Flow no usa ${event.toolName}: trabajá con ${IMPLEMENTER_TOOLS.join(", ")}.` };
+	pi.on("tool_call", async (event, ctx) => {
+		if (session.fenced && !session.allowed.includes(event.toolName)) return { block: true, reason: `El Implementador de OMI Flow no usa ${event.toolName}: trabajá con ${session.allowed.join(", ")}.` };
 		if (!session.implementing && event.toolName.startsWith("omi_flow_")) return { block: true, reason: "Sólo el Implementador de un flujo usa esta tool." };
+		// La pregunta del Implementador baja el panel antes de abrirse y lo devuelve al terminar, como las de OMI.
+		if (session.implementing && event.toolName === ASK_TOOL) await session.asking(ctx, event.toolCallId);
+		return undefined;
 	});
+	pi.on("tool_execution_end", (event) => { session.answered(event.toolCallId); });
 }
 
 export function flowExtension(io: Io, args: readonly string[], deps: FlowExtensionDeps): Exclude<InlineExtension, ExtensionFactory> {

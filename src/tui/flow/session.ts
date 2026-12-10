@@ -16,6 +16,7 @@ import { terminalSafe } from "../../flow/terminal.ts";
 import type { LocalProfiles } from "../../profiles/store.ts";
 import type { BusyView, FlowBusy } from "./busy.ts";
 import { HeldLoadout } from "./loadout.ts";
+import { LENS_POLICY, type LensPolicy } from "./lens-call.ts";
 import { ImplementerModel } from "./model.ts";
 import { FLOW_EVENT, type FlowEvent } from "./event.ts";
 import { IMPLEMENTER_TOOLS } from "./prompts.ts";
@@ -25,8 +26,8 @@ export const FLOW_ANCHOR = "omi-flow";
 export const FLOW_LOADOUT = "omi-flow-loadout";
 const AnchorSchema = Type.Object({ issue: Type.Integer({ minimum: 1 }), commonDir: Type.String(), released: Type.Optional(Type.Literal(true)) });
 
-/** runner, now, gates y ci: puertos que sólo los tests reemplazan. */
-export interface FlowDeps { runner?: Runner; now?: () => string; gates?: Pick<GateDeps, "run" | "turn">; ci?: CiPolicy; profiles: Pick<LocalProfiles, "readCatalog"> }
+/** runner, now, gates, ci y lens (plazo y reintentos de un lente de `pr`): puertos que sólo los tests reemplazan. */
+export interface FlowDeps { runner?: Runner; now?: () => string; gates?: Pick<GateDeps, "run" | "turn">; ci?: CiPolicy; lens?: LensPolicy; profiles: Pick<LocalProfiles, "readCatalog"> }
 
 export class FlowSession {
 	state: FlowState | undefined;
@@ -39,11 +40,15 @@ export class FlowSession {
 	yielded = false;
 	/** El Implementador ya cortó una vez sin cerrar el step: la próxima, el flujo se pausa. */
 	nudged = false;
+	/** Las tools que el Implementador puede llamar en este turno: las suyas y, al corregir una ronda de `pr`, omi_ask. */
+	allowed: readonly string[] = IMPLEMENTER_TOOLS;
 	/** Qué hace OMI por su cuenta (setup, gates, push), si hace algo: lo que escribe la persona se anota como indicación. */
 	private work: string | undefined;
 	controller = new AbortController();
 	readonly pi: ExtensionAPI; readonly io: Io; readonly link: FlowWorkspaceLink;
-	readonly runner: Runner; readonly now: () => string; readonly gates: Pick<GateDeps, "run" | "turn">; readonly ci: CiPolicy;
+	readonly runner: Runner; readonly now: () => string; readonly gates: Pick<GateDeps, "run" | "turn">; readonly ci: CiPolicy; readonly lens: LensPolicy;
+	/** Los perfiles de modelos: de ahí salen el modelo del Implementador y el de cada lente. */
+	readonly profiles: Pick<LocalProfiles, "readCatalog">;
 	readonly loadout: HeldLoadout; readonly model: ImplementerModel;
 	/** El trabajo de OMI que avanza el flujo, si hay uno en curso: uno a la vez. */
 	driving: Promise<void> | undefined;
@@ -66,7 +71,7 @@ export class FlowSession {
 	private context: ExtensionContext | undefined;
 	constructor(pi: ExtensionAPI, io: Io, link: FlowWorkspaceLink, flags: ConstructorParameters<typeof HeldLoadout>[1], deps: FlowDeps) {
 		this.pi = pi; this.io = io; this.link = link;
-		this.runner = deps.runner ?? processRunner; this.now = deps.now ?? (() => new Date().toISOString()); this.gates = deps.gates ?? {}; this.ci = deps.ci ?? CI_POLICY;
+		this.runner = deps.runner ?? processRunner; this.now = deps.now ?? (() => new Date().toISOString()); this.gates = deps.gates ?? {}; this.ci = deps.ci ?? CI_POLICY; this.lens = deps.lens ?? LENS_POLICY; this.profiles = deps.profiles;
 		this.loadout = new HeldLoadout(pi, flags, FLOW_LOADOUT); this.model = new ImplementerModel(pi, deps.profiles, link);
 	}
 
@@ -124,7 +129,7 @@ export class FlowSession {
 	/** Al abrir o retomar la sesión: un flujo que quedó corriendo en un OMI que se cerró pasa a pausado. */
 	async restore(ctx: ExtensionContext, source: "start" | "reload" | "tree"): Promise<void> {
 		this.controller.abort(); this.epoch++;
-		this.state = undefined; this.implementing = false; this.fenced = false; this.yielded = false; this.nudged = false; this.work = undefined; this.workKey = undefined; this.context = ctx;
+		this.state = undefined; this.implementing = false; this.fenced = false; this.yielded = false; this.nudged = false; this.allowed = IMPLEMENTER_TOOLS; this.work = undefined; this.workKey = undefined; this.context = ctx;
 		this.link.set(this.sessionId(ctx), undefined);
 		this.loadout.recall(ctx.sessionManager.getBranch(), source);
 		this.loadout.release();
@@ -153,19 +158,21 @@ export class FlowSession {
 		if (this.alive && this.current().status === "paused") ctx.ui.notify(`Flujo #${this.current().issue.number} pausado: ${terminalSafe(reason)}\nSeguí con /omi-flow · /omi-flow stop vuelve al repo principal.`, "warning");
 	}
 
-	/** El turno pasa al Implementador: sus tools, su modelo y nada más. */
-	async enterImplementer(ctx: ExtensionContext): Promise<string> {
+	/** El turno pasa al Implementador: sus tools (o las que se le pasen), su modelo y nada más. */
+	async enterImplementer(ctx: ExtensionContext, tools: readonly string[] = IMPLEMENTER_TOOLS): Promise<string> {
 		// Antes de tocar modelo y tools: si el flow.json fijado no sirve, falla sin dejar nada a medias.
 		this.maxAttempts = stepOf(this.config(), "implementation").settings.max_attempts ?? 3;
 		const line = await this.model.enter(ctx);
 		const held = this.loadout.hold();
 		const available = new Set([...held, ...this.pi.getAllTools().map((tool) => tool.name)]);
-		this.pi.setActiveTools(IMPLEMENTER_TOOLS.filter((name) => available.has(name)));
-		this.implementing = true; this.fenced = true; this.yielded = false; this.nudged = false;
+		this.pi.setActiveTools(tools.filter((name) => available.has(name)));
+		this.allowed = tools; this.implementing = true; this.fenced = true; this.yielded = false; this.nudged = false;
 		this.show(ctx);
 		return line;
 	}
 	async leaveImplementer(ctx: ExtensionContext): Promise<void> {
+		// Una pregunta de omi_ask cortada sin su tool_execution_end no deja el panel bajado para siempre.
+		this.answered();
 		if (!this.implementing) return;
 		this.implementing = false;
 		// Con el turno todavía en curso, las tools y el modelo se devuelven cuando termina (unfence en agent_settled).
@@ -192,6 +199,24 @@ export class FlowSession {
 		this.line = new Promise<void>((resolve) => { release = resolve; });
 		try { await previous; await this.panel?.closed(); return await run(); }
 		finally { release(); this.prompts--; if (restart) this.activity = ""; this.show(ctx); }
+	}
+
+	private asks = new Map<string, () => void>();
+	/** El omi_ask del Implementador lo corre Pi, no withoutPanel: igual baja el panel y espera su turno detrás de otra pregunta,
+	 * hasta que termina la tool (`answered`). Si no, su pregunta queda anidada en el panel y el workspace y Herdr no se enteran de
+	 * que el flujo espera a la persona. Resuelve cuando la pregunta ya se puede abrir. */
+	asking(ctx: ExtensionContext, id: string): Promise<void> {
+		return new Promise<void>((ready) => {
+			let done!: () => void;
+			const over = new Promise<void>((resolve) => { done = resolve; });
+			this.asks.get(id)?.();
+			this.asks.set(id, done);
+			void this.withoutPanel(ctx, async () => { ready(); await over; }, true);
+		});
+	}
+	/** Terminó la tool `id` (sin id, todas): el panel vuelve si no queda otra pregunta. */
+	answered(id?: string): void {
+		for (const [key, done] of [...this.asks]) if (id === undefined || key === id) { this.asks.delete(key); done(); }
 	}
 
 	get hostBusy(): boolean { return this.work !== undefined; }

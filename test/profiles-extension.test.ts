@@ -1,6 +1,6 @@
-// #133 (Fase 0 de OMI Flow): OMI carga los perfiles sin el harness. La tabla muestra el Orquestador y, desde la Fase 1, el
-// Implementador; lo guardado en las otras filas se conserva, el Orquestador es el modelo del chat y no hay comandos ni
-// tools del harness.
+// #133 (Fase 0 de OMI Flow): OMI carga los perfiles sin el harness. La tabla muestra el Orquestador, desde la Fase 1 el
+// Implementador y desde la Fase 3 una fila por lente de `pr`; lo guardado en las otras filas se conserva, el Orquestador es el
+// modelo del chat y no hay comandos ni tools del harness.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { agentDir } from "../src/core/paths.ts";
@@ -34,18 +34,20 @@ test("omi-profiles: se llama así y no registra comandos ni tools", async (t) =>
 	assert.deepEqual(f.commandNames(), []);
 });
 
-test("omi-profiles: la tabla muestra el Orquestador y el Implementador, que toma lo elegido en Implementar; conserva las otras filas y lo guardado pasa a ser el modelo del chat", async (t) => {
+test("omi-profiles: la tabla muestra el Orquestador, el Implementador (que toma lo elegido en Implementar) y un lente de pr por fila; conserva las otras filas y lo guardado pasa a ser el modelo del chat", async (t) => {
 	const f = await withProfiles(t);
-	const hidden = { "pr.security": { provider: "dos", id: "same/model", thinking: "high" as const } }, implement = { provider: "dos", id: "same/model" };
+	const hidden = { "plan.refuter": { provider: "dos", id: "same/model", thinking: "high" as const } }, implement = { provider: "dos", id: "same/model" };
 	await f.store.saveCatalog({ version: 1, defaultProfile: "Rápido", profiles: [{ name: "Rápido", models: { implement, ...hidden } }] });
 	await f.attach(); await f.settled();
-	// La subvista de OMI › p: el estado y la grilla de dos filas, sin trabajo activo.
+	// La subvista de OMI › p: el estado y la grilla, sin trabajo activo.
 	const view = sessionProfileView(f.file)!;
-	assert.deepEqual(view.rows.map((row) => row.key), ["orchestrator", "implementer"]);
+	assert.deepEqual(view.rows.map((row) => row.key), ["orchestrator", "implementer", "pr.consistency", "pr.quality", "pr.breaking_changes", "pr.best_practices", "pr.security"]);
+	assert.deepEqual(view.rows.slice(2).map((row) => row.label), ["pr · consistency", "pr · quality", "pr · breaking_changes", "pr · best_practices", "pr · security"]);
 	// Enter sobre la celda del Orquestador: uno/same/model con el effort que propone el selector; Ctrl+S guarda.
 	await f.edit([K.enter, "u", "n", "o", K.enter, K.enter, K.save]);
 	const screen = f.profileScreens.at(-1)![0]!;
-	assert.match(screen, /Orquestador/); assert.match(screen, /Implementador/); assert.match(screen, /Implementador │ model/, "el Implementador ya trae lo de Implementar");
+	assert.match(screen, /Orquestador/); assert.match(screen, /Implementador/); assert.match(screen, /Implementador\s+│ model/, "el Implementador ya trae lo de Implementar");
+	assert.match(screen, /pr · breaking_changes\s+│/, "la etiqueta más larga entra entera"); assert.match(screen, /pr · security\s+│/);
 	for (const gone of [/Implementar/, /Verificar/, /Review local/]) assert.doesNotMatch(screen, gone);
 	const saved = (await f.store.readCatalog()).profiles[0]!;
 	assert.deepEqual(saved.orchestrator, { provider: "uno", id: "same/model", thinking: "medium" });
@@ -53,6 +55,17 @@ test("omi-profiles: la tabla muestra el Orquestador y el Implementador, que toma
 	assert.equal(f.context.model?.provider, "uno", "el chat usa el Orquestador guardado");
 	assert.ok(f.messages.includes("Perfiles guardados."), f.messages.join("\n"));
 	assert.ok(!f.messages.some((message) => /trabajo|harness|omi-work/.test(message)), f.messages.join("\n"));
+});
+
+test("omi-profiles: lo que estaba en Review local pasa a todas las filas pr · <lente> y la tabla las muestra con ese modelo", async (t) => {
+	const f = await withProfiles(t);
+	const review = { provider: "dos", id: "same/model" };
+	await f.store.saveCatalog({ version: 1, defaultProfile: "Rápido", profiles: [{ name: "Rápido", models: { reviewLocal: review, "pr.quality": { provider: "uno", id: "same/model" } } }] });
+	await f.attach(); await f.settled();
+	const view = sessionProfileView(f.file)!, profile = view.catalog.profiles[0]!;
+	assert.deepEqual(view.rows.slice(2).map((row) => [row.key, profile.models[row.key]]), [["pr.consistency", review], ["pr.quality", { provider: "uno", id: "same/model" }], ["pr.breaking_changes", review], ["pr.best_practices", review], ["pr.security", review]], "la que ya estaba elegida gana");
+	assert.equal(profile.models.reviewLocal, undefined, "Review local se borró después de copiarse a todas");
+	assert.equal((await f.store.readCatalog()).profiles[0]!.models.reviewLocal, undefined);
 });
 
 test("omi-profiles: al arrancar, el chat toma el Orquestador del perfil predeterminado", async (t) => {

@@ -1,5 +1,5 @@
-// Severidad de los hallazgos de Claude Review y con qué criterio la elige el reviewer. Sin criterio en el prompt, el
-// reviewer marcaba todo low.
+// Severidad de los hallazgos de las revisiones y con qué criterio la elige el que revisa. Sin criterio en el prompt, el
+// reviewer marcaba todo low. Lo usan los lentes de `pr` de OMI Flow (#143) y Claude Review (scripts/review/).
 /** Va en el system prompt del reviewer y en las instrucciones del material. Sólo texto: el schema de
 	* salida (omi-review-v1) no cambia. Cada nivel con un ejemplo, para que no dependa del gusto del modelo. */
 export const SEVERITY_CRITERIA = [

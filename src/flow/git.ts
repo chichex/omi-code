@@ -145,6 +145,11 @@ export async function readDiff(git: Git, root: string, base: string): Promise<st
 	const untracked = (await gitOk(git, root, ["ls-files", "--others", "--exclude-standard", "-z"], "No se pudo leer los archivos nuevos")).split("\0").filter(Boolean);
 	return [tracked, ...untracked.map((file) => `Archivo nuevo sin agregar: ${file}`)].filter(Boolean).join("\n");
 }
+/** El diff de la base fijada al commit revisado, sin lo que haya en el worktree: los lentes ven lo que se mergea. */
+export async function readCommitDiff(git: Git, root: string, base: string, commit: string): Promise<string> {
+	if (!SHA.test(base) || !SHA.test(commit)) throw new Error("Commit inválido");
+	return gitOk(git, root, ["diff", "--no-ext-diff", "--no-textconv", "--color=never", base, commit, "--"], "No se pudo leer el diff del PR");
+}
 export async function readLog(git: Git, root: string, base: string): Promise<string> {
 	return gitOk(git, root, ["log", "--no-notes", "--format=%h %s", `${base}..HEAD`], "No se pudo leer git log");
 }

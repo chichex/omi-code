@@ -4,7 +4,8 @@ import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { isProfileModelId, parseProfileCatalog, profileCell, type ModelProfile } from "../src/profiles/catalog.ts";
+import { defaultFlowConfig } from "../src/flow/config.ts";
+import { isProfileModelId, parseProfileCatalog, PR_LENS_ROWS, PR_LENSES, profileCell, type ModelProfile } from "../src/profiles/catalog.ts";
 import { modelProfileStore } from "../src/profiles/store.ts";
 
 const fast = { provider: "fake-fast", id: "same/model" };
@@ -38,11 +39,25 @@ test("Implementar del harness viejo pasa a Implementador al leer, sin pisar uno 
 	assert.deepEqual(read({ implement: fast, implementer: deep }), { implementer: deep }, "el Implementador elegido gana y la fila vieja se va");
 });
 
+test("Review local del harness viejo pasa de una vez a todas las filas pr · <lente>, sin pisar las ya elegidas, y recién después se borra", () => {
+	const read = (models: ModelProfile["models"]) => parseProfileCatalog({ version: 1, defaultProfile: null, profiles: [{ name: "P", models }] }).profiles[0]!.models;
+	const lenses = PR_LENSES.map((lens) => `pr.${lens}`);
+	assert.deepEqual(PR_LENS_ROWS.map((row) => row.key), lenses);
+	assert.deepEqual([...PR_LENSES], defaultFlowConfig().steps.find((step) => step.id === "pr")!.lenses.map((lens) => lens.id), "son los lentes de pr del default");
+	assert.deepEqual(read({ reviewLocal: fast, classify: deep }), { ...Object.fromEntries(lenses.map((row) => [row, fast])), classify: deep }, "Review local alimenta a todas");
+	assert.deepEqual(read({ reviewLocal: fast, "pr.security": deep }), Object.fromEntries(lenses.map((row) => [row, row === "pr.security" ? deep : fast])), "la fila ya elegida gana y Review local se va");
+	assert.deepEqual(read({ "pr.security": deep }), { "pr.security": deep }, "sin Review local no se inventa nada");
+	const moved = read({ reviewLocal: fast });
+	assert.deepEqual(read(moved), moved, "leerlo otra vez no cambia nada");
+	delete moved["pr.quality"];
+	assert.equal(read(moved)["pr.quality"], undefined, "vaciar una fila no la vuelve a llenar: la vieja ya no está");
+});
+
 test("persiste el catálogo con permisos privados, en el directorio de siempre", async t => {
 	const agent = await fixture(t);
 	const store = modelProfileStore(agent);
 	assert.deepEqual(await store.readCatalog(), { version: 1, defaultProfile: null, profiles: [] });
-	const catalog = { version: 1 as const, defaultProfile: original.name, profiles: [original, { name: "Revisor", models: { reviewLocal: deep } }] };
+	const catalog = { version: 1 as const, defaultProfile: original.name, profiles: [original, { name: "Revisor", models: { verify: deep } }] };
 	await store.saveCatalog(catalog);
 	assert.deepEqual(await modelProfileStore(agent).readCatalog(), catalog);
 	const file = join(agent, "development-model-profiles", "catalog.json");
