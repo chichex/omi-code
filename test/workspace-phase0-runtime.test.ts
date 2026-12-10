@@ -47,9 +47,11 @@ test("workspace_fase0 real: d en Issues muestra el detalle, Enter corre /omi-flo
 	await writeFile(join(root, "main.txt"), "MAIN_ONLY\n"); git("add", "."); git("-c", "commit.gpgsign=false", "commit", "-m", "main");
 	const main = git("rev-parse", "main"); await writeFile(join(root, "local.txt"), "LOCAL_UNCOMMITTED\n");
 	await writeFile(join(bin, "gh"), `#!${process.execPath}\nconst args = process.argv.slice(2); console.log(JSON.stringify(args[0] === 'issue' ? args[1] === 'list' ? [{number:42,title:'ISSUE_RUNTIME_TRIAGE',url:'https://github.com/test/repo/issues/42',labels:[{name:'bug'}],author:{login:'ada'}}] : {number:42,title:'ISSUE_RUNTIME_TRIAGE',url:'https://github.com/test/repo/issues/42',labels:[{name:'bug'}],body:'Fix the broken filter'} : args[0] === 'run' ? [] : args[0] === 'repo' ? {nameWithOwner:'test/repo',hasIssuesEnabled:false,isFork:false,defaultBranchRef:{name:'main'}} : {currentBranch:null}));\n`, { mode: 0o755 });
-	// Ningún paso de este recorrido le habla al modelo: cualquier pedido es un error.
-	const requests: string[] = [];
+	// Ningún paso de este recorrido le habla al modelo: hablarle es un POST a /v1/chat/completions, como en workspace-main-runtime y en los tests de
+	// runtime de flow. Cualquier otro pedido al servidor se responde 404 y se guarda aparte (método y ruta) para mostrarlo si el test falla.
+	const requests: string[] = [], ignored: string[] = [];
 	const server = createServer((request, response) => {
+		if (request.method !== "POST" || request.url !== "/v1/chat/completions") { ignored.push(`${request.method} ${request.url}`); request.resume(); response.writeHead(404); response.end(); return; }
 		let body = ""; request.on("data", (data: Buffer) => { body += data; });
 		request.on("end", () => { requests.push(body); response.writeHead(500); response.end(); });
 	});
@@ -63,7 +65,7 @@ test("workspace_fase0 real: d en Issues muestra el detalle, Enter corre /omi-flo
 	});
 	const plain = plainTerminal(result.output);
 	assert.equal(result.result, "fin", ptyReport(result)); assert.equal(result.phase, "salida", ptyReport(result)); assert.equal(result.code, 0, ptyReport(result));
-	assert.deepEqual(requests, [], "no se clasificó ni se arrancó nada");
+	assert.deepEqual(requests, [], `no se clasificó ni se arrancó nada (pedidos ignorados, que no son de chat: ${ignored.length ? ignored.join(", ") : "ninguno"})`);
 	await assert.rejects(access(join(home, "repo-worktrees")), "no se creó un worktree");
 	await assert.rejects(access(join(root, ".git/omi/issue-workspaces")), "no se guardó una preparación");
 	assert.equal(git("branch", "--list"), "* main"); assert.equal(git("rev-parse", "main"), main);

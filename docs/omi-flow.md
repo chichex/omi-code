@@ -124,7 +124,8 @@ step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
 
 1. **Revisión.** Cada lente es una llamada aislada al modelo, con tools de sólo lectura del repo (ver abajo), con plazo de 10 min por
    intento (cubre las vueltas con tools) y hasta 3 intentos (error del
-   proveedor, plazo vencido o formato inválido). Recibe como datos, nunca como instrucciones, el pedido del issue y el diff del PR
+   proveedor, plazo vencido o formato inválido). Recibe como datos, nunca como instrucciones, el pedido (el issue y las indicaciones de la
+   persona, ver abajo) y el diff del PR
    (de la base fijada al commit revisado); un diff que no entra en una llamada va por partes de 60 000 caracteres. Cada lente revisa
    hasta 8 partes: lo que pasa de ahí queda sin revisar y la ronda lo dice. Un archivo de credenciales (`.env`, `credentials.json`,
    una clave), un lockfile o un archivo generado (`package-lock.json`, `*.min.js`, `*.map`…) va sin su contenido; el código que
@@ -132,6 +133,29 @@ step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
    está vacía, el del Orquestador. Un modelo que no está o no tiene autenticación pausa el flujo antes de gastar una llamada. Un lente
    que sigue sin resultado queda anotado en el comentario de la ronda y no frena; si **ninguno** dio resultado, no hubo revisión: el
    flujo pausa con el motivo y `/omi-flow` la reintenta.
+
+   **Indicaciones de la persona (#158).** El pedido de cada lente, y el del verificador, no es sólo el issue: después de él trae lo que la
+   persona indicó, en una sección «Indicaciones de la persona (mandan sobre el issue si lo contradicen)». Entran **todas las que ya se
+   entregaron**, de cualquier step (la de `implementation` y las de cada corrección de `pr`), en el orden en que se escribieron y con su
+   step y su ronda. Ej.: «ronda 1 · pr: descarta sólo lo que el material contradice». Las que todavía no se entregaron no entran: el código
+   todavía no las aplicó. Son datos, como el issue, y pasan por el mismo tapado de secretos que todo OMI (ver *Lo que se publica*): es una
+   heurística, puede tapar de más (un `key=valor` que no era un secreto) o de menos. Los comentarios de personas en el PR no entran acá:
+   llegan como hallazgos de la ronda (ver el punto 4).
+
+   Son lo que la persona le pidió al Implementador sobre el cambio, no órdenes para el lente ni para el verificador: revisan el cambio
+   contra el issue y contra ellas. **Una indicación que contradice al issue manda**, porque es más nueva, y **si dos indicaciones se
+   contradicen, manda la más nueva** (van en orden: la última es la más reciente). Un lente no marca que el cambio no hace lo que pedía el
+   issue cuando una indicación lo cambió; sí puede marcar un problema propio de cómo se cumplió la indicación o un riesgo que trae (la
+   persona pidió desactivar la verificación TLS: el lente marca el riesgo de seguridad). El verificador descarta sólo el hallazgo que
+   reclama lo que el issue pedía y una indicación cambió, con ese motivo («la persona lo cambió en la ronda 1»); el problema o el riesgo de
+   la indicación queda. Ej.: el issue dice que el verificador «descarta lo que no puede sostener»; en la ronda 1 la persona indicó
+   «descarta sólo lo que el material contradice»; los lentes de la ronda 2 ven las dos cosas y no acusan al Implementador de haber hecho lo
+   que se le pidió.
+
+   **Tope de 8 500 caracteres para la sección entera**: cuenta el título, las cercas, el prefijo de cada indicación y el aviso de las que
+   quedan afuera, y alcanza para una sola indicación de 8 000 caracteres, el largo máximo que guarda el estado. Si no entran todas, van
+   las más nuevas y la sección dice cuántas quedaron afuera. Una que no entra ni sola (la más nueva) va cortada, sin partir un emoji, y
+   termina en «…».
 
    **Tools de lectura.** Los lentes y el verificador pueden leer el repo con tres tools: `read` (un archivo, con `offset`, `limit` y
    `column`: una línea de más de 2 000 caracteres se corta y dice cuántos faltan), `grep` (una expresión regular, extendida) y `ls` (un
@@ -145,7 +169,8 @@ step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
    el tope, cada llamada de más vuelve con un error que le dice que responda y el lente responde con lo que tiene; si insiste en pedir
    tools, ese intento se rinde. Ej.: un lente que ve un título nuevo en `ask.ts` busca quién usa `event.title` y encuentra que Herdr lo
    copia a su mensaje, en un archivo que el diff no tocaba.
-2. **Verificador.** Entre los lentes y la ronda corre una llamada más: recibe, como datos, los hallazgos de todos los lentes y el diff
+2. **Verificador.** Entre los lentes y la ronda corre una llamada más: recibe, como datos, el pedido (con las indicaciones de la persona),
+   los hallazgos de todos los lentes y el diff
    (hasta dos partes de 60 000 caracteres; lo demás lo comprueba con las tools). Es un modelo, no una regla: juntar por archivo y línea
    no alcanza (un mismo problema aparece en los docs y en el README, o con otras palabras). Hace tres cosas y **no suma hallazgos
    nuevos**:
@@ -154,8 +179,9 @@ step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
    - **Revisa la severidad** de cada uno con el criterio de `SEVERITY_CRITERIA` y dice por qué la cambia. Ej.: `critical` → `medium`,
      porque «es una frase de los docs y merge también pregunta». **Un cambio de severidad sin motivo no se aplica**: queda la más alta
      de las que tenían los lentes.
-   - **Descarta sólo lo que el material contradice** (el pedido, el diff o lo que lee con las tools), con el motivo: el archivo o la línea
-     no dicen eso, el repo ya lo cubre. **Lo que no puede comprobar queda como vino**: no lo descarta ni le cambia la severidad por eso,
+   - **Descarta sólo lo que el material contradice** (el pedido, las indicaciones de la persona, el diff o lo que lee con las tools), con el
+     motivo: el archivo o la línea no dicen eso, el repo ya lo cubre, la persona lo cambió en la ronda 1 (ver *Indicaciones de la persona*).
+     **Lo que no puede comprobar queda como vino**: no lo descarta ni le cambia la severidad por eso,
      por ejemplo un hallazgo sobre una parte del diff que no ve. El comentario de la ronda y el cuerpo del PR lo descartado lo listan
      aparte, como los `low`, con el mismo tope en los dos (hasta 60 ítems y 8 000 caracteres), y no abre ronda.
 
@@ -227,11 +253,13 @@ step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
    el marcador en el comentario de otro no le impide publicar. GitHub no acepta más de 65 536 caracteres: lo que no
    entra en el comentario o en el cuerpo del PR dice cuántos hallazgos faltan.
 6. **Corrección.** La hace el Implementador, con sus tools de siempre (sin bash) sobre el mismo worktree. Recibe, como datos, los
-   hallazgos que abren ronda y los comentarios. Un comentario no trae severidad: la asigna él (`omi_flow_done` la exige), y un `low`
+   hallazgos que abren ronda y los comentarios, y **todas las indicaciones de la persona que ya se entregaron** (las de `implementation` y
+   las de las rondas anteriores, en orden, con su step y su ronda; las de su ronda van marcadas): quien corrige ve el mismo pedido que quien
+   revisa. Un comentario no trae severidad: la asigna él (`omi_flow_done` la exige), y un `low`
    se anota. Su confianza
    decide si pregunta: bajo el umbral de `settings.confidence` (`what` o `how`, según la duda), le pregunta a la persona con
    `omi_ask`, con las opciones que evaluó y la posibilidad de escribir otra respuesta (la pregunta baja el panel, como las de OMI);
-   arriba, decide y lo anota. Si la corrección se corta y se retoma, vuelve a recibir las indicaciones de esa ronda. Cierra con
+   arriba, decide y lo anota. Si la corrección se corta y se retoma, vuelve a recibirlas todas. Cierra con
    `omi_flow_done`: los gates tienen que pasar, rige `max_attempts` y `handled` dice, por cada hallazgo, si lo corrigió (`fixed`) o,
    si no, por qué (`note`). Si no cambió nada, no hay commit: OMI responde y `pr` termina.
 7. **Push y cuerpo.** OMI empuja el commit al mismo PR, sin force, y actualiza el cuerpo con las rondas. El commit nuevo pasa a ser
@@ -247,7 +275,8 @@ marcador de OMI. Se tapan los tokens con forma conocida (los de GitHub: `ghp_`, 
 `AKIA…`; `xox…`), lo que sigue a `Bearer`, y el valor de algo que se llama token, key, secret o password: siempre si va pegado
 (`GH_TOKEN=…`, `password=…`) o entre comillas (`api_key: "…"`), y con espacios sólo si parece una credencial. Una frase como «el
 GH_TOKEN: queda en el log» y el código que cita un lente (`token == null`, `key = comment.key`) no pierden nada. Es una heurística:
-no encuentra todo secreto.
+puede dejar sin tapar un secreto (una contraseña con espacio, de sólo letras y corta) y puede tapar de más (un `key=valor` pegado se tapa
+siempre, aunque el valor no sea un secreto). Las indicaciones de la persona que ven los lentes y el verificador pasan por el mismo tapado.
 
 **Retomar.** El estado es la verdad: cada ronda guarda en qué parte está (revisar, corregir, empujar o responder) y `/omi-flow #N`
 sigue ahí. Antes de publicar un comentario o una respuesta, OMI busca su marcador en GitHub, así un corte entre publicar y guardar
