@@ -1,9 +1,11 @@
 // El verificador de la ronda de `pr` (#150): una llamada entre los lentes y la ronda que recibe los hallazgos de todos y el diff, junta
 // los repetidos (anotando qué lentes los vieron), revisa la severidad de cada uno con SEVERITY_CRITERIA y descarta sólo lo que el
 // material contradice, con el motivo. No suma hallazgos: cada uno que sale viene de uno que entró. Lo que no menciona, o no puede
-// comprobar, queda como lo dieron los lentes. Lógica pura: qué se le pide, cómo se lee su respuesta y cómo se aplica; la llamada vive
+// comprobar, queda como lo dieron los lentes. En la misma llamada clasifica los comentarios de personas que van a entrar en la ronda
+// (#151): `pide`, `pregunta`, `informa` o `aprueba`; el que informa o aprueba no es un hallazgo. Lógica pura: qué se le pide, cómo se lee su respuesta y cómo se aplica; la llamada vive
 // en tui/flow/lens-call.ts.
 import { isSeverity, jsonOf, lensesOf, redact, safePath, SEVERITIES, type RawFinding, type Severity } from "./findings.ts";
+import { isCommentClass, type CommentClass } from "./people.ts";
 import type { Discarded, Finding } from "./state.ts";
 
 /** El id del verificador: su fila de Perfiles es `pr · verificador` (clave `pr.verificador`). */
@@ -15,13 +17,14 @@ export const MAX_VERIFIED = 150;
 export const VERIFIER_TEXT_MAX = 1500;
 
 /** El formato de respuesta que se le pide al verificador. Sólo menciona lo que junta, cambia o descarta: así la respuesta no repite
- * hallazgos y no se corta por el tope de tokens. */
+ * hallazgos y no se corta por el tope de tokens. Los comentarios de personas, en cambio, van todos, cada uno con su clase. */
 export const VERIFIER_REPLY_FORMAT = [
 	"Respondé sólo con un JSON, sin texto antes ni después, con esta forma:",
-	'{"findings":[{"from":["h1","h2"],"severity":"critical|high|medium|low|unknown","text":"el problema, una sola vez, en castellano","path":"ruta relativa del archivo, o null","line":número de línea, o null,"why":"sólo si cambiaste la severidad: por qué, en una frase"}],"discarded":[{"from":["h5"],"reason":"qué lo contradice, en una frase"}]}',
+	'{"findings":[{"from":["h1","h2"],"severity":"critical|high|medium|low|unknown","text":"el problema, una sola vez, en castellano","path":"ruta relativa del archivo, o null","line":número de línea, o null,"why":"sólo si cambiaste la severidad: por qué, en una frase"}],"discarded":[{"from":["h5"],"reason":"qué lo contradice, en una frase"}],"comments":[{"id":"c1","class":"pide|pregunta|informa|aprueba"}]}',
 	"`from` son los ids de los hallazgos que recibiste: cada uno va en un solo ítem, de `findings` o de `discarded`.",
 	"Mencioná sólo lo que juntás, cambiás o descartás: un hallazgo que no mencionás queda como lo dio su lente, así que no lo repitas. Con un solo `from`, `text`, `path` y `line` son opcionales y, si faltan, quedan los del lente; con varios `from`, `text` es obligatorio. Un cambio de severidad sin `why` no se aplica.",
 	'Sin nada que juntar, cambiar ni descartar, {"findings":[],"discarded":[]}.',
+	"`comments` va sólo si recibiste comentarios de personas, y con uno por cada comentario: su `id` (c1, c2…) y su clase. Sin comentarios, no lo pongas. Un comentario que no clasificás entra en la ronda como uno que pide algo.",
 ].join("\n");
 
 /** Un hallazgo que el verificador deja: de cuáles de los que recibió sale (`from`), con su severidad y, si la cambió, por qué (`why`).
@@ -30,7 +33,9 @@ export interface Kept { from: string[]; severity: Severity; text?: string; path?
 /** Uno que descarta, con el motivo. */
 export interface Dropped { from: string[]; reason: string }
 /** Lo que dijo el verificador. */
-export interface Said { kept: Kept[]; dropped: Dropped[] }
+export interface Said { kept: Kept[]; dropped: Dropped[]; classes?: Classified[] }
+/** La clase que le dio a un comentario de una persona (`id`: el que recibió, c1, c2…). */
+export interface Classified { id: string; class: CommentClass }
 export type VerifierReply = ({ ok: true } & Said) | { ok: false; reason: string };
 /** Lo que queda de aplicar la respuesta: los hallazgos de la ronda (sin id: lo pone quien numera), lo descartado y cuántos ítems de la
  * respuesta tocaron algún hallazgo que existe. */
@@ -45,9 +50,9 @@ const ids = (value: unknown): string[] | undefined => Array.isArray(value) && va
 export function parseVerifierReply(raw: string, known?: ReadonlySet<string>): VerifierReply {
 	const body = jsonOf(raw);
 	if (body === undefined) return { ok: false, reason: "la respuesta no es un JSON" };
-	const fields = typeof body === "object" && body !== null ? body as { findings?: unknown; discarded?: unknown } : {};
-	if (!Array.isArray(fields.findings) && !Array.isArray(fields.discarded)) return { ok: false, reason: "la respuesta no cumple el formato del verificador" };
-	const kept: Kept[] = [], dropped: Dropped[] = [];
+	const fields = typeof body === "object" && body !== null ? body as { findings?: unknown; discarded?: unknown; comments?: unknown } : {};
+	if (!Array.isArray(fields.findings) && !Array.isArray(fields.discarded) && !Array.isArray(fields.comments)) return { ok: false, reason: "la respuesta no cumple el formato del verificador" };
+	const kept: Kept[] = [], dropped: Dropped[] = [], classes: Classified[] = [];
 	const listed = (value: unknown): Record<string, unknown>[] => (Array.isArray(value) ? value : []).filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null);
 	for (const item of listed(fields.findings)) {
 		const from = ids(item.from);
@@ -64,12 +69,15 @@ export function parseVerifierReply(raw: string, known?: ReadonlySet<string>): Ve
 		const from = ids(item.from);
 		if (from && text(item.reason)) dropped.push({ from, reason: item.reason });
 	}
+	// Un comentario sin id o con una clase que no es una de las cuatro no se clasificó: entra, como entra el que no menciona.
+	for (const item of listed(fields.comments)) if (text(item.id) && isCommentClass(item.class)) classes.push({ id: item.id, class: item.class });
 	// Con ítems pero ninguno válido, la respuesta no sirve.
-	const given = (Array.isArray(fields.findings) ? fields.findings.length : 0) + (Array.isArray(fields.discarded) ? fields.discarded.length : 0);
-	if (given > 0 && !kept.length && !dropped.length) return { ok: false, reason: "la respuesta no cumple el formato del verificador" };
-	// Ítems sobre ids que no recibió: o se confundió de ronda o inventó. No verificó nada.
-	if (known && (kept.length || dropped.length) && ![...kept, ...dropped].some((item) => item.from.some((id) => known.has(id)))) return { ok: false, reason: "ningún ítem corresponde a un hallazgo que recibió" };
-	return { ok: true, kept, dropped };
+	const count = (value: unknown) => Array.isArray(value) ? value.length : 0, given = count(fields.findings) + count(fields.discarded) + count(fields.comments);
+	if (given > 0 && !kept.length && !dropped.length && !classes.length) return { ok: false, reason: "la respuesta no cumple el formato del verificador" };
+	// Ítems sobre ids que no recibió (hallazgos o comentarios): o se confundió de ronda o inventó. No verificó nada.
+	const mentioned = [...kept, ...dropped].flatMap((item) => item.from).concat(classes.map((item) => item.id));
+	if (known && mentioned.length && !mentioned.some((id) => known.has(id))) return { ok: false, reason: "ningún ítem corresponde a un hallazgo que recibió" };
+	return { ok: true, kept, dropped, ...(classes.length ? { classes } : {}) };
 }
 
 const rank = (severity: Severity) => SEVERITIES.indexOf(severity);

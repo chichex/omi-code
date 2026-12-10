@@ -80,7 +80,9 @@ no existen (`triage`, `plan`, `ship` y los steps propios) se saltean con un avis
   0. Con lentes en `pr`, mira los comentarios de personas con escritura que ninguna ronda trató (los que llegaron después de la
      última, o los que no entraron en ella: una ronda toma hasta 50), antes de pasar el PR a listo y de nuevo antes del PUT. Si
      quedan rondas, el flujo vuelve a `pr` para otra, y `merge` vuelve a preguntar aunque ya tuviera el sí: el commit puede cambiar.
-     Si no quedan, sigue y los anota: los responde en el PR con el motivo.
+     Si no quedan, sigue y los anota: los responde en el PR con el motivo. Antes los clasifica el verificador, en una llamada propia
+     (ver [Comentarios de personas](#rondas-de-pr)): uno que no pide nada («Corregido en `abc1234`») no abre otra ronda ni se
+     responde; queda en los ids procesados y OMI avisa.
   1. Mira el PR. Si ya está mergeado (en GitHub, o por un corte entre el merge y el guardado), el step termina bien y anota el
      commit del merge, sin volver a mergear. Si se cerró sin merge, el flujo termina con ese motivo, sin error. Si avanzó a
      otro HEAD, pausa: OMI mergea sólo el commit que pasó los gates.
@@ -159,11 +161,13 @@ step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
    archivo sin línea se conserva la del lente). Una respuesta vacía es válida: no había nada que juntar, cambiar ni descartar. Con la
    ronda 1 de #149, 9 hallazgos de 5 lentes pasan a 3, ninguno `critical`. Usa el modelo de la fila `pr · verificador` de Perfiles; si está
    vacía, el del Orquestador. Tiene el mismo plazo, los mismos reintentos y el mismo tope de tools que un lente. **Nada que falle en el
-   verificador frena la ronda**: un modelo que no está o no tiene autenticación (se resuelve recién cuando hay hallazgos que verificar),
+   verificador frena la ronda**: un modelo que no está o no tiene autenticación (se resuelve recién cuando hay hallazgos o comentarios de personas que verificar),
    un error del proveedor, el plazo, una respuesta cortada por el tope de tokens o una con ítems que no corresponden a ningún hallazgo.
    La ronda sigue con los hallazgos como los dieron los lentes, y el comentario, el cuerpo del PR y un aviso dicen «sin verificar» y por
-   qué. Sin hallazgos de los lentes no se lo llama. Los comentarios de personas no pasan por él. La ronda guarda hasta 150 hallazgos de
+   qué. Sin hallazgos de los lentes ni comentarios de personas no se lo llama. La ronda guarda hasta 150 hallazgos de
    los lentes, los más graves; si hay más, el comentario dice cuántos quedaron afuera.
+
+   **Clasifica los comentarios de personas** (#151), en la misma llamada. Ver más abajo, en *Comentarios de personas*.
 3. **Hallazgos.** Un formato único: severidad (`critical`, `high`, `medium`, `low` o `unknown`), texto, archivo y línea. Un `low` se
    anota y no abre ronda. El criterio de severidad es el de `src/flow/severity.ts`, el mismo de Claude Review: una frase de la
    documentación o un comentario que describe comportamiento no pasa de `medium`, aunque hable de un merge o de seguridad; el tope no vale
@@ -174,10 +178,32 @@ step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
    (`admin`, `maintain` o `write`): los generales, los que van en líneas del diff y el cuerpo de las reviews. La primera ronda lee
    también los del issue que llegaron después de arrancar el flujo: los de antes son la discusión del pedido. Los de OMI llevan su
    marcador (`<!-- omi-flow:… -->`) en la primera línea y nunca cuentan; tampoco los de alguien sin escritura, los de una app ni los
-   que no piden nada («LGTM», «👍», «dale»). Los ids procesados quedan en el estado: no vuelven a contar.
+   que no piden nada («LGTM», «👍», «dale»: un filtro barato, antes del modelo). Los ids procesados quedan en el estado: no
+   vuelven a contar.
+
+   **Clasificación.** Una respuesta en un hilo cuenta igual que un comentario nuevo, y una que sólo informa («Corregido en `5dd7fe6`:
+   `YES` y `NO` ya no se exportan») no pide nada: abriría una corrección por nada. Por eso cada comentario se clasifica antes de entrar
+   en la ronda. Clasifica **un modelo, no una regla** (una que dijera «empieza con Corregido» dejaría afuera «Corregido, pero falta el
+   test»): el verificador, en la misma llamada que junta y verifica los hallazgos de los lentes y con el modelo de la fila
+   `pr · verificador`. Recibe cada comentario como dato (con los secretos tapados, dónde está y si responde en un hilo) y le pone una clase:
+
+   | Comentario | Clase | Entra en la ronda |
+   |---|---|---|
+   | «falta validar el input» | `pide` un cambio | sí |
+   | «¿y si value es 3?» | `pregunta` | sí |
+   | «Corregido en 5dd7fe6: …» | `informa` | no |
+   | «LGTM» | `aprueba` | no |
+
+   Lo que `informa` o `aprueba` no es un hallazgo: no abre ronda, queda en los ids procesados (no se vuelve a leer), OMI no le contesta
+   (no hay nada que responder) y el comentario de la ronda y el cuerpo del PR lo cuentan en una línea. Ej.: «2 comentarios no piden
+   nada: no entran en la ronda». **Ante la duda, entra**: si no se puede clasificar (el modelo falla, no responde, devuelve una clase
+   que no existe o no menciona el comentario, o le da dos clases distintas), el comentario entra como siempre; es mejor una respuesta
+   de más que un pedido perdido. Si el verificador falla, la ronda dice que va sin verificar y los comentarios entran todos. Con
+   comentarios y sin hallazgos de los lentes, la llamada va sin el diff. Los que llegan durante `merge` se clasifican igual, en una
+   llamada propia.
 5. **Un comentario por ronda** en el PR, con marcador: los hallazgos ya verificados (con los lentes que los vieron y el motivo de un
-   cambio de severidad), lo que quedó anotado, lo que descartó el verificador con su motivo, si la ronda va sin verificar y los lentes sin
-   resultado. Antes de publicar, OMI busca su marcador en sus propios comentarios (los de quien usa `gh`): un corte no lo duplica, y
+   cambio de severidad), lo que quedó anotado, lo que descartó el verificador con su motivo, cuántos comentarios no piden nada, si la ronda va
+   sin verificar y los lentes sin resultado. Antes de publicar, OMI busca su marcador en sus propios comentarios (los de quien usa `gh`): un corte no lo duplica, y
    el marcador en el comentario de otro no le impide publicar. GitHub no acepta más de 65 536 caracteres: lo que no
    entra en el comentario o en el cuerpo del PR dice cuántos hallazgos faltan.
 6. **Corrección.** La hace el Implementador, con sus tools de siempre (sin bash) sobre el mismo worktree. Recibe, como datos, los
@@ -282,7 +308,7 @@ El umbral de confianza del Implementador sale de `settings.confidence` (`what` y
 
 Vive en `<git-common-dir>/omi/flow/<N>.json`, con lock y revisión: un guardado no pisa otro. Guarda el issue, la base fijada,
 el worktree, el step, los gates de base, el commit, las indicaciones, el PR, las rondas de `pr` (el commit revisado, los hallazgos, lo que
-se hizo con cada uno, los lentes que lo vieron, lo que descartó el verificador, los lentes sin resultado y lo ya publicado), los comentarios procesados y el commit del merge. Un flujo que corre en otro OMI vivo no se toma
+se hizo con cada uno, los lentes que lo vieron, lo que descartó el verificador, cuántos comentarios no pedían nada, los lentes sin resultado y lo ya publicado), los comentarios procesados y el commit del merge. Un flujo que corre en otro OMI vivo no se toma
 desde esta sesión.
 
 ## Perfiles

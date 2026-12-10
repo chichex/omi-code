@@ -46,13 +46,15 @@ const DiscardedSchema = Type.Object({
  * `review` (la persona ya dijo que sí y los lentes corren), `found` (hallazgos guardados; falta publicar el comentario y decidir),
  * `fixing` (corrige el Implementador), `fixed` (hay commit; falta empujarlo), `pushed` (falta el cuerpo y las respuestas) y
  * `done`. `skipped`: la persona respondió No a «¿Reviso el PR?». `discarded`: lo que descartó el verificador; `unverified`: por qué
- * el verificador no dio resultado, y los hallazgos van como los dieron los lentes. */
+ * el verificador no dio resultado, y los hallazgos van como los dieron los lentes; `unasked`: cuántos comentarios de personas clasificó
+ * (#151) como que no piden nada (informan o aprueban): no son hallazgos y quedan en `handled`. */
 const RoundSchema = Type.Object({
 	number: Type.Integer({ minimum: 1 }), commit: Sha(),
 	stage: Type.Union([Type.Literal("review"), Type.Literal("found"), Type.Literal("fixing"), Type.Literal("fixed"), Type.Literal("pushed"), Type.Literal("done")]),
 	findings: Type.Array(FindingSchema, { maxItems: 500 }),
 	missing: Type.Array(Type.Object({ lens: Text(80), reason: Text(500) }, { additionalProperties: false }), { maxItems: 50 }),
 	discarded: Type.Optional(Type.Array(DiscardedSchema, { maxItems: 150 })), unverified: Type.Optional(Text(500)),
+	unasked: Type.Optional(Type.Integer({ minimum: 1, maximum: 1000 })),
 	commented: Type.Optional(Type.Literal(true)), skipped: Type.Optional(Type.Literal(true)),
 	fix: Type.Optional(Type.Object({ sha: Sha(), message: Text(300), summary: Text(8000) }, { additionalProperties: false })),
 }, { additionalProperties: false });

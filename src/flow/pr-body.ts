@@ -3,7 +3,7 @@
 // la revisa antes de publicar y puede traer credenciales. Con las rondas de revisión de `pr` (#143), el cuerpo las suma.
 import { opensRound, redact } from "./findings.ts";
 import { cell, code, prose, text } from "./markdown.ts";
-import { discardedList, findingLine, fit, GITHUB_TEXT_LIMIT, publishable } from "./review-comment.ts";
+import { discardedList, findingLine, fit, GITHUB_TEXT_LIMIT, publishable, unaskedLine } from "./review-comment.ts";
 import type { Finding, FlowState, GateRun, Round } from "./state.ts";
 
 export const PR_MARKER = "<!-- omi-flow:pr -->";
@@ -38,6 +38,7 @@ function rounds(state: FlowState, budget: number): string[] {
 				? fit(round.findings.map((finding) => `${findingLine(finding)}${result(finding, round.fix)}`), share - side, more)
 				: [round.skipped ? "Sin revisar." : "Sin hallazgos."]),
 			...(dropped.length ? ["Descartados por el verificador (no abren ronda):", ...discardedList(dropped, side)] : []),
+			...(round.unasked ? [unaskedLine(round.unasked)] : []),
 			...(round.missing.length ? [`Lentes sin resultado: ${[...new Set(round.missing.map((miss) => miss.lens))].map(code).join(", ")}.`] : []),
 			...(round.fix ? [`Corrección: ${code(round.fix.sha.slice(0, 7))} ${text(redact(round.fix.message))}`] : []),
 		];

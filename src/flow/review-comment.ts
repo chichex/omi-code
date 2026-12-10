@@ -53,10 +53,13 @@ export function fit(lines: readonly string[], budget: number, more: (left: numbe
 	}
 	return kept;
 }
+/** Los comentarios de personas que el verificador clasificó como que no piden nada (#151): no entran en la ronda. Ej.: 2 → «2 comentarios no
+ * piden nada: no entran en la ronda.» */
+export const unaskedLine = (count: number): string => count === 1 ? "1 comentario no pide nada: no entra en la ronda." : `${count} comentarios no piden nada: no entran en la ronda.`;
 const listed = (findings: readonly Finding[], budget: number): string[] => fit(findings.map(findingLine), budget, (left) => `- … y ${left} más`, MAX_LISTED);
 
 /** El comentario de una ronda: los hallazgos de todos los lentes (ya verificados: sin repetidos y con qué lentes los vieron) y de las
- * personas, lo que quedó anotado, lo que el verificador descartó y los lentes sin resultado. Si el verificador no dio resultado, lo dice.
+ * personas, lo que quedó anotado, lo que el verificador descartó, cuántos comentarios no piden nada y los lentes sin resultado. Si el verificador no dio resultado, lo dice.
  * Con la última revisión no se corrige nada: lo que se mergea es lo que se revisó. */
 export function roundComment(round: Round, max: number): string {
 	// Cada lista tiene su parte de GITHUB_TEXT_LIMIT: 32 000 + 12 000 + 8 000 + 6 000, más los títulos.
@@ -73,6 +76,7 @@ export function roundComment(round: Round, max: number): string {
 			: ["No hay hallazgos que abran ronda.", ""]),
 		...(noted.length ? ["**Anotados** (no abren ronda):", ...listed(noted, 12_000), ""] : []),
 		...(dropped.length ? ["**Descartados por el verificador** (no abren ronda):", ...discardedList(dropped), ""] : []),
+		...(round.unasked ? [unaskedLine(round.unasked), ""] : []),
 		...(round.missing.length ? ["**Lentes sin resultado** (no frenan la revisión):", ...fit(round.missing.map((miss) => `- ${code(miss.lens)}: ${publishable(miss.reason, 300)}`), 6_000, (left) => `- … y ${left} más`), ""] : []),
 		"<sub>Revisión de OMI Flow, con los lentes de `pr`.</sub>",
 	].join("\n");

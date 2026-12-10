@@ -10,7 +10,7 @@ import { assertBranch, headOf, pushBranch, readCommitDiff, remoteHead } from "..
 import { editBody, issueComments, lineComments, postComment, replyInThread, resolveThread, unreachable, viewer, type RemoteComment } from "../../flow/github-comments.ts";
 import { readPull } from "../../flow/github.ts";
 import { LENS_MAX_PARTS, lensParts, lensSystem, lensUser, verifierDiff, verifierSystem, verifierUser } from "../../flow/lenses.ts";
-import { peopleComments, type Person } from "../../flow/people.ts";
+import { classesOf, commentId, peopleComments, sortByClass, type CommentClass, type Person } from "../../flow/people.ts";
 import { pullRequestBody } from "../../flow/pr-body.ts";
 import { hasMarker, REPLY_MARKER, replyBody, ROUND_MARKER, roundComment } from "../../flow/review-comment.ts";
 import type { Discarded, Finding, FlowState, Round } from "../../flow/state.ts";
@@ -21,7 +21,7 @@ import { resolveSessionProfile, sessionProfileName } from "../../profiles/sessio
 import { canAsk } from "../questions/ask.ts";
 import { ASK_TOOL } from "../questions/tool.ts";
 import { ask } from "./ask.ts";
-import { callLens, callVerifier, lensModel } from "./lens-call.ts";
+import { callLens, callVerifier, lensModel, type VerifierResult } from "./lens-call.ts";
 import { readKit, type ToolKit } from "./lens-tools.ts";
 import { correctionKickoff, FLOW_MESSAGE, IMPLEMENTER_TOOLS } from "./prompts.ts";
 import type { FlowSession } from "./session.ts";
@@ -134,34 +134,51 @@ const asFinding = (person: Person, id: string): Finding => {
 		comment: { key: person.key, kind: person.kind, id: person.id, author: person.author.slice(0, 100), ...(person.thread ? { thread: person.thread } : {}) } };
 };
 
-/** El verificador junta los repetidos de los lentes, revisa la severidad de cada uno y descarta lo que el material contradice (#150).
- * Sin hallazgos no hay nada que verificar. Cualquier fallo del verificador (un modelo que no está o no tiene autenticación, el
- * proveedor, el plazo, una respuesta cortada o sin ningún ítem que corresponda a un hallazgo) deja la ronda con los hallazgos como los
- * dieron los lentes, y lo dice: nunca la frena. Sólo un corte del flujo tira. */
-async function verify(run: Run, round: Round, found: Finding[], parts: readonly string[], profile: ModelProfile | null, tools: ToolKit): Promise<{ findings: Finding[]; discarded: Discarded[]; unverified?: string }> {
+/** La llamada al verificador (#150, #151): el modelo de la fila `pr · verificador` recibe el pedido, los hallazgos de los lentes (si hay), los
+ * comentarios de personas por clasificar (si hay) y el diff. Cualquier fallo (un modelo que no está o no tiene autenticación, el
+ * proveedor, el plazo, una respuesta cortada o sin ningún ítem que corresponda a lo que recibió) vuelve como `reason`; sólo un corte del
+ * flujo tira. */
+async function askVerifier(run: Pick<Run, "session" | "ctx" | "signal">, call: { profile: ModelProfile | null; tools: ToolKit; commit: string; found: readonly Finding[]; people: readonly Person[]; diff: { diff: string; shown: number; total: number }; status: { label: string; detail: string } }): Promise<VerifierResult> {
 	const { session, ctx, signal } = run, state = session.current();
-	if (!found.length) return { findings: found, discarded: [] };
-	const without = (reason: string) => {
-		ctx.ui.notify(`Flujo #${state.issue.number} · el verificador no dio resultado: ${reason}. La ronda sigue con los hallazgos sin verificar.`, "warning");
-		return { findings: found, discarded: [], unverified: reason.slice(0, 500) };
-	};
 	try {
-		const verifier = lensModel(ctx, profile, VERIFIER);
-		session.working(ctx, `verificando ${found.length === 1 ? "el hallazgo" : `los ${found.length} hallazgos`} de los lentes`, `verifico ${found.length === 1 ? "el hallazgo" : `los ${found.length} hallazgos`} de los lentes del PR #${state.pr?.number ?? "?"} (ronda ${round.number} de ${run.max}).`);
-		const { diff, shown } = verifierDiff(parts);
-		const user = verifierUser({ issue: state.issue, base: state.base.commit, commit: round.commit, findings: found, diff, shown, total: parts.length });
-		const result = await callVerifier(ctx, { model: verifier, system: verifierSystem(), user, tools, known: new Set(found.map((finding) => finding.id)) }, signal, session.lens);
-		if (!result.ok) return without(result.reason);
-		const verdict = applyVerdict(found, result);
-		return { findings: numbered(verdict.findings), discarded: verdict.discarded };
+		const verifier = lensModel(ctx, call.profile, VERIFIER);
+		session.working(ctx, call.status.label, call.status.detail);
+		const user = verifierUser({ issue: state.issue, base: state.base.commit, commit: call.commit, findings: call.found, comments: call.people, ...call.diff });
+		const known = new Set([...call.found.map((finding) => finding.id), ...call.people.map((_person, index) => commentId(index))]);
+		return await callVerifier(ctx, { model: verifier, system: verifierSystem(), user, tools: call.tools, known }, signal, session.lens);
 	} catch (error) {
 		signal.throwIfAborted();
-		return without(error instanceof Error ? error.message : String(error));
+		return { ok: false, reason: error instanceof Error ? error.message : String(error) };
 	}
 }
 
+/** Lo que deja el verificador en una ronda: los hallazgos de los lentes ya depurados, lo que descartó y la clase que le dio a cada
+ * comentario de una persona (por su `key`; sin clase, el comentario entra). */
+interface Verified { findings: Finding[]; discarded: Discarded[]; classes: ReadonlyMap<string, CommentClass>; unverified?: string }
+
+/** El verificador junta los repetidos de los lentes, revisa la severidad de cada uno y descarta lo que el material contradice (#150), y en
+ * la misma llamada clasifica los comentarios de personas que van a entrar en la ronda (#151). Sin hallazgos ni comentarios no hay nada
+ * que verificar. Cualquier fallo del verificador deja la ronda con los hallazgos como los dieron los lentes y los comentarios sin
+ * clasificar (entran todos), y lo dice: nunca la frena. Sólo un corte del flujo tira. */
+async function verify(run: Run, round: Round, found: Finding[], people: readonly Person[], parts: readonly string[], profile: ModelProfile | null, tools: ToolKit): Promise<Verified> {
+	const { session, ctx } = run, state = session.current(), same: Verified = { findings: found, discarded: [], classes: new Map() };
+	if (!found.length && !people.length) return same;
+	const items = [found.length ? `${found.length === 1 ? "el hallazgo" : `los ${found.length} hallazgos`} de los lentes` : "", people.length ? `${people.length === 1 ? "el comentario" : `los ${people.length} comentarios`} de personas` : ""].filter(Boolean).join(" y ");
+	// Sin hallazgos de los lentes el diff no va: sólo se clasifican comentarios.
+	const { diff, shown } = found.length ? verifierDiff(parts) : { diff: "", shown: 0 };
+	const result = await askVerifier(run, { profile, tools, commit: round.commit, found, people, diff: { diff, shown, total: parts.length },
+		status: { label: `${found.length ? "verificando" : "clasificando"} ${items}`, detail: `${found.length ? "verifico" : "clasifico"} ${items} del PR #${state.pr?.number ?? "?"} (ronda ${round.number} de ${run.max}).` } });
+	if (!result.ok) {
+		ctx.ui.notify(`Flujo #${state.issue.number} · el verificador no dio resultado: ${result.reason}. La ronda sigue con los hallazgos sin verificar${people.length ? " y los comentarios sin clasificar: entran todos" : ""}.`, "warning");
+		return { ...same, unverified: result.reason.slice(0, 500) };
+	}
+	const verdict = applyVerdict(found, result);
+	return { findings: numbered(verdict.findings), discarded: verdict.discarded, classes: classesOf(people, result.classes ?? []) };
+}
+
 /** Cada lente revisa el diff del commit, el verificador depura sus hallazgos y las personas con escritura aportan sus comentarios:
- * todo queda en la ronda. false: ningún lente dio resultado y el flujo quedó pausado. */
+ * todo queda en la ronda. El verificador clasifica los comentarios en la misma llamada (#151): el que informa o aprueba no es un
+ * hallazgo, queda en `handled` y la ronda lo cuenta. false: ningún lente dio resultado y el flujo quedó pausado. */
 async function review(run: Run, round: Round): Promise<boolean> {
 	const { session, ctx, signal } = run, state = session.current(), pr = state.pr!, git = gitOf(run);
 	session.working(ctx, `revisando el PR con ${run.lenses.length} ${run.lenses.length === 1 ? "lente" : "lentes"}`, `reviso el PR #${pr.number} (ronda ${round.number} de ${run.max}) con ${run.lenses.join(", ")}.`);
@@ -192,10 +209,12 @@ async function review(run: Run, round: Round): Promise<boolean> {
 		...results.flatMap(({ lens, index, result }) => result.ok ? [] : [{ lens, reason: `${all.length > 1 ? `parte ${index + 1} de ${all.length}: ` : ""}${result.reason}`.slice(0, 500) }]),
 	];
 	if (unread) ctx.ui.notify(`Flujo #${state.issue.number} · el diff del PR tiene ${all.length} partes y cada lente revisa hasta ${LENS_MAX_PARTS}: ${unread} quedan sin revisar, y la ronda lo dice.`, "warning");
-	const checked = await verify(run, round, sent, all, profile, tools), lensFindings = checked.findings, asked = people.slice(0, 50);
+	const asked = people.slice(0, 50), checked = await verify(run, round, sent, asked, all, profile, tools), lensFindings = checked.findings;
+	const { enter, quiet } = sortByClass(asked, checked.classes);
 	await session.save((s) => {
 		const open = roundOf(s, round.number);
-		open.findings = [...lensFindings, ...asked.map((person, index) => asFinding(person, `h${lensFindings.length + index + 1}`))]; open.missing = missing.slice(0, 50); open.stage = "found";
+		open.findings = [...lensFindings, ...enter.map((person, index) => asFinding(person, `h${lensFindings.length + index + 1}`))]; open.missing = missing.slice(0, 50); open.stage = "found";
+		if (quiet.length) open.unasked = quiet.length;
 		if (checked.discarded.length) open.discarded = checked.discarded;
 		if (checked.unverified) open.unverified = checked.unverified;
 		s.handled = [...new Set([...s.handled ?? [], ...asked.map((person) => person.key)])].slice(-5000);
@@ -296,16 +315,43 @@ async function close(run: Run, round: Round): Promise<boolean> {
 	return ends;
 }
 
+/** Clasifica comentarios de personas sin una ronda en marcha (los que llegan durante `merge`): una llamada al verificador sólo con ellos,
+ * en el commit que se mergea. Sin resultado, todos entran: ante la duda, entra. */
+async function classifyLate(run: Run, commit: string, people: readonly Person[]): Promise<ReadonlyMap<string, CommentClass>> {
+	const { session, ctx } = run, state = session.current(), many = people.length === 1 ? "el comentario" : `los ${people.length} comentarios`;
+	const failed = (reason: string) => {
+		ctx.ui.notify(`Flujo #${state.issue.number} · el verificador no dio resultado: ${reason}. Los comentarios que llegaron tarde entran sin clasificar.`, "warning");
+		return new Map<string, CommentClass>();
+	};
+	try {
+		const { profile } = resolveSessionProfile(await session.profiles.readCatalog(), sessionProfileName(ctx));
+		const tools = readKit({ runner: session.runner, worktree: state.worktree, commit });
+		const result = await askVerifier(run, { profile, tools, commit, found: [], people, diff: { diff: "", shown: 0, total: 0 }, status: { label: `clasificando ${many} de personas`, detail: `clasifico ${many} de personas que llegaron al PR #${state.pr?.number ?? "?"} durante merge.` } });
+		return result.ok ? classesOf(people, result.classes ?? []) : failed(result.reason);
+	} catch (error) {
+		run.signal.throwIfAborted();
+		return failed(error instanceof Error ? error.message : String(error));
+	} finally { session.working(ctx, undefined); }
+}
+
 /** `merge` mira, antes del PUT, los comentarios de personas con escritura que ninguna ronda trató: los que llegaron después de la
- * última, o los que no entraron en ella (una ronda toma hasta 50). Si quedan rondas, el flujo vuelve a `pr` para otra (true). Si
- * no, `merge` sigue: los comentarios se anotan y se responden. */
+ * última, o los que no entraron en ella (una ronda toma hasta 50). Antes los clasifica el verificador (#151): uno que no pide nada
+ * («Corregido en abc1234») ni abre otra ronda ni se responde; queda en `handled` y se avisa. Si de los demás quedan rondas, el flujo
+ * vuelve a `pr` para otra (true). Si no, `merge` sigue: los comentarios se anotan y se responden. */
 export async function lateComments(session: FlowSession, ctx: ExtensionContext, signal: AbortSignal): Promise<boolean> {
 	const state = session.current(), step = session.config(state).steps.find((item) => item.id === "pr"), last = roundsOf(state).at(-1), pr = state.pr;
 	if (!step || !pr || !last || last.skipped || !omiLenses(step).length) return false;
 	// Como en una ronda, hasta 50 por vez: el estado tiene un tope de hallazgos por ronda. El resto lo ve la próxima mirada.
 	const people = (await peopleComments({ runner: session.runner, signal }, state.mainRoot, state.repo, { pr: pr.number, handled: state.handled ?? [] })).slice(0, 50);
 	if (!people.length) return false;
-	const max = maxRounds(step), many = people.length === 1 ? "un comentario" : `${people.length} comentarios`;
+	const max = maxRounds(step), run: Run = { session, ctx, signal, step, max, lenses: omiLenses(step) };
+	const { enter, quiet } = sortByClass(people, await classifyLate(run, state.commit?.sha ?? last.commit, people));
+	if (quiet.length) {
+		await session.save((s) => { s.handled = [...new Set([...s.handled ?? [], ...quiet.map((person) => person.key)])].slice(-5000); });
+		ctx.ui.notify(`Flujo #${state.issue.number} · ${quiet.length === 1 ? "hay un comentario que no pide nada" : `hay ${quiet.length} comentarios que no piden nada`}: no ${quiet.length === 1 ? "entra" : "entran"} en ninguna ronda y nadie ${quiet.length === 1 ? "lo" : "los"} responde.`, "info");
+	}
+	if (!enter.length) return false;
+	const many = enter.length === 1 ? "un comentario" : `${enter.length} comentarios`;
 	if (roundsOf(state).length < max) {
 		// El sí de merge era para el commit de antes, y la ronda nueva puede cambiarlo: merge vuelve a preguntar.
 		await session.save((s) => { s.step = "pr"; s.stage = "pending"; delete s.approved; });
@@ -315,10 +361,10 @@ export async function lateComments(session: FlowSession, ctx: ExtensionContext, 
 	const why = `no entró en ninguna ronda y no quedan rondas (max_rounds: ${max}): lo que se mergea es lo que se revisó`;
 	await session.save((s) => {
 		const open = roundOf(s, last.number), from = open.findings.length;
-		open.findings.push(...people.map((person, index) => ({ ...asFinding(person, `h${from + index + 1}`), outcome: { fixed: false, note: why } })));
-		s.handled = [...new Set([...s.handled ?? [], ...people.map((person) => person.key)])].slice(-5000);
+		open.findings.push(...enter.map((person, index) => ({ ...asFinding(person, `h${from + index + 1}`), outcome: { fixed: false, note: why } })));
+		s.handled = [...new Set([...s.handled ?? [], ...enter.map((person) => person.key)])].slice(-5000);
 	});
-	await answer({ session, ctx, signal, step, max, lenses: omiLenses(step) }, last);
+	await answer(run, last);
 	ctx.ui.notify(`Flujo #${state.issue.number} · hay ${many} que ninguna ronda trató y no quedan rondas: queda anotado en el PR y merge sigue.`, "warning");
 	return false;
 }
