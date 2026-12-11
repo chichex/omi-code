@@ -17,7 +17,7 @@ import { isDraft, issueTag, readFlowState, updateFlowState, type FlowState } fro
 import { moveOn, stepOf, stepRun } from "../../flow/steps.ts";
 import { terminalSafe } from "../../flow/terminal.ts";
 import { readGit } from "../workspace/data.ts";
-import { CLOSED_ASK, CLOSED_QUESTION, confirm, NO_SCREEN, PAUSED_BY_PERSON } from "./ask.ts";
+import { ASK_NO_SCREEN, CLOSED_ASK, CLOSED_QUESTION, confirm, NO_SCREEN, PAUSED_BY_PERSON } from "./ask.ts";
 import { disambiguation, triage } from "./intake.ts";
 import { FLOW_MESSAGE, implementationKickoff, statusText } from "./prompts.ts";
 import { lateComments } from "./late.ts";
@@ -78,11 +78,12 @@ export async function begin(session: FlowSession, ctx: ExtensionContext, request
 		ctx.ui.notify(`Flujo #${issue.number} · ${issue.title}`, "info");
 		state = await updateFlowState(commonDir, issue.number, undefined, () => ({ ...common, issue, worktree: flowWorktreePath(snapshot.mainRoot, issue.number), branch: flowBranch(issue.number, issue.title) }));
 	} else {
-		// Todavía no hay issue: el pedido queda en el estado provisorio, con el texto tal cual.
-		const draft = issueDraft(request.text, request.title);
+		// Todavía no hay issue: el pedido queda en el estado provisorio, con el texto tal cual. El worktree sale recién con el issue, y de lo que el repo principal tiene sin
+		// commitear sólo se lleva lo que ya estaba ahora: lo que cambie después no es de este pedido.
+		const draft = issueDraft(request.text, request.title), carry = (await changedFiles(git, root)).slice(0, 2000);
 		ctx.ui.notify(`Flujo nuevo · ${draft.title}\nEl issue se crea al terminar disambiguation.`, "info");
 		state = await updateFlowState(commonDir, id, undefined, () => ({
-			...common, issue: { number: 0, title: draft.title, body: draft.request, url: "" }, worktree: "", branch: "",
+			...common, issue: { number: 0, title: draft.title, body: draft.request, url: "" }, worktree: "", branch: "", carry,
 			intake: { source: request.chat ? "chat" as const : "text" as const, request: draft.request, comments: [] },
 		}));
 	}
@@ -91,7 +92,7 @@ export async function begin(session: FlowSession, ctx: ExtensionContext, request
 }
 
 /** Retomar con /omi-flow una pausa que salió de la pregunta de un step es el sí a esa pregunta. */
-const pausedAtQuestion = (state: FlowState) => state.reason === PAUSED_BY_PERSON || state.reason === CLOSED_QUESTION || state.reason === CLOSED_ASK || state.reason?.endsWith(NO_SCREEN) === true;
+const pausedAtQuestion = (state: FlowState) => state.reason === PAUSED_BY_PERSON || state.reason === CLOSED_QUESTION || state.reason === CLOSED_ASK || state.reason?.endsWith(NO_SCREEN) === true || state.reason?.includes(ASK_NO_SCREEN) === true;
 
 /** Retoma un flujo: lo prepara si hace falta, lo toma para este proceso, ata la sesión y lo avanza. Sólo lo llama un
  * /omi-flow de la persona. requested: ese /omi-flow es el sí al step donde sigue; por defecto, sólo si la pausa salió de su
@@ -108,11 +109,12 @@ export async function resume(session: FlowSession, ctx: ExtensionContext, state:
 		return;
 	}
 	const foreign = session.foreignOwner(state, ctx);
-	if (foreign) throw new Error(`El flujo #${state.issue.number} corre en ${foreign}. Seguilo ahí, o cerralo y volvé a /omi-flow #${state.issue.number}.`);
+	if (foreign) throw new Error(`El flujo ${issueTag(state.issue.number)} corre en ${foreign}. Seguilo ahí, o cerralo${isDraft(state) ? "" : ` y volvé a /omi-flow #${state.issue.number}`}.`);
 	session.state = state;
 	// Sin issue todavía no hay worktree: lo prepara `advance` cuando `disambiguation` crea el issue.
 	if (!state.prepared && !isDraft(state)) {
-		try { await prepare(session, ctx, carryFrom); }
+		// Con una lista de archivos del arranque (un pedido que ya pasó por disambiguation y falló al preparar), reintentar los lleva del repo principal igual.
+		try { await prepare(session, ctx, carryFrom ?? (state.carry ? state.mainRoot : undefined)); }
 		catch (error) {
 			await session.save((s) => { s.status = "paused"; s.reason = message(error).slice(0, 4000); delete s.owner; });
 			session.state = undefined;
@@ -129,8 +131,11 @@ export async function resume(session: FlowSession, ctx: ExtensionContext, state:
 async function prepare(session: FlowSession, ctx: ExtensionContext, carryFrom: string | undefined): Promise<void> {
 	const state = session.current(), git = { runner: session.runner, signal: session.controller.signal };
 	const worktree = await ensureWorktree(git, state.mainRoot, { path: state.worktree, branch: state.branch, base: state.base.commit });
-	const carried = carryFrom ? await carryChanges(git, carryFrom, worktree, `omi-flow #${state.issue.number}`) : [];
+	const carried = carryFrom ? await carryChanges(git, carryFrom, worktree, `omi-flow #${state.issue.number}`, state.carry) : [];
+	// Lo que cambió en el repo principal desde que arrancó el pedido no se lleva: se avisa y queda donde está.
+	const left = carryFrom && state.carry ? (await changedFiles(git, carryFrom)).filter((file) => !carried.includes(file)) : [];
 	await session.save((s) => { s.prepared = true; s.worktree = worktree; });
+	if (left.length) ctx.ui.notify(`En el repo principal hay ${left.length === 1 ? "1 archivo sin commitear que no estaba" : `${left.length} archivos sin commitear que no estaban`} cuando arrancó el pedido: no ${left.length === 1 ? "lo" : "los"} llevé al worktree (${terminalSafe(left.slice(0, 10).join(", "))}${left.length > 10 ? "…" : ""}).`, "warning");
 	ctx.ui.notify([`Flujo #${state.issue.number} · worktree ${worktree} · rama ${state.branch}`,
 		carried.length ? `Llevé ${carried.length} ${carried.length === 1 ? "archivo sin commitear" : "archivos sin commitear"} del repo principal al worktree: ${terminalSafe(carried.slice(0, 10).join(", "))}${carried.length > 10 ? "…" : ""}. En el repo principal ya no están; si quedan en el worktree, entran en el commit y el PR del flujo.` : ""].filter(Boolean).join("\n"), carried.length ? "warning" : "info");
 }

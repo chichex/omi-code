@@ -16,7 +16,7 @@ Nada arranca solo: el chat es libre y el agente no tiene una tool para empezar u
 | `/omi-flow #42` | Toma el issue 42. Si ya tiene un flujo, lo retoma. **Enter** en la pestaña Issues hace lo mismo |
 | `/omi-flow https://github.com/<dueño>/<repo>/issues/42` | Lo mismo que `/omi-flow #42`, si el link es del repo de la sesión |
 | `/omi-flow arreglá el login` | Toma ese texto como pedido y arranca. El issue se crea recién al terminar `disambiguation` |
-| `/omi-flow` | Retoma el flujo pausado de la sesión. Sin uno, toma el chat de la sesión como pedido: tus mensajes y las respuestas del modelo |
+| `/omi-flow` | Retoma el flujo pausado de la sesión. Sin uno, toma el chat de la sesión como pedido (tus mensajes y las respuestas del modelo desde el último flujo), **si lo confirmás**: la pregunta muestra el título y el tamaño, porque el chat va entero a un issue de GitHub. Sin pantalla, no arranca |
 | `/omi-flow status` | En qué step está y qué espera. Un pedido que todavía no tiene issue figura como «Flujo nuevo» |
 | `/omi-flow stop` | Pausa el flujo y vuelve al repo principal. `/omi-flow #N` lo retoma; no borra nada. Un pedido que todavía no tenía issue se descarta: no hay con qué retomarlo |
 
@@ -52,10 +52,12 @@ Las preguntas de OMI bajan el panel mientras esperan la respuesta. Con el flujo 
    todo el flujo: un cambio en `main` rige recién en el flujo siguiente.
 2. **Issue.** Con `#N`, lee el issue. Con un texto o con el chat, **todavía no hay issue**: el pedido queda en un estado provisorio
    (`<git-common-dir>/omi/flow/draft-<id>.json`) y `disambiguation` crea el issue al terminar; ahí el estado pasa a `<N>.json`. Si el
-   `.omi/flow.json` o la base fallan, no queda nada creado.
+   `.omi/flow.json` o la base fallan, no queda nada creado. El pedido en texto se guarda **tal cual**, sin recortarle los espacios ni los saltos; con el issue
+   nuevo no puede pasar de 50 000 caracteres (GitHub rechaza un cuerpo de más de 65 536 y OMI le suma su sección).
 3. **Worktree.** Sale con el issue: `<repo>-worktrees/omi-<N>`, en la rama `omi/<N>-<slug>`. Si el repo principal tiene cambios sin
    commitear, los lleva al worktree y avisa. Con un pedido en texto, se crea al terminar `disambiguation`; hasta entonces la sesión
-   sigue en el repo principal.
+   sigue en el repo principal. De lo que el repo principal tiene sin commitear se llevan **sólo los archivos que ya estaban al arrancar el pedido** (el estado los
+   anota): lo que cambia después, mientras `disambiguation` pregunta, no es de este pedido, queda donde está y OMI avisa.
 4. **Sesión.** La sesión queda atada al worktree: `read`, `edit`, `write`, `grep`, `find`, `ls` y `bash` trabajan ahí, y las
    tools de archivos rechazan rutas de afuera, también las absolutas y las que salen por un symlink. La bienvenida, el pie y la
    lateral muestran el flujo y su worktree.
@@ -67,18 +69,24 @@ no existen (`plan`, `ship` y los steps propios) se saltean con un aviso y quedan
 
 - **`disambiguation`.** Corre siempre y no tiene perilla. Pregunta sólo lo que no está claro:
   1. **El pedido.** Es una de tres cosas: el texto de `/omi-flow arreglá X`; el issue de `/omi-flow #N` (su cuerpo, sin la sección de OMI, y sus
-     comentarios); o el chat, con `/omi-flow` sin texto y sin flujo pausado (los mensajes de la persona y las respuestas del modelo de la sesión;
-     OMI lo publica con los secretos tapados y cada mensaje en un bloque de código). Los comentarios del issue cuentan si son de personas con permiso de
-     escritura, con la misma regla que en `pr`: los de OMI y los de apps no. Los que cuentan como pedido no vuelven a entrar como hallazgos en `pr`.
+     comentarios); o el chat, con `/omi-flow` sin texto y sin flujo pausado (los mensajes de la persona y las respuestas del modelo de la sesión **desde la
+     última ancla de un flujo**: lo de un flujo anterior, con el trabajo de su Implementador, no cuenta; OMI lo publica con los secretos tapados y cada mensaje en un
+     bloque de código, hasta 40 000 caracteres: entra siempre el último mensaje de la persona, después los más nuevos, el que no cabe va cortado con su marca
+     «… (+N caracteres)» y el texto dice cuántos quedaron afuera). Los comentarios del issue cuentan si son de personas con permiso de
+     escritura, con la misma regla que en `pr`: los de OMI y los de apps no. Entran los 100 más nuevos y cada uno hasta 4 000 caracteres, con su marca si se corta, y lo
+     que queda afuera se dice a quien lo recibe. Los que entran no vuelven a contar como hallazgos en `pr`. Con un issue, las llamadas reciben también su **título**,
+     delante del cuerpo: puede ser lo único que dice qué se pidió.
   2. **Exploración.** Una llamada aislada con el modelo de la fila **Exploración** de Perfiles lee el repo en la base fijada (`origin/main`) con `read`,
      `grep` y `ls`, las tools de los lentes, y devuelve qué partes toca el pedido. Ej.: «El typo está en `README.md:12`; no hay otro lugar con ese texto».
   3. **Inferencias.** Otra llamada aislada, con el modelo del Orquestador, recibe el pedido y la exploración y devuelve lo que hay que suponer. Cada
      inferencia lleva su tipo (`what`, qué; o `how`, cómo), el texto, la confianza (de 0 a 100) y las opciones que evaluó, la recomendada primero. El prompt
      trae una guía de puntuación: lo que el pedido dice explícitamente vale 100, una convención que el repo ya sigue en todos lados vale más de 90, y algo
-     irreversible o de seguridad baja la confianza del cómo.
+     irreversible o de seguridad baja la confianza del cómo. Una confianza con decimales se redondea hacia abajo (79,6 contra un umbral de 80 pregunta).
   4. **Preguntas.** OMI pregunta las que están **bajo el umbral** (`settings.confidence.what` o `.how`, según el tipo), de a una, con sus opciones y
      «Escribir otra respuesta», como `omi_ask`; **Esc** pausa. Las que están en el umbral o arriba las decide OMI con la recomendada y las anota. Un pedido sin
-     nada bajo el umbral no pregunta; igual anota en la sección lo que decidió OMI.
+     nada bajo el umbral no pregunta; igual anota en la sección lo que decidió OMI. La respuesta lleva, de la opción elegida, lo que implicaba (con un
+     label corto, «Sí», se perdería), tanto en la sección como en lo que reciben los steps que siguen; lo que la persona escribe con sus palabras se guarda con los
+     secretos tapados.
 
      | Con `what: 90` y `how: 60` | Confianza | Resultado |
      |---|---|---|
@@ -92,7 +100,10 @@ no existen (`plan`, `ship` y los steps propios) se saltean con un aviso y quedan
   Las llamadas son **aisladas, no turnos del chat**, con el plazo y los reintentos de un lente (10 min por intento, hasta 3); las preguntas las hace OMI, no el
   modelo. Una que sigue sin resultado (error del proveedor, plazo vencido o formato inválido) pausa el flujo con el motivo, sin crear el issue; `/omi-flow` lo reintenta
   desde donde estaba. Cada parte queda guardada apenas la hay: retomar **no vuelve a explorar, inferir ni preguntar lo que ya se contestó**. Esc en una pregunta pausa sin
-  crear el issue y `/omi-flow`, en la misma sesión, la vuelve a hacer. Sin pantalla (print o RPC), una pregunta pausa el flujo con la pregunta en el motivo.
+  crear el issue y `/omi-flow`, en la misma sesión, la vuelve a hacer. Sin pantalla (print o RPC), una pregunta pausa el flujo con la pregunta en el motivo; retomarlo
+  sigue siendo el sí del arranque, igual que con Esc. **El número del issue creado se guarda en el estado apenas GitHub lo confirma**: si falla algo después (leerlo, guardar el
+  flujo, preparar el worktree), `/omi-flow` sigue con ese issue y no crea otro. `/omi-flow stop` sobre un pedido sin issue lo descarta; si el issue ya se había creado, dice cuál es
+  y `/omi-flow #N` lo toma.
 - **`triage`.** Una llamada aislada, con el modelo del Orquestador, decide «con plan» o «sin plan», con el motivo. Ej.: «Sin plan: es un cambio de una línea en `README.md`».
   Recibe el pedido, los comentarios y las inferencias resueltas. El resultado va a la sección de OMI del issue y al estado. `plan` todavía no existe (Fase 5): con «con plan»
   (o «sin plan») `plan` se saltea y queda anotado, con lo que dijo el triage. Con `auto: false` **corre y muestra el resultado** («Triage: sin plan · es un cambio de una línea.
@@ -165,20 +176,26 @@ Arreglá el typo del README
 _OMI escribe esta sección y la reescribe entera en cada step. El pedido, arriba, no se toca: si lo editás, OMI lo toma como un comentario tuyo._
 
 ### Inferencias
-- **Qué** (75 %): ¿El botón va en el header? → la persona contestó: En el header
-- **Cómo** (75 %): ¿Uso zod o typebox? → OMI decidió: typebox
+- **Qué** (75 %): ¿El botón va en el header? → la persona contestó: En el header (Arriba, junto al logo)
+- **Cómo** (75 %): ¿Uso zod o typebox? → OMI decidió: typebox (Lo que ya usa el repo)
 
 ### Triage
 **Sin plan** · es un cambio de una línea en `README.md`
 <!-- /omi-flow:section -->
 ```
 
-- **El pedido de arriba no se toca**: queda byte a byte, también con lo que la persona escribió después. La sección se **reescribe entera** cada vez, sobre el cuerpo
-  que tiene el issue en ese momento. Un marcador dentro de un bloque de código del pedido no cuenta como el de OMI.
+- **El pedido de arriba no se toca**: queda byte a byte, también con lo que la persona escribió después y aunque termine en un salto (OMI siempre agrega y saca el mismo
+  hueco de dos saltos antes de la sección). La sección se **reescribe entera** cada vez, sobre el cuerpo que tiene el issue en ese momento, leído tal cual (sin sacarle un `\r`);
+  antes de escribir, OMI vuelve a leerlo, y si alguien lo editó mientras tanto arma la sección de nuevo sobre su cuerpo: no lo pisa. Un marcador dentro de un bloque de código del
+  pedido no cuenta como el de OMI, y con un marcador de apertura suelto antes de la sección vale el último antes del cierre: lo que la persona escribió en el medio no se borra.
+  Si el pedido termina dentro de un bloque de código sin cerrar, OMI cierra la cerca antes de su sección y lo dice en el marcador de apertura (`<!-- omi-flow:section fence=``` -->`):
+  esa cerca es de OMI, y el pedido vuelve como estaba. La sección no pasa de unos 12 000 caracteres (lo que no entra de las inferencias lo dice la última línea).
 - **Una edición por fuera cuenta como un comentario.** Si alguien edita el cuerpo fuera de la sección, se detecta comparando el pedido con el que guardó el estado
-  (`intake.request`); quien editó sale de `lastEditedBy` de GraphQL (el campo `editor` del issue). Ej.: la persona agrega «y que funcione en mobile» después del triage:
-  eso entra en la **primera ronda de `pr`** como un comentario suyo (de `edit`, con lo que se agregó o sacó), si tiene permiso de escritura, y OMI lo responde en el issue como a
-  cualquier otro. Si GitHub no dice quién lo editó, no cuenta.
+  (`intake.request`, lo que vieron la exploración y las inferencias: escribir la sección no lo cambia, así una edición mientras `disambiguation` espera una respuesta también se cuenta).
+  Quien editó es el **último editor del cuerpo que no es la cuenta que corre OMI** (`userContentEdits` de GraphQL): OMI también edita el cuerpo, y a veces después de la
+  persona. Ej.: la persona agrega «y que funcione en mobile» después del triage: eso entra en la **primera ronda de `pr`** como un comentario suyo (de `edit`), si tiene
+  permiso de escritura, y OMI lo responde en el issue como a cualquier otro. El comentario dice cómo dice ahora la zona que cambió y cómo decía, con palabras enteras y lo que la
+  rodea. Si GitHub no dice quién lo editó, no cuenta. Se lee el cuerpo aunque el issue ya esté cerrado.
 - Todo lo que se publica pasa por el **tapado de secretos** y por `src/flow/markdown.ts`, como el resto: un `GH_TOKEN=ghp_…` sale tapado y una `@mención` o un link no quedan activos.
 
 ## Rondas de `pr`
@@ -462,8 +479,10 @@ El umbral de confianza sale de `settings.confidence` (`what` y `how`, 80 por def
 
 Vive en `<git-common-dir>/omi/flow/<N>.json`, con lock y revisión: un guardado no pisa otro. Un pedido en texto o del chat todavía no tiene issue mientras corre
 `disambiguation`: su estado es **provisorio**, con un id propio (`draft-<id>.json`, con `issue.number` en 0), y pasa a `<N>.json` (revisión 0) cuando se crea el issue; la sesión lo
-retoma con `/omi-flow`. Si se crea el issue y falla guardar el estado, el motivo dice qué issue quedó y `/omi-flow #N` lo toma desde ahí. Guarda el pedido que tomó
-`disambiguation` (de dónde vino, el texto, los comentarios del issue que cuentan, la exploración y las inferencias con su respuesta), el triage, el issue, la base fijada,
+retoma con `/omi-flow`. El provisorio guarda el número del issue apenas GitHub lo confirma: si falla algo después, `/omi-flow` sigue con ese issue y no crea otro, y pasarlo a `<N>.json`
+es idempotente (un corte entre guardar `<N>.json` y borrar el provisorio no pisa lo que ese flujo ya avanzó). El ancla de la sesión pasa al issue apenas se guarda. Guarda el pedido que tomó
+`disambiguation` (de dónde vino, el texto tal cual, los comentarios del issue que cuentan, la exploración y las inferencias con su respuesta), los archivos que el repo principal
+traía sin commitear al arrancar un pedido sin issue, el triage, el issue, la base fijada,
 el worktree, el step, los gates de base, el commit, las indicaciones, el PR, las rondas de `pr` (el commit revisado, los hallazgos, lo que
 se hizo con cada uno, los lentes que lo vieron, lo que descartó el verificador, los comentarios que no pedían nada, los lentes sin resultado y lo ya publicado), los comentarios procesados, la clase de los que `merge` clasificó y todavía no entraron en una ronda, y el commit del merge. Un flujo que corre en otro OMI vivo no se toma
 desde esta sesión.

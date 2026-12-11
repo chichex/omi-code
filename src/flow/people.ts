@@ -4,11 +4,12 @@
 // su marcador en la primera línea y nunca cuentan, y tampoco los que no piden nada, como «LGTM» o «👍». Los demás se clasifican antes
 // de entrar en la ronda (#151): uno que sólo informa («Corregido en abc1234») no es un hallazgo, y el que clasifica es un modelo.
 import { createHash } from "node:crypto";
-import { canWrite, issueComments, lineComments, reviewBodies, type RemoteComment } from "./github-comments.ts";
+import { canWrite, issueComments, lineComments, reviewBodies, viewer, type RemoteComment } from "./github-comments.ts";
 import { lastEditedBy, readIssue, type GitHub } from "./github.ts";
 import { redact } from "./findings.ts";
 import { sameRequest, splitIssueBody } from "./issue-section.ts";
 import { isOmiBody } from "./review-comment.ts";
+import { terminalSafe } from "./terminal.ts";
 import type { CommentClass, Finding, FlowState } from "./state.ts";
 
 export type { CommentClass };
@@ -113,22 +114,36 @@ export async function issueRequestComments(g: GitHub, root: string, repo: string
 	return withWrite(g, root, repo, (await issueComments(g, root, repo, issue)).flatMap((comment) => candidateOf("issue", comment, none) ?? []));
 }
 
-/** Lo que cambió entre dos versiones de un pedido, para decirlo como un comentario: lo que apareció entre el principio y el final que no cambiaron, y lo que salió. */
+/** Cuánto de lo de alrededor del cambio se muestra de cada lado, en caracteres. */
+const EDIT_CONTEXT = 300;
+/** Lo que rodea `value[from..to]`, sin partir palabras y con «…» donde se corta. */
+function around(value: string, from: number, to: number): string {
+	let left = Math.max(0, from - EDIT_CONTEXT), right = Math.min(value.length, to + EDIT_CONTEXT);
+	while (left > 0 && left < from && !/\s/.test(value[left - 1]!)) left++;
+	while (right < value.length && right > to && !/\s/.test(value[right]!)) right--;
+	return `${left > 0 ? "…" : ""}${value.slice(left, right).trim()}${right < value.length ? "…" : ""}`;
+}
+/** Lo que cambió entre dos versiones de un pedido, para decirlo como un comentario: la zona que cambió (con las palabras enteras: «des» de «desactivar TLS» no se entiende
+ * solo) con lo que la rodea, cómo dice ahora y cómo decía. */
 function editText(before: string, after: string): string {
 	const max = Math.min(before.length, after.length);
 	let start = 0, end = 0;
 	while (start < max && before[start] === after[start]) start++;
 	while (end < max - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
-	const added = after.slice(start, after.length - end).trim(), removed = before.slice(start, before.length - end).trim();
-	return added ? `Editó el pedido del issue y ahora dice: ${added}${removed ? `\n(antes decía: ${removed})` : ""}` : `Editó el pedido del issue y sacó: ${removed || "un cambio de formato"}`;
+	while (start > 0 && !/\s/.test(after[start - 1]!)) start--;
+	let afterEnd = after.length - end, beforeEnd = before.length - end;
+	while (afterEnd < after.length && !/\s/.test(after[afterEnd]!)) { afterEnd++; beforeEnd++; }
+	return `Editó el pedido del issue.\nAhora dice: «${around(after, start, afterEnd)}»\nAntes decía: «${around(before, start, beforeEnd)}»`;
 }
 /** Si alguien editó el pedido del issue por fuera de la sección de OMI después de `disambiguation` (el pedido de ahora no es el que guardó el estado, `saved`), eso
- * cuenta como un comentario suyo: de `lastEditedBy` (GraphQL), que después pasa por el permiso como cualquier autor. Sin saber quién lo editó, no cuenta. */
+ * cuenta como un comentario suyo, que después pasa por el permiso como cualquier autor. Quien lo editó es el último editor del cuerpo que no es la cuenta que corre OMI: OMI
+ * también lo edita (su sección) y a veces después de la persona (`userContentEdits` de GraphQL). Sin saber quién fue, no cuenta. El cuerpo se lee aunque el issue ya esté cerrado:
+ * eso no frena la ronda. */
 export async function issueEdit(g: GitHub, root: string, repo: string, issue: number, saved: string): Promise<Person | undefined> {
-	const now = splitIssueBody((await readIssue(g, root, repo, issue)).body).request;
+	const now = terminalSafe(splitIssueBody((await readIssue(g, root, repo, issue, { closed: true })).body).request);
 	if (sameRequest(now, saved)) return undefined;
-	const author = await lastEditedBy(g, root, repo, issue);
-	return author ? { key: `edit:${createHash("sha256").update(now.trimEnd()).digest("hex").slice(0, 12)}`, kind: "edit", id: 1, author, text: editText(saved, now) } : undefined;
+	const author = await lastEditedBy(g, root, repo, issue, await viewer(g, root));
+	return author ? { key: `edit:${createHash("sha256").update(now.trimEnd()).digest("hex").slice(0, 12)}`, kind: "edit", id: 1, author, text: editText(terminalSafe(saved), now) } : undefined;
 }
 
 /** `issue`: el issue del flujo y desde cuándo cuentan sus comentarios (cuando arrancó el flujo), sólo en la primera ronda. Con `request` (el pedido que

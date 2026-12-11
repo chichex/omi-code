@@ -5,19 +5,19 @@
 // lens-call.ts, con su plazo y sus reintentos; las preguntas las hace OMI, no el modelo. El estado guarda cada parte apenas la tiene: retomar no repite nada.
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { FlowConfig, FlowStep } from "../../flow/config.ts";
-import { decide, exploreSystem, exploreUser, inferSystem, inferUser, parseExploration, parseInferences } from "../../flow/disambiguation.ts";
+import { decide, exploreSystem, exploreUser, inferSystem, inferUser, parseExploration, parseInferences, personResolution, type IssueRef } from "../../flow/disambiguation.ts";
 import { flowBranch, flowWorktreePath } from "../../flow/git.ts";
 import { createIssue, editIssueBody, readIssue } from "../../flow/github.ts";
 import { sectionBlock, splitIssueBody, withSection } from "../../flow/issue-section.ts";
+import { cutMarked } from "../../flow/lenses.ts";
 import { issueRequestComments, markHandled } from "../../flow/people.ts";
-import { isDraft, issueTag, type Inference } from "../../flow/state.ts";
-import { terminalSafe } from "../../flow/terminal.ts";
+import { isDraft, issueTag, type FlowState, type Inference } from "../../flow/state.ts";
 import { parseTriage, triageSystem, triageText, triageUser } from "../../flow/triage.ts";
 import { EXPLORER_ROW, type ProfileRowDef } from "../../profiles/catalog.ts";
 import { resolveSessionProfile, sessionProfileName } from "../../profiles/session.ts";
 import { askQuestions, canAsk } from "../questions/ask.ts";
 import { FREE_TEXT_LABEL, type QuestionBatch } from "../questions/batch.ts";
-import { CLOSED_ASK, confirm } from "./ask.ts";
+import { ASK_NO_SCREEN, CLOSED_ASK, confirm } from "./ask.ts";
 import { callModel, rowModel, type Done } from "./lens-call.ts";
 import { readKit, type ToolKit } from "./lens-tools.ts";
 import type { FlowSession } from "./session.ts";
@@ -38,16 +38,25 @@ async function modelCall<T>(session: FlowSession, ctx: ExtensionContext, signal:
 	} finally { session.working(ctx, undefined); }
 }
 
-/** El pedido de un issue: su cuerpo sin la sección de OMI y los comentarios de personas con escritura (con la misma regla que en `pr`). Esos comentarios ya cuentan
+/** El issue del pedido para las llamadas: su número y, si el pedido es el issue, su título (puede ser lo único que dice qué se pidió). */
+const issueRef = (state: FlowState): IssueRef => ({ number: state.issue.number || undefined, title: state.intake?.source === "issue" ? state.issue.title : undefined });
+
+/** Cuántos comentarios del issue guarda el estado, como mucho (los más nuevos), y cuánto de cada uno: lo que pasa se corta con su marca, así lo que ven los steps
+ * es lo que quedó guardado y lo que queda afuera se dice. */
+const MAX_COMMENTS = 100, COMMENT_STORED = 4_000;
+/** El pedido de un issue: su cuerpo sin la sección de OMI y los comentarios de personas con escritura (con la misma regla que en `pr`). Los que se guardan ya cuentan
  * como parte del pedido: la primera ronda de `pr` no los vuelve a leer. */
 async function gather(session: FlowSession, signal: AbortSignal): Promise<void> {
 	const state = session.current(), gh = { runner: session.runner, signal };
 	const issue = await readIssue(gh, state.mainRoot, state.repo, state.issue.number);
-	const comments = await issueRequestComments(gh, state.mainRoot, state.repo, issue.number), request = splitIssueBody(issue.body).request;
+	const all = await issueRequestComments(gh, state.mainRoot, state.repo, issue.number), kept = all.slice(-MAX_COMMENTS), request = splitIssueBody(issue.body).request;
 	await session.save((s) => {
 		s.issue = { ...s.issue, title: issue.title, body: request, url: issue.url };
-		s.intake = { source: "issue", request, comments: comments.slice(0, 100).map((comment) => ({ id: comment.id, author: comment.author.slice(0, 100), text: comment.text.slice(0, 20000) })) };
-		markHandled(s, comments);
+		s.intake = {
+			source: "issue", request, comments: kept.map((comment) => ({ id: comment.id, author: comment.author.slice(0, 100), text: cutMarked(comment.text, COMMENT_STORED, comment.cut) })),
+			...(all.length > kept.length ? { omitted: all.length - kept.length } : {}),
+		};
+		markHandled(s, kept);
 	});
 }
 
@@ -62,63 +71,84 @@ function batchOf(inference: Inference, confidence: FlowConfig["confidence"], pos
 	}] };
 }
 
-/** Le pregunta una inferencia a la persona, de a una. Sin pantalla (print o RPC) o con Esc, el flujo pausa y devuelve false; la pregunta se vuelve a hacer al retomar. */
+/** Le pregunta una inferencia a la persona, de a una. Sin pantalla (print o RPC) o con Esc, el flujo pausa y devuelve false; la pregunta se vuelve a hacer al retomar,
+ * y retomar con /omi-flow es el sí del arranque, igual que con Esc. */
 async function askInference(session: FlowSession, ctx: ExtensionContext, signal: AbortSignal, inference: Inference, position: string): Promise<boolean> {
 	if (!canAsk(ctx)) {
-		await session.pause(ctx, `disambiguation tiene una pregunta para vos y esta sesión no tiene pantalla para hacerla: «${inference.text}» (opciones: ${inference.options.map((option) => option.label).join(" · ")}). Retomá el flujo con /omi-flow desde la TUI.`);
+		await session.pause(ctx, `disambiguation ${ASK_NO_SCREEN}: «${inference.text}» (opciones: ${inference.options.map((option) => option.label).join(" · ")}). Retomá el flujo con /omi-flow desde la TUI.`);
 		return false;
 	}
 	const batch = batchOf(inference, session.config().confidence, position);
 	const result = await session.withoutPanel(ctx, () => askQuestions(ctx, batch, { signal }), true);
 	signal.throwIfAborted();
-	const answer = result.status === "answered" ? result.answers[0] : undefined, choice = answer?.text?.trim() || answer?.options[0];
-	if (!choice) { await session.pause(ctx, CLOSED_ASK); return false; }
-	await session.save((s) => { const item = s.intake?.inferences?.find((one) => one.id === inference.id); if (item) item.resolution = { by: "person", choice: choice.slice(0, 4000) }; });
+	// Lo que escribe la persona se guarda con los secretos tapados: de acá le llega a los modelos de los steps que siguen.
+	const resolution = result.status === "answered" && result.answers[0] ? personResolution(inference, result.answers[0]) : undefined;
+	if (!resolution) { await session.pause(ctx, CLOSED_ASK); return false; }
+	await session.save((s) => { const item = s.intake?.inferences?.find((one) => one.id === inference.id); if (item) item.resolution = resolution; });
 	return true;
 }
 
-/** Reescribe la sección de OMI del issue sobre el cuerpo que tiene ahora, leído tal cual (sin controles sacados): lo de afuera no se toca. Devuelve el cuerpo nuevo. */
+/** GitHub rechaza un cuerpo de más de 65 536 caracteres. */
+const BODY_MAX = 65_000;
+/** Reescribe la sección de OMI del issue sobre el cuerpo que tiene ahora, leído tal cual (sin controles sacados): lo de afuera no se toca. Antes de escribir vuelve a leer: si
+ * alguien editó el issue mientras tanto, arma la sección de nuevo sobre su cuerpo y no lo pisa (queda una ventana mínima entre esa lectura y la escritura: GitHub no deja
+ * escribir condicionado a la versión). Devuelve el cuerpo escrito. */
 async function writeSection(session: FlowSession, signal: AbortSignal, block: string): Promise<string> {
-	const state = session.current(), gh = { runner: session.runner, signal };
-	const issue = await readIssue(gh, state.mainRoot, state.repo, state.issue.number, true), body = withSection(issue.body, block);
-	if (body !== issue.body) await editIssueBody(gh, state.mainRoot, state.repo, issue.number, body);
-	return body;
+	const state = session.current(), gh = { runner: session.runner, signal }, number = state.issue.number;
+	for (let attempt = 1; ; attempt++) {
+		const issue = await readIssue(gh, state.mainRoot, state.repo, number, { raw: true }), body = withSection(issue.body, block);
+		if (body.length > BODY_MAX) throw new Error(`El cuerpo del issue #${number} no tiene lugar para la sección de OMI: GitHub no acepta más de 65 536 caracteres.`);
+		if (body === issue.body) return body;
+		if ((await readIssue(gh, state.mainRoot, state.repo, number, { raw: true })).body === issue.body) { await editIssueBody(gh, state.mainRoot, state.repo, number, body); return body; }
+		if (attempt >= 3) throw new Error(`El issue #${number} sigue cambiando mientras OMI escribe su sección: no lo pisé. /omi-flow lo reintenta.`);
+	}
 }
 
-/** Al terminar: crea el issue con el pedido arriba, tal cual, y la sección de OMI (si el pedido no era un issue) o actualiza su sección (si lo era). Lo de
- * arriba no se toca. Después de crearlo el estado provisorio pasa a `<N>.json`; si eso falla, el motivo dice qué issue quedó creado. */
+/** Al terminar: crea el issue con el pedido arriba, tal cual, y la sección de OMI (si el pedido no era un issue) o actualiza su sección (si lo era). Lo de arriba no
+ * se toca. El número del issue creado se guarda en el estado provisorio apenas GitHub lo confirma: si falla algo después (leerlo, guardar el flujo), `/omi-flow` sigue
+ * con ese issue y no crea otro. */
 async function publish(session: FlowSession, ctx: ExtensionContext, signal: AbortSignal): Promise<void> {
 	const state = session.current(), gh = { runner: session.runner, signal }, block = sectionBlock(state);
 	if (!isDraft(state)) {
-		const body = await writeSection(session, signal, block);
-		// Como lo lee el resto (sin controles): es lo que compara la primera ronda de `pr` para ver si alguien editó el pedido.
-		await session.save((s) => { if (s.intake) { s.intake.request = terminalSafe(splitIssueBody(body).request); s.intake.published = true; } });
+		await writeSection(session, signal, block);
+		// `intake.request` sigue siendo el pedido que vieron las llamadas: si alguien lo editó mientras tanto, la primera ronda de `pr` lo cuenta como un comentario suyo.
+		await session.save((s) => { if (s.intake) s.intake.published = true; });
 		ctx.ui.notify(`Flujo ${issueTag(state.issue.number)} · actualicé la sección de OMI del issue.`, "info");
 		return;
 	}
-	const created = await createIssue(gh, state.mainRoot, state.repo, { title: state.issue.title, body: withSection(state.intake?.request ?? state.issue.body, block) });
-	const request = splitIssueBody(created.body).request;
+	const intake = state.intake;
+	if (!intake) throw new Error("disambiguation necesita el pedido que toma el flujo");
+	let created = intake.created;
+	if (!created) {
+		const made = created = await createIssue(gh, state.mainRoot, state.repo, { title: state.issue.title, body: withSection(intake.request, block) });
+		try { await session.save((s) => { if (s.intake) s.intake.created = made; }); }
+		catch (error) { throw new Error(`Se creó el issue ${issueTag(made.number)} (${made.url}) pero no se pudo guardar el flujo: ${message(error)}\n/omi-flow stop suelta este pedido y /omi-flow #${made.number} toma el issue.`, { cause: error }); }
+	}
+	const { number, url } = created;
 	try {
+		const issue = await readIssue(gh, state.mainRoot, state.repo, number);
 		await session.promote((s) => {
-			s.issue = { number: created.number, title: created.title, body: request, url: created.url };
-			s.worktree = flowWorktreePath(s.mainRoot, created.number); s.branch = flowBranch(created.number, created.title);
-			if (s.intake) { s.intake.request = request; s.intake.published = true; }
+			// El pedido que guarda el estado es el que escribió la persona, no lo que GitHub devuelve: el issue lo lleva byte a byte.
+			s.issue = { number, title: issue.title, body: intake.request, url: issue.url };
+			s.worktree = flowWorktreePath(s.mainRoot, number); s.branch = flowBranch(number, issue.title);
+			if (s.intake) { delete s.intake.created; s.intake.published = true; }
 		});
 	} catch (error) {
-		throw new Error(`Se creó el issue ${issueTag(created.number)} (${created.url}) pero no se pudo guardar el flujo: ${message(error)}\n/omi-flow #${created.number} lo toma desde el issue.`, { cause: error });
+		if (signal.aborted) throw error;
+		throw new Error(`Se creó el issue ${issueTag(number)} (${url}) pero no se pudo terminar de guardar el flujo: ${message(error)}\n/omi-flow lo retoma con ese issue y no crea otro.`, { cause: error });
 	}
-	ctx.ui.notify(`Flujo ${issueTag(created.number)} · issue creado: ${created.url}`, "info");
+	ctx.ui.notify(`Flujo ${issueTag(number)} · issue creado: ${url}`, "info");
 }
 
 /** `disambiguation`. true: el step terminó (el issue está creado o actualizado); false: el flujo quedó pausado. */
 export async function disambiguation(session: FlowSession, ctx: ExtensionContext, signal: AbortSignal): Promise<boolean> {
 	if (!session.current().intake) await gather(session, signal);
-	const first = session.current(), number = first.issue.number || undefined;
+	const first = session.current();
 	if (first.intake?.published) return true;
 	if (first.intake?.exploration === undefined) {
 		const exploration = await modelCall(session, ctx, signal, {
 			what: "exploración", label: "explorando el repo", detail: "exploro el repo en la base fijada para ver qué partes toca el pedido.", row: EXPLORER_ROW,
-			system: exploreSystem(), user: exploreUser(first.intake!, number), tools: readKit({ runner: session.runner, worktree: first.mainRoot, commit: first.base.commit }), parse: parseExploration,
+			system: exploreSystem(), user: exploreUser(first.intake!, issueRef(first)), tools: readKit({ runner: session.runner, worktree: first.mainRoot, commit: first.base.commit }), parse: parseExploration,
 		});
 		await session.save((s) => { if (s.intake) s.intake.exploration = exploration; });
 	}
@@ -126,7 +156,7 @@ export async function disambiguation(session: FlowSession, ctx: ExtensionContext
 	if (!explored.intake?.inferences) {
 		const found = await modelCall(session, ctx, signal, {
 			what: "inferencias", label: "sacando lo que hay que suponer del pedido", detail: "saco lo que hay que suponer para hacer el pedido.",
-			system: inferSystem(), user: inferUser(explored.intake!, explored.intake!.exploration ?? "", number),
+			system: inferSystem(), user: inferUser(explored.intake!, explored.intake!.exploration ?? "", issueRef(explored)),
 			parse: (raw) => { const reply = parseInferences(raw); return reply.ok ? { ok: true, value: reply.inferences } : reply; },
 		});
 		const decided = decide(found, session.config(explored).confidence);
@@ -154,7 +184,7 @@ export async function triage(session: FlowSession, ctx: ExtensionContext, step: 
 	if (!first.triage) {
 		const decided = await modelCall(session, ctx, signal, {
 			what: "triage", label: "decidiendo si hace falta un plan", detail: "decido si el pedido necesita un plan.",
-			system: triageSystem(), user: triageUser(intake, first.issue.number), parse: (raw) => { const reply = parseTriage(raw); return reply.ok ? { ok: true, value: { plan: reply.plan, reason: reply.reason } } : reply; },
+			system: triageSystem(), user: triageUser(intake, issueRef(first)), parse: (raw) => { const reply = parseTriage(raw); return reply.ok ? { ok: true, value: { plan: reply.plan, reason: reply.reason } } : reply; },
 		});
 		await session.save((s) => { s.triage = decided; });
 	}

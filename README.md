@@ -303,7 +303,7 @@ para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual
 |---|---|
 | `/omi-flow #42` | Toma el issue 42. Si ya tiene un flujo, lo retoma. Enter en Issues hace lo mismo. También vale el link del issue |
 | `/omi-flow arreglá el login` | Toma ese texto como pedido y arranca. El issue se crea recién al terminar `disambiguation` |
-| `/omi-flow` | Retoma el flujo pausado de la sesión; sin uno, toma el chat de la sesión (tus mensajes y las respuestas del modelo) como pedido |
+| `/omi-flow` | Retoma el flujo pausado de la sesión; sin uno, toma el chat de la sesión (tus mensajes y las respuestas del modelo desde el último flujo) como pedido, si lo confirmás: va entero a un issue |
 | `/omi-flow status` | En qué step está y qué espera |
 | `/omi-flow stop` | Pausa el flujo y vuelve al repo principal. Se retoma con `/omi-flow #N`; no borra nada (un pedido que todavía no tenía issue se descarta) |
 
@@ -317,8 +317,8 @@ para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual
 - **`triage`.** Una llamada aislada con el modelo del Orquestador decide «con plan» o «sin plan», con el motivo. Va a la sección de OMI del issue y al estado. Con
   `auto: false` muestra el resultado y pregunta («¿Sigo sin plan?»); **No** pausa. `plan` todavía no existe: con «con plan» se saltea y queda anotado.
 - **La sección de OMI del issue.** Va al final del cuerpo, entre marcadores, con cada inferencia y lo que contestó la persona o decidió OMI, y el triage. Se reescribe entera cada
-  vez; el pedido de arriba no se toca. Si alguien edita el pedido por fuera de la sección, cuenta como un comentario suyo (con su permiso) en la primera ronda de `pr`. Todo lo
-  que se publica sale con los secretos tapados y sin nada activo. Los steps que siguen reciben el pedido, los comentarios y las inferencias resueltas.
+  vez; el pedido de arriba no se toca. Si alguien edita el pedido por fuera de la sección, cuenta como un comentario suyo (el último editor que no es la cuenta de OMI, con su permiso) en la primera ronda de `pr`. El
+  pedido se guarda tal cual, sin recortarlo. Todo lo que se publica sale con los secretos tapados y sin nada activo. Los steps que siguen reciben el pedido, los comentarios y las inferencias resueltas.
 - **Worktree.** Se crea con el issue (con un pedido en texto, al terminar `disambiguation`) y sale de `origin/main` después de un `fetch`, en `<repo>-worktrees/omi-<N>` con la rama `omi/<N>-<slug>`. Si el repo principal tiene
   cambios sin commitear, los lleva al worktree y avisa. Mientras dura el flujo, `read`, `edit`, `write`, `grep`, `find`, `ls` y `bash` trabajan ahí y las
   tools de archivos rechazan rutas de afuera, también las absolutas. Al terminar, la sesión vuelve al repo principal y, si el PR se mergeó o se cerró,

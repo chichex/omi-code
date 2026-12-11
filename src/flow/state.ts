@@ -33,15 +33,18 @@ export const MAX_INFERENCES = 12;
 const InferenceSchema = Type.Object({
 	id: Text(16), kind: Type.Union([Type.Literal("what"), Type.Literal("how")]), text: Text(1000), confidence: Type.Integer({ minimum: 0, maximum: 100 }),
 	options: Type.Array(Type.Object({ label: Text(200), description: Text(600) }, { additionalProperties: false }), { minItems: 1, maxItems: 4 }),
-	resolution: Type.Optional(Type.Object({ by: Type.Union([Type.Literal("person"), Type.Literal("omi")]), choice: Text(4000) }, { additionalProperties: false })),
+	// `description`: lo que implicaba la opción elegida (con un label corto, «Sí», sin esto se pierde); una respuesta escrita por la persona no la tiene.
+	resolution: Type.Optional(Type.Object({ by: Type.Union([Type.Literal("person"), Type.Literal("omi")]), choice: Text(4000), description: Type.Optional(Text(600)) }, { additionalProperties: false })),
 }, { additionalProperties: false });
 export type Inference = Static<typeof InferenceSchema>;
 /** El pedido que tomó `disambiguation` y lo que sacó de él: de dónde vino (`source`), el pedido tal cual (para un issue, su cuerpo sin la sección de OMI),
  * los comentarios del issue de personas con escritura que cuentan como parte del pedido, lo que devolvió la exploración, las inferencias y si
- * ya se publicó la sección de OMI en el issue. */
+ * ya se publicó la sección de OMI en el issue. `omitted`: cuántos comentarios más antiguos del issue no entraron en `comments` (guarda los 100 más nuevos).
+ * `created`: el issue que ya creó `gh` para un pedido sin issue, guardado apenas GitHub lo confirma: retomar lo reusa y no crea otro. */
 const IntakeSchema = Type.Object({
 	source: Type.Union([Type.Literal("text"), Type.Literal("issue"), Type.Literal("chat")]), request: Text(200000),
 	comments: Type.Array(Type.Object({ id: Type.Integer({ minimum: 1 }), author: Text(100), text: Text(20000) }, { additionalProperties: false }), { maxItems: 100 }),
+	omitted: Type.Optional(Type.Integer({ minimum: 1 })), created: Type.Optional(Type.Object({ number: Type.Integer({ minimum: 1 }), url: Text(2048) }, { additionalProperties: false })),
 	exploration: Type.Optional(Text(20000)), inferences: Type.Optional(Type.Array(InferenceSchema, { maxItems: MAX_INFERENCES })), published: Type.Optional(Type.Literal(true)),
 }, { additionalProperties: false });
 export type Intake = Static<typeof IntakeSchema>;
@@ -98,6 +101,8 @@ const StateSchema = Type.Object({
 	issue: Type.Object({ number: Type.Integer({ minimum: 0 }), title: Text(2000), body: Text(200000), url: Text(2048) }, { additionalProperties: false }),
 	/** Lo que sacó `disambiguation` del pedido (ver `IntakeSchema`) y lo que decidió `triage`. */
 	intake: Type.Optional(IntakeSchema), triage: Type.Optional(TriageSchema),
+	/** Los archivos que el repo principal tenía sin commitear cuando arrancó un pedido sin issue: son los únicos que se llevan al worktree, que sale recién con el issue. */
+	carry: Type.Optional(Type.Array(Text(4096), { maxItems: 2000 })),
 	/** El commit de origin/main fijado al arrancar: base del worktree y de donde se leyó `.omi/flow.json`. */
 	base: Type.Object({ commit: Sha() }, { additionalProperties: false }),
 	/** El `.omi/flow.json` de la base, tal cual; null: no había y vale el default. */
@@ -257,7 +262,10 @@ export async function removeFlowDraft(commonDir: string, id: string): Promise<vo
  * Si el archivo del issue ya existe no se pisa. Con un corte en el medio quedan los dos, y el del issue es el que vale. */
 export async function promoteFlowState(commonDir: string, draft: FlowState, next: FlowState): Promise<FlowState> {
 	if (!isDraft(draft) || isDraft(next) || next.id !== draft.id || next.revision !== 0) throw new Error("Un flujo provisorio pasa a su issue con la misma identidad y la revisión en 0");
-	const saved = await updateFlowState(commonDir, next.issue.number, undefined, () => next);
+	// Un corte entre guardar `<N>.json` y borrar el provisorio dejó los dos: retomar termina de pasarlo, sin pisar lo que ese flujo ya avanzó.
+	const existing = await readFlowState(commonDir, next.issue.number);
+	if (existing && existing.id !== draft.id) throw new Error(`El issue #${next.issue.number} ya tiene otro flujo`);
+	const saved = existing ?? await updateFlowState(commonDir, next.issue.number, undefined, () => next);
 	await removeFlowDraft(commonDir, draft.id);
 	return saved;
 }

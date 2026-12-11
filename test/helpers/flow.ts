@@ -30,6 +30,9 @@ export const flowFile = (implementation: Record<string, unknown> = {}, pr: Recor
 export const check = (name: string, conclusion?: string, startedAt = "2026-12-09T12:00:00Z") =>
 	({ __typename: "CheckRun", name, workflowName: "CI", status: conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion: conclusion ?? "", startedAt });
 
+/** Alguien editó el cuerpo del issue: queda como la edición más nueva. */
+export const editedBy = (world: FlowWorld, number: number, login: string): void => { world.editors.set(number, [login, ...(world.editors.get(number) ?? [])]); };
+
 /** Un modelo falso: lo que `ctx.model` y el registro devuelven. */
 export const MODEL = { provider: "fake", id: "orquestador", api: "openai-completions", reasoning: false, maxTokens: 4096, contextWindow: 100000 };
 /** Un comentario de GitHub. kind: general del PR (`pr`), del issue (`issue`), en una línea del diff (`line`, con `path`, `line` y, si
@@ -55,7 +58,7 @@ export interface Pull { number: number; head: string; title: string; body: strin
  * rama protegida. onMerge: corre después de que el PUT mergeó, antes de responder (un corte entre el merge y el guardado).
  * onCreate: corre antes de crear el PR. onNow: corre cada vez que la sesión pide la hora, que es adentro de cada guardado. */
 export interface FlowWorld {
-	issues: Map<number, { title: string; body: string }>; pulls: Pull[]; calls: string[][];
+	issues: Map<number, { title: string; body: string; closed?: true }>; pulls: Pull[]; calls: string[][];
 	checks: (pull: Pull) => unknown[]; refuse?: string; onMerge?: (pull: Pull) => void | Promise<void>; onCreate?: () => void | Promise<void>; onNow?: () => void;
 	/** Los comentarios de GitHub, de las personas y de OMI (que publica con el login `me`). */
 	comments: GhComment[]; me: string;
@@ -66,8 +69,8 @@ export interface FlowWorld {
 	/** Lo mismo para las llamadas de `disambiguation` y `triage` (Fase 4): `call.lens` es `exploración`, `inferencias` o `triage`. Sin esto, un pedido claro: una
 	 * exploración sin nada, ninguna inferencia y «sin plan». `intakeCalls` las anota todas, aparte de las de los lentes. */
 	intake?: FlowWorld["lens"]; intakeCalls: LensCall[];
-	/** Quién editó por última vez el cuerpo de cada issue (GraphQL). Lo que OMI edita queda a nombre de `me`. */
-	editors: Map<number, string>;
+	/** Quién editó el cuerpo de cada issue, de la edición más nueva a la más vieja (`userContentEdits` de GraphQL). Lo que OMI edita queda a nombre de `me`: `editedBy` suma uno de una persona. */
+	editors: Map<number, string[]>;
 	/** Corre después de publicar un comentario; si devuelve un texto, `gh` falla con él, como un corte entre publicar y guardar. */
 	afterPost?: (comment: GhComment) => string | void; onCall?: (args: string[]) => void | Promise<void>;
 	/** Corre antes de cada comando de `git` (menos `get-url`); una promesa que no se cumple deja a Git colgado, sin mirar la señal. */
@@ -133,7 +136,7 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 		world.calls.push(args);
 		await world.onCall?.(args);
 		const out = (value: unknown) => ({ code: 0, stdout: JSON.stringify(value), stderr: "" });
-		const issueJson = (n: number) => { const issue = world.issues.get(n); return issue && { number: n, ...issue, url: `https://github.com/${REPO}/issues/${n}`, state: "OPEN" }; };
+		const issueJson = (n: number) => { const issue = world.issues.get(n); return issue && { number: n, title: issue.title, body: issue.body, url: `https://github.com/${REPO}/issues/${n}`, state: issue.closed ? "CLOSED" : "OPEN" }; };
 		const pullJson = (p: Pull) => ({ number: p.number, url: `https://github.com/${REPO}/pull/${p.number}`, state: p.state, isDraft: p.isDraft ?? true, headRefName: p.head, headRefOid: ((sha: string) => world.headOf?.(sha) ?? sha)(git(bare, "rev-parse", `refs/heads/${p.head}`)), isCrossRepository: false });
 		const pull = (n: number) => world.pulls.find((p) => p.number === n);
 		const fail = (stderr: string) => ({ code: 1, stdout: "", stderr });
@@ -143,7 +146,7 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 		if (args[0] === "issue" && args[1] === "edit") {
 			const issue = world.issues.get(Number(args[2]));
 			if (!issue) return { code: 1, stdout: "", stderr: "no existe" };
-			issue.body = opts?.input ?? ""; world.editors.set(Number(args[2]), world.me);
+			issue.body = opts?.input ?? ""; editedBy(world, Number(args[2]), world.me);
 			return { code: 0, stdout: "", stderr: "" };
 		}
 		if (args[0] === "issue" && args[1] === "create") {
@@ -219,10 +222,10 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 		if (args[0] === "api" && path === "graphql") {
 			const field = (name: string) => args.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1) ?? "";
 			const query = field("query");
-			// Quién editó por última vez el cuerpo del issue.
-			if (query.includes("editor{login}")) {
-				const login = world.editors.get(Number(field("number")));
-				return out({ data: { repository: { issue: { lastEditedAt: login ? "2026-12-09T12:30:00Z" : null, editor: login ? { login } : null } } } });
+			// Quién editó el cuerpo del issue, la edición más nueva primero.
+			if (query.includes("userContentEdits")) {
+				const logins = world.editors.get(Number(field("number"))) ?? [];
+				return out({ data: { repository: { issue: { userContentEdits: { nodes: logins.map((login, index) => ({ createdAt: new Date(Date.UTC(2026, 11, 9, 12, 0, 0) - index * 60_000).toISOString(), editor: { login } })) } } } } });
 			}
 			if (query.includes("resolveReviewThread")) {
 				const root = world.comments.find((c) => `T${c.id}` === field("thread"));

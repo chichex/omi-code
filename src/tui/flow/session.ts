@@ -118,7 +118,8 @@ export class FlowSession {
 			change(next);
 			next.revision = 0; next.updatedAt = this.now();
 			const saved = await promoteFlowState(draft.commonDir, draft, next);
-			if (epoch === this.epoch) { this.state = saved; this.show(); }
+			// El ancla de la sesión pasa al issue ya: el provisorio no existe más, y si OMI se cierra antes de atarse al worktree, restaurar tiene que encontrar el flujo.
+			if (epoch === this.epoch) { this.state = saved; if (this.alive) this.pi.appendEntry(FLOW_ANCHOR, anchorOf(saved)); this.show(); }
 			return saved;
 		});
 		this.writes = result.catch(() => {});
@@ -128,8 +129,8 @@ export class FlowSession {
 	/** Ata la sesión al flujo: desde acá las tools y bash trabajan en su worktree. */
 	bind(ctx: ExtensionContext, state: FlowState, record = true): void {
 		this.state = state; this.context = ctx;
-		// Sin issue todavía no hay worktree: la sesión sigue en el repo principal.
-		this.link.set(this.sessionId(ctx), state.status === "done" || isDraft(state) ? undefined : state.worktree);
+		// Sin issue, o con el issue y todavía sin worktree (`prepared`), la sesión sigue en el repo principal.
+		this.link.set(this.sessionId(ctx), state.status === "done" || isDraft(state) || !state.prepared ? undefined : state.worktree);
 		if (record && this.alive) this.pi.appendEntry(FLOW_ANCHOR, anchorOf(state));
 		this.show(ctx);
 	}

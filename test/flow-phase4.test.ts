@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
-import { readdir, readFile } from "node:fs/promises";
+import { access, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { decide, needsAnswer, parseInferences, recommended } from "../src/flow/disambiguation.ts";
+import { decide, needsAnswer, parseInferences, personResolution, recommended, resolvedData } from "../src/flow/disambiguation.ts";
+import { ISSUE_REQUEST_MAX, issueDraft } from "../src/flow/github.ts";
 import { sameRequest, SECTION_BEGIN, SECTION_END, sectionBlock, splitIssueBody, withSection } from "../src/flow/issue-section.ts";
-import { readFlowState, type FlowState } from "../src/flow/state.ts";
+import { promoteFlowState, readFlowState, type FlowState, type Inference } from "../src/flow/state.ts";
 import { parseTriage } from "../src/flow/triage.ts";
+import { chatRequest } from "../src/tui/flow/chat.ts";
 import { QuestionBatchPrompt } from "../src/tui/questions/prompt.ts";
-import { GATE, MODEL, drive, flowFixture, load, toolTexts, until, useTools, type Fixture, type GhComment, type LensCall } from "./helpers/flow.ts";
+import { GATE, MODEL, drive, editedBy, flowFixture, load, toolTexts, until, useTools, type Fixture, type GhComment, type LensCall } from "./helpers/flow.ts";
 
 // #169, Fase 4 de #133: `disambiguation` pregunta sólo lo que está bajo el umbral, `triage` dice si hace falta un plan, y el issue lleva la sección de OMI.
 // Git real con un origin bare, `gh` y el modelo falsos: lo que contestan la exploración, las inferencias y el triage sale de cada test.
@@ -116,15 +118,16 @@ test("flow_fase4: con what: 90 y how: 60, una inferencia what de 75 pregunta y u
 	await started(f);
 	assert.equal(f.panels.filter((p) => p.component instanceof QuestionBatchPrompt).length, 1, "sólo la inferencia bajo el umbral pregunta");
 	const state = (await d.state(43))!;
-	assert.deepEqual(state.intake!.inferences!.map((i) => [i.kind, i.confidence, i.resolution]), [["what", 75, { by: "person", choice: "En el footer" }], ["how", 75, { by: "omi", choice: "typebox" }]]);
+	assert.deepEqual(state.intake!.inferences!.map((i) => [i.kind, i.confidence, i.resolution]), [["what", 75, { by: "person", choice: "En el footer", description: "Abajo" }], ["how", 75, { by: "omi", choice: "typebox", description: "Lo que ya usa el repo" }]], "la opción elegida lleva lo que implicaba");
 	// El Implementador recibe las dos, con quién resolvió cada una.
 	const kickoff = f.sent[0]!.content;
 	assert.match(kickoff, /## Inferencias resueltas/);
+	assert.match(kickoff, /"answer": "En el footer",\s*"answer_detail": "Abajo"/); assert.match(kickoff, /"answer": "typebox",\s*"answer_detail": "Lo que ya usa el repo"/, "la descripción de la opción elegida llega con ella");
 	assert.match(kickoff, /"kind": "qué"[\s\S]*"resolved_by": "la persona",\s*"answer": "En el footer"/); assert.match(kickoff, /"kind": "cómo"[\s\S]*"resolved_by": "OMI",\s*"answer": "typebox"/);
 	// Y quedan en la sección del issue, con lo que contestó la persona y lo que decidió OMI.
 	const body = f.world.issues.get(43)!.body;
-	assert.match(body, /- \*\*Qué\*\* \(75 %\): ¿El botón va en el header\? → la persona contestó: En el footer/);
-	assert.match(body, /- \*\*Cómo\*\* \(75 %\): ¿Uso zod o typebox\? → OMI decidió: typebox/);
+	assert.match(body, /- \*\*Qué\*\* \(75 %\): ¿El botón va en el header\? → la persona contestó: En el footer \(Abajo\)/);
+	assert.match(body, /- \*\*Cómo\*\* \(75 %\): ¿Uso zod o typebox\? → OMI decidió: typebox \(Lo que ya usa el repo\)/);
 	assert.ok(body.startsWith("agregá un botón de exportar\n\n"));
 	// Las que lee el triage también.
 	assert.match(calls(f, "triage")[0]!.user, /"answer": "En el footer"/);
@@ -177,7 +180,7 @@ test("flow_fase4: Esc en una pregunta pausa sin crear el issue; /omi-flow la ret
 });
 
 test("flow_fase4: /omi-flow #N toma el cuerpo y los comentarios del issue, sin los de OMI ni los de alguien sin escritura, y actualiza su sección sin tocar el pedido", async (t) => {
-	const f = await flowFixture(t, { flow: flow({ triage: false }) });
+	const f = await flowFixture(t, { flow: flow() });
 	f.world.permissions.set("maria", "write"); f.world.permissions.set("curioso", "read");
 	f.world.comments.push(
 		{ id: 7001, kind: "issue", number: 42, login: "maria", body: "ojo con los negativos" },
@@ -191,7 +194,9 @@ test("flow_fase4: /omi-flow #N toma el cuerpo y los comentarios del issue, sin l
 	await d.command("#42");
 	await started(f);
 	const user = calls(f, "exploración")[0]!.user;
-	assert.match(user, /## Pedido \(el issue #42\)[\s\S]*El valor tiene que ser 2\./); assert.match(user, /@maria[\s\S]*ojo con los negativos/);
+	assert.match(user, /## Pedido \(el issue #42\)[\s\S]*Que value valga 2\n\nEl valor tiene que ser 2\./, "el título del issue va delante del cuerpo: puede ser lo único que dice qué se pidió"); assert.match(user, /@maria[\s\S]*ojo con los negativos/);
+	// El triage recibe el pedido con sus comentarios una sola vez, y las inferencias resueltas.
+	assert.match(calls(f, "triage")[0]!.user, /Que value valga 2\n\nEl valor tiene que ser 2\./); assert.equal(calls(f, "triage")[0]!.user.split("ojo con los negativos").length, 2, "los comentarios no se repiten"); assert.match(calls(f, "triage")[0]!.user, /"answer": "Lo recomendado"/);
 	for (const ignored of ["yo opino otra cosa", "una ronda de OMI", "coverage 80%"]) assert.ok(!user.includes(ignored), ignored);
 	const state = (await d.state())!;
 	assert.deepEqual(state.intake!.comments.map((c) => [c.id, c.author, c.text]), [[7001, "maria", "ojo con los negativos"]]);
@@ -233,8 +238,10 @@ test("flow_fase4: el pedido de un issue con CRLF queda byte a byte al escribir l
 	const d = drive(f);
 	await d.command("#42");
 	await started(f);
-	assert.ok(f.world.issues.get(42)!.body.startsWith(`${original}\n${SECTION_BEGIN}\n`), "los bytes de arriba, con su CRLF, no se tocan");
-	assert.equal((await d.state())!.intake!.request, "Que value valga 2\ncon CRLF", "el estado guarda el pedido como lo lee el resto: sin controles");
+	assert.ok(f.world.issues.get(42)!.body.startsWith(`${original}\n\n${SECTION_BEGIN}\n`), "los bytes de arriba, con su CRLF, no se tocan");
+	assert.equal((await d.state())!.intake!.request, "Que value valga 2\ncon CRLF\n", "el estado guarda el pedido como lo lee el resto (sin el \\r), sin recortarle el salto del final");
+	// Lo que GitHub guarda con otro final de línea (la web escribe CRLF) no cuenta como una edición.
+	assert.ok(sameRequest("Que value valga 2\ncon CRLF\n", original));
 });
 
 test("flow_fase4: /omi-flow sin texto y sin flujo pausado toma el chat de la sesión como pedido", async (t) => {
@@ -244,18 +251,32 @@ test("flow_fase4: /omi-flow sin texto y sin flujo pausado toma el chat de la ses
 	assert.match(errors(f).at(-1)!, /no tiene un flujo pausado ni una conversación/); assert.equal(created(f), 0);
 	// Los mensajes de la persona y las respuestas del modelo; no las tools ni lo que no es texto.
 	const chat = [
+		// De un flujo anterior de la sesión: lo que va antes de la última ancla no es de este pedido.
+		{ type: "message", id: "o1", message: { role: "user", content: "VIEJO de un flujo anterior" } },
+		{ type: "custom", id: "a1", customType: "omi-flow", data: { issue: 7, commonDir: gitDir(f), released: true } },
 		{ type: "message", id: "m1", message: { role: "user", content: "che, el README tiene un typo en la línea 12" } },
 		{ type: "message", id: "m2", message: { role: "assistant", content: [{ type: "thinking", thinking: "pienso" }, { type: "text", text: "Lo veo: dice «teh» en vez de «the»." }, { type: "toolCall", id: "t", name: "read", arguments: {} }] } },
 		{ type: "message", id: "m3", message: { role: "toolResult", content: [{ type: "text", text: "SALIDA DE UNA TOOL" }] } },
 		{ type: "message", id: "m4", message: { role: "user", content: "dale, arreglalo. Mi token es GH_TOKEN=ghp_abcdefghijklmnop1234" } },
 	];
 	f.session.entries.push(...(chat as never[]));
+	// El chat va entero a un issue de GitHub: antes de arrancar se confirma, con el título y el tamaño. No lo toma sin un sí.
+	f.session.answers.push("No");
+	await d.command("");
+	assert.equal(f.selects.length, 1); assert.match(f.selects[0]!.title, /^Pedido del chat · che, el README tiene un typo en la línea 12\n\d+ caracteres de la conversación de esta sesión, que van a un issue de GitHub\n¿Lo tomo como pedido del flujo\?/);
+	assert.deepEqual(f.selects[0]!.options, ["Sí", "No"]); assert.equal(created(f), 0); assert.equal(await draft(f), undefined, "con un No no arranca nada");
+	// Sin pantalla no hay dónde confirmarlo: no arranca.
+	(f.ctx as unknown as { hasUI: boolean }).hasUI = false;
+	await d.command("");
+	assert.match(errors(f).at(-1)!, /necesita que lo confirmes y esta sesión no tiene pantalla/); assert.equal(f.selects.length, 1);
+	(f.ctx as unknown as { hasUI: boolean }).hasUI = true;
+	f.session.answers.push("Sí");
 	await d.command("");
 	await started(f);
 	const user = calls(f, "exploración")[0]!.user;
 	assert.match(user, /## Pedido \(el chat de esta sesión\)/);
 	for (const wanted of ["che, el README tiene un typo en la línea 12", "Lo veo: dice «teh» en vez de «the».", "dale, arreglalo"]) assert.ok(user.includes(wanted), wanted);
-	for (const ignored of ["pienso", "SALIDA DE UNA TOOL", "ghp_abcdefghijklmnop1234"]) assert.ok(!user.includes(ignored), ignored);
+	for (const ignored of ["pienso", "SALIDA DE UNA TOOL", "ghp_abcdefghijklmnop1234", "VIEJO"]) assert.ok(!user.includes(ignored), ignored);
 	const issue = f.world.issues.get(43)!;
 	assert.equal(issue.title, "che, el README tiene un typo en la línea 12");
 	assert.match(issue.body, /^Pedido tomado del chat de la sesión de OMI\.\n\n\*\*Persona\*\*\n\n```\nche, el README tiene un typo/);
@@ -386,8 +407,8 @@ test("flow_fase4: lo que se publica sale con los secretos tapados y sin nada act
 	assert.doesNotMatch(JSON.stringify(await d.state(43)), /ghp_/, "tampoco el estado guarda el secreto");
 });
 
-test("flow_fase4: sin pantalla (RPC o print) una pregunta de disambiguation pausa el flujo con la pregunta en el motivo", async (t) => {
-	const f = await flowFixture(t, { flow: flow() });
+test("flow_fase4: sin pantalla (RPC o print) una pregunta de disambiguation pausa el flujo con la pregunta en el motivo, y retomarlo sigue siendo el sí del arranque", async (t) => {
+	const f = await flowFixture(t, { flow: flow({ implementation: { auto: false } }) });
 	(f.ctx as unknown as { mode: string }).mode = "rpc";
 	f.world.intake = replies(inferences({ kind: "what", text: "¿El botón va en el header?", confidence: 20 }));
 	const d = drive(f);
@@ -401,6 +422,7 @@ test("flow_fase4: sin pantalla (RPC o print) una pregunta de disambiguation paus
 	await answer(f, 1, "1");
 	await started(f);
 	assert.equal(created(f), 1);
+	assert.equal(f.selects.length, 0, "la pausa sin pantalla salió de una pregunta: retomar es el sí del arranque y implementation no vuelve a preguntar");
 });
 
 test("flow_fase4: una edición del pedido por fuera de la sección entra en la primera ronda de pr como un comentario de quien editó", async (t) => {
@@ -411,7 +433,7 @@ test("flow_fase4: una edición del pedido por fuera de la sección entra en la p
 	f.world.onCreate = () => {
 		const issue = f.world.issues.get(42)!;
 		issue.body = issue.body.replace("El valor tiene que ser 2.", "El valor tiene que ser 2. Y que funcione en mobile.");
-		f.world.editors.set(42, "maria");
+		editedBy(f.world, 42, "maria");
 	};
 	const d = drive(f);
 	await d.command("#42");
@@ -420,7 +442,8 @@ test("flow_fase4: una edición del pedido por fuera de la sección entra en la p
 	await d.reached("done");
 	const state = (await d.state())!, round = state.rounds![0]!;
 	assert.deepEqual(round.findings.map((x) => [x.source, x.comment?.kind, x.comment?.author]), [["persona", "edit", "maria"]]);
-	assert.match(round.findings[0]!.text, /Editó el pedido del issue y ahora dice: Y que funcione en mobile\./);
+	// Con lo que rodea al cambio y cómo decía: un recorte suelto («des» de «desactivar TLS») no se entiende.
+	assert.match(round.findings[0]!.text, /^Editó el pedido del issue\.\nAhora dice: «El valor tiene que ser 2\. Y que funcione en mobile\.»\nAntes decía: «El valor tiene que ser 2\.»$/);
 	assert.ok(state.handled!.some((key) => key.startsWith("edit:")), "no vuelve a contar");
 	// OMI lo responde en el issue, como a cualquier comentario suyo.
 	const reply: GhComment | undefined = f.world.comments.find((c) => c.body.startsWith("<!-- omi-flow:reply:edit:"));
@@ -432,7 +455,8 @@ test("flow_fase4: una edición del pedido por fuera de la sección entra en la p
 test("flow_fase4: una edición del pedido de alguien sin permiso de escritura no cuenta, y sin edición no hay nada que contar", async (t) => {
 	const f = await flowFixture(t, { flow: flow({ lenses: ["consistency"], pr: { auto_review: true, auto_fix: true, max_rounds: 1 } }), model: MODEL });
 	f.world.lens = () => JSON.stringify({ findings: [] });
-	f.world.onCreate = () => { f.world.issues.get(42)!.body += "\nagregado por un curioso"; f.world.editors.set(42, "curioso"); };
+	// Entre las dos escrituras de OMI (la de disambiguation y la del triage): el último editor del cuerpo es la cuenta de OMI, pero el pedido lo cambió alguien sin escritura.
+	f.world.intake = (call) => { if (call.lens === "triage") { f.world.issues.get(42)!.body += "\nagregado por un curioso"; editedBy(f.world, 42, "curioso"); } return replies()(call); };
 	const d = drive(f);
 	await d.command("#42");
 	await started(f);
@@ -447,7 +471,7 @@ test("flow_fase4: una edición del pedido de alguien sin permiso de escritura no
 	await implement(e);
 	await e.reached("done");
 	assert.deepEqual((await e.state())!.rounds![0]!.findings, []);
-	assert.ok(!g.world.calls.some((args) => args.some((arg) => arg.includes("editor{login}"))), "sin diferencias no pregunta quién editó");
+	assert.ok(!g.world.calls.some((args) => args.some((arg) => arg.includes("userContentEdits"))), "sin diferencias no pregunta quién editó");
 });
 
 test("flow_fase4: /omi-flow stop con un pedido sin issue lo descarta: no queda nada creado", async (t) => {
@@ -479,10 +503,236 @@ test("issue-section: el pedido queda byte a byte, un marcador dentro de un bloqu
 	// Un cuerpo con el espacio del final distinto es el mismo pedido; uno sin sección es todo pedido.
 	assert.ok(sameRequest("hola\n", "hola")); assert.deepEqual(splitIssueBody("sólo el pedido\n"), { request: "sólo el pedido\n", section: undefined });
 	assert.equal(withSection("", sectionBlock({})).startsWith(SECTION_BEGIN), true);
-	// Un bloque de código que queda abierto al final no se come la sección.
-	const open = withSection("texto\n```js\nsin cerrar", sectionBlock({}));
-	assert.ok(splitIssueBody(open).section, open); assert.equal(withSection(open, sectionBlock({})).split(SECTION_BEGIN).length, 2);
+	// Un bloque de código que queda abierto al final no se come la sección: OMI cierra la cerca antes de ella, y esa cerca es de OMI, no del pedido.
+	const unclosed = "texto\n```js\nsin cerrar", open = withSection(unclosed, sectionBlock({}));
+	assert.ok(splitIssueBody(open).section, open); assert.equal(splitIssueBody(open).request, unclosed, "el pedido vuelve byte a byte, sin la cerca que puso OMI");
+	assert.equal(withSection(open, sectionBlock({})), open, "reescribirla conserva la cerca y no la duplica");
+	assert.equal(withSection(open, sectionBlock(state)).split("<!-- omi-flow:section").length, 2);
+	assert.equal(splitIssueBody(withSection(open, sectionBlock(state))).request, unclosed);
+	// Una cerca que el pedido sí cerró seguida de un salto, y que OMI no puso, queda en el pedido.
+	const closed = "texto\n```js\ncerrado\n\n```";
+	assert.equal(splitIssueBody(withSection(closed, sectionBlock({}))).request, closed);
 	assert.equal(sectionBlock({}).startsWith(SECTION_BEGIN) && sectionBlock({}).endsWith(SECTION_END), true);
+});
+
+test("issue-section: el pedido vuelve igual aunque termine en un salto, sin recortes, y un marcador de apertura suelto no se lleva lo que la persona escribió debajo", () => {
+	const state = { intake: { source: "text" as const, request: "", comments: [], inferences: [] } };
+	// Con un salto al final, un solo \n se agregaba y dos se sacaban: el pedido volvía sin su salto.
+	for (const request of ["hola\n", "hola\n\n", "hola", "  hola  \n\n\n", "una\r\ncon CRLF\r\n", "\nempieza con un salto", ""]) {
+		const body = withSection(request, sectionBlock(state));
+		assert.equal(splitIssueBody(body).request, request, JSON.stringify(request));
+		assert.equal(withSection(body, sectionBlock(state)), body, "reescribir la misma sección no cambia nada");
+	}
+	// Un marcador de apertura suelto, fuera de un bloque de código, antes de la sección de verdad: vale el último antes del cierre.
+	const person = "lo que escribió la persona", stray = `Pedido\n\n${SECTION_BEGIN}\n${person}\n\n${sectionBlock(state)}\n`;
+	const rewritten = withSection(stray, sectionBlock({ ...state, triage: { plan: false, reason: "chico" } }));
+	assert.ok(rewritten.includes(person), "lo de la persona no se borra"); assert.match(rewritten, /### Triage\n\*\*Sin plan\*\*/);
+	assert.equal(splitIssueBody(rewritten).request, `Pedido\n\n${SECTION_BEGIN}\n${person}`);
+	// Lo que la persona agrega después de la sección es del pedido.
+	assert.equal(splitIssueBody(`${withSection("hola", sectionBlock(state))}y más\n`).request, "hola\ny más\n");
+});
+
+test("issue-section: la sección entra en lo que GitHub acepta aunque haya muchas inferencias largas, y issueDraft guarda el pedido tal cual", () => {
+	const long = "<&>\n".repeat(150), many = Array.from({ length: 12 }, (_, index): Inference => ({ id: `i${index + 1}`, kind: "how", text: long, confidence: 50, options: [{ label: "a", description: "b" }], resolution: { by: "person", choice: long, description: long } }));
+	const block = sectionBlock({ intake: { source: "text", request: "x", comments: [], inferences: many }, triage: { plan: true, reason: long } });
+	assert.ok(block.length < 13_000, String(block.length)); assert.match(block, /- … y \d+ más, en el estado local del flujo/, "lo que no entra lo dice");
+	assert.ok(ISSUE_REQUEST_MAX + block.length < 65_536, "un pedido de lo máximo, con su sección, entra");
+	// El pedido se valida con una copia recortada y se guarda el original.
+	assert.deepEqual(issueDraft("  hola \n\n", undefined), { title: "hola", request: "  hola \n\n" });
+	assert.equal(issueDraft("x".repeat(ISSUE_REQUEST_MAX)).request.length, ISSUE_REQUEST_MAX);
+	assert.throws(() => issueDraft("x".repeat(ISSUE_REQUEST_MAX + 1)), /demasiado largo/); assert.throws(() => issueDraft(" \n "), /Falta el pedido/);
+});
+
+test("chat: lo que va antes de la última ancla no cuenta, el último mensaje de la persona entra siempre y el que no cabe va cortado con su marca", () => {
+	const message = (id: string, role: string, text: string) => ({ type: "message" as const, id, message: { role, content: text } });
+	const ctx = (entries: unknown[]) => ({ sessionManager: { getBranch: () => entries } }) as unknown as Parameters<typeof chatRequest>[0];
+	const anchor = { type: "custom", id: "a", customType: "omi-flow", data: { issue: 5, commonDir: "/x", released: true } };
+	// Un flujo anterior (con su Implementador) y después la conversación nueva.
+	const before = [message("1", "user", "pedido viejo"), message("2", "assistant", "trabajo del Implementador"), anchor];
+	assert.throws(() => chatRequest(ctx(before)), /no tiene un flujo pausado ni una conversación/);
+	const request = chatRequest(ctx([...before, message("3", "user", "hacé lo nuevo")]));
+	assert.ok(!request.text.includes("viejo") && !request.text.includes("Implementador")); assert.equal(request.title, "hacé lo nuevo");
+	// Una respuesta enorme al final no deja afuera el mensaje de la persona.
+	const big = chatRequest(ctx([message("1", "user", "arreglá el login"), message("2", "assistant", "respuesta ".repeat(10_000))]));
+	assert.match(big.text, /\*\*Persona\*\*\n\n```\narreglá el login\n```/); assert.equal(big.title, "arreglá el login"); assert.match(big.text, /\(\+\d+ caracteres\)/, "el que no entra va cortado, con su marca");
+	assert.ok(big.text.length < 45_000, String(big.text.length));
+	// Muchos mensajes recientes que llenan el presupuesto: entran los más nuevos, el último de la persona siempre, y se dice cuántos quedaron afuera.
+	const turns = Array.from({ length: 30 }, (_, index) => message(String(index), index % 2 ? "assistant" : "user", `${index}: ${"x".repeat(3000)}`));
+	const many = chatRequest(ctx(turns));
+	assert.match(many.text, /Quedan afuera \d+ mensajes: no entran\./); assert.ok(many.text.includes("28: xxx") && many.text.includes("29: xxx")); assert.ok(!many.text.includes("\n0: xxx"));
+	assert.ok(many.text.length < 45_000);
+});
+
+test("state: pasar el flujo provisorio a su issue es idempotente: un corte entre guardar <N>.json y borrar el provisorio no pisa lo avanzado", async (t) => {
+	const f = await flowFixture(t, { flow: flow() });
+	f.world.intake = replies(inferences({ kind: "what", text: "Primera duda", confidence: 30 }));
+	const d = drive(f);
+	await d.command(TYPO);
+	await answer(f, 1, "\x1b");
+	await paused(f, "la pausa en la pregunta");
+	const provisional = (await draft(f))!, next: FlowState = { ...provisional, revision: 0, issue: { number: 77, title: "x", body: "x", url: "https://github.com/test/repo/issues/77" } };
+	const first = await promoteFlowState(gitDir(f), provisional, next);
+	assert.equal(await draft(f), undefined); assert.equal(first.issue.number, 77);
+	// El provisorio quedaba (corte antes de borrarlo) y el flujo del issue ya avanzó: promover de nuevo no lo pisa.
+	const again = await promoteFlowState(gitDir(f), provisional, { ...next, step: "otro" });
+	assert.deepEqual([again.step, again.revision], [first.step, first.revision]);
+	await assert.rejects(promoteFlowState(gitDir(f), provisional, { ...next, id: "otro" }), /identidad/);
+});
+
+/** Un flujo sobre el issue 42 con un lente en `pr` y una sola ronda, y un verificador que toma todo comentario como un pedido. */
+async function withReview(t: Parameters<typeof flowFixture>[0]) {
+	const f = await flowFixture(t, { flow: flow({ lenses: ["consistency"], pr: { auto_review: true, auto_fix: true, max_rounds: 1 } }), model: MODEL });
+	f.world.permissions.set("maria", "write");
+	f.world.lens = ({ lens }) => lens === "verificador" ? JSON.stringify({ comments: [{ id: "c1", class: "pide" }] }) : JSON.stringify({ findings: [] });
+	return f;
+}
+
+test("flow_fase4: la edición del pedido se atribuye a quien la hizo aunque OMI escriba el cuerpo después: el último editor que no es la cuenta de OMI", async (t) => {
+	const f = await withReview(t);
+	// La persona edita entre la sección de disambiguation y la del triage: la última edición del cuerpo es de OMI.
+	f.world.intake = (call) => {
+		if (call.lens === "triage") { const issue = f.world.issues.get(42)!; issue.body = issue.body.replace("ser 2.", "ser 2, y que ande en mobile."); editedBy(f.world, 42, "maria"); }
+		return replies()(call);
+	};
+	const d = drive(f);
+	await d.command("#42");
+	await started(f);
+	assert.equal(f.world.editors.get(42)![0], f.world.me, "la última edición del cuerpo es la de OMI");
+	await implement(d);
+	await d.reached("done");
+	const round = (await d.state())!.rounds![0]!;
+	assert.deepEqual(round.findings.map((x) => [x.comment?.kind, x.comment?.author]), [["edit", "maria"]], "es de maria, no de la cuenta que corre OMI (que tiene escritura y lo habría pasado)");
+	assert.match(round.findings[0]!.text, /Ahora dice: «El valor tiene que ser 2, y que ande en mobile\.»\nAntes decía: «El valor tiene que ser 2\.»/);
+});
+
+test("flow_fase4: una edición del pedido mientras disambiguation espera una respuesta no se pierde: la primera ronda de pr la cuenta, y el estado conserva lo que vieron las llamadas", async (t) => {
+	const f = await withReview(t);
+	f.world.intake = replies(inferences({ kind: "what", text: "Duda", confidence: 10 }));
+	const d = drive(f);
+	await d.command("#42");
+	const panel = await answer(f, 1);
+	const issue = f.world.issues.get(42)!, original = issue.body;
+	issue.body += " Y también en mobile."; editedBy(f.world, 42, "maria");
+	panel.press("1");
+	await started(f);
+	const state = (await d.state())!;
+	assert.equal(state.intake!.request, original, "la referencia es lo que vieron la exploración y las inferencias, no el cuerpo de después"); assert.equal(state.issue.body, original);
+	assert.ok(issue.body.includes("Y también en mobile.") && issue.body.includes(SECTION_BEGIN), "la sección se escribió sobre el cuerpo editado");
+	await implement(d);
+	await d.reached("done");
+	const round = (await d.state())!.rounds![0]!;
+	assert.deepEqual(round.findings.map((x) => [x.comment?.kind, x.comment?.author]), [["edit", "maria"]]);
+	assert.match(round.findings[0]!.text, /Y también en mobile\./);
+});
+
+test("flow_fase4: un issue cerrado no traba la primera ronda de pr al mirar si editaron el pedido", async (t) => {
+	const f = await withReview(t);
+	f.world.onCreate = () => { const issue = f.world.issues.get(42)!; issue.body = issue.body.replace("ser 2.", "ser 2 (y mobile)."); issue.closed = true; editedBy(f.world, 42, "maria"); };
+	const d = drive(f);
+	await d.command("#42");
+	await started(f);
+	await implement(d);
+	await d.reached("done");
+	assert.deepEqual((await d.state())!.rounds![0]!.findings.map((x) => [x.comment?.kind, x.comment?.author]), [["edit", "maria"]]);
+});
+
+test("flow_fase4: si alguien edita el issue mientras OMI escribe su sección, no se pisa lo suyo: la sección se arma de nuevo sobre su cuerpo", async (t) => {
+	const f = await flowFixture(t, { flow: flow({ triage: false }) });
+	let views = 0;
+	// Después de las inferencias, la lectura que sigue a la primera (la que comprueba que nadie cambió el cuerpo) ve una edición.
+	f.world.onCall = (args) => {
+		if (args[0] !== "issue" || args[1] !== "view" || args[2] !== "42" || !f.world.intakeCalls.some((call) => call.lens === "inferencias")) return;
+		if (++views === 2) f.world.issues.get(42)!.body += "\nagregado a último momento";
+	};
+	await drive(f).command("#42");
+	await started(f);
+	const body = f.world.issues.get(42)!.body;
+	assert.match(body, /agregado a último momento/); assert.equal(body.split(SECTION_BEGIN).length, 2);
+	assert.equal(views, 4, "la primera escritura se descartó y se volvió a armar sobre el cuerpo nuevo");
+});
+
+test("flow_fase4: de los comentarios del issue entran los 100 más nuevos, cada uno hasta lo que se guarda, y lo que queda afuera se dice", async (t) => {
+	const f = await flowFixture(t, { flow: flow({ triage: false }) });
+	f.world.permissions.set("maria", "write");
+	for (let id = 8001; id <= 8101; id++) f.world.comments.push({ id, kind: "issue", number: 42, login: "maria", body: id === 8101 ? "y".repeat(5000) : `comentario ${id}` });
+	const d = drive(f);
+	await d.command("#42");
+	await started(f);
+	const state = (await d.state())!, { comments, omitted } = state.intake!;
+	assert.deepEqual([comments.length, omitted, comments[0]!.id, comments.at(-1)!.id], [100, 1, 8002, 8101]);
+	assert.ok(comments.at(-1)!.text.length < 4100 && /\(\+\d+ caracteres\)$/.test(comments.at(-1)!.text), "el largo se corta con su marca, y es lo que ven todos los steps");
+	assert.ok(!state.handled!.includes("issue:8001") && state.handled!.includes("issue:8101"), "sólo se marca como tratado lo que entró");
+	assert.match(calls(f, "exploración")[0]!.user, /Un comentario más antiguo del issue no entra/); assert.match(f.sent[0]!.content, /Un comentario más antiguo del issue no entra/);
+});
+
+test("flow_fase4: un issue con el pedido en el título y el cuerpo vacío llega con su título a la exploración, a las inferencias y al triage", async (t) => {
+	const f = await flowFixture(t, { flow: flow() });
+	f.world.issues.set(42, { title: "Pasá value a 2", body: "" });
+	await drive(f).command("#42");
+	await started(f);
+	for (const lens of ["exploración", "inferencias", "triage"]) assert.match(calls(f, lens)[0]!.user, /Pasá value a 2/, lens);
+});
+
+test("flow_fase4: si falla algo después de crear el issue, retomar sigue con ese issue y no crea otro; /omi-flow stop dice qué issue quedó", async (t) => {
+	const failing = (f: Fixture) => { let failed = false; f.world.onCall = (args) => { if (!failed && args[0] === "issue" && args[1] === "view" && args[2] === "43") { failed = true; throw new Error("gh: HTTP 502"); } }; };
+	const f = await flowFixture(t, { flow: flow() });
+	failing(f);
+	const d = drive(f);
+	await d.command(TYPO);
+	await paused(f, "la pausa al leer el issue creado");
+	const stopped = (await draft(f))!;
+	assert.match(stopped.reason!, /^Se creó el issue #43 \(https:\/\/github\.com\/test\/repo\/issues\/43\) pero no se pudo terminar de guardar el flujo: gh: HTTP 502\n\/omi-flow lo retoma con ese issue y no crea otro\./);
+	assert.deepEqual(stopped.intake!.created, { number: 43, url: "https://github.com/test/repo/issues/43" }, "el número queda guardado apenas GitHub lo confirma");
+	await d.command("");
+	await started(f);
+	assert.equal(created(f), 1, "retomar no crea otro issue"); assert.equal(calls(f, "inferencias").length, 1);
+	assert.deepEqual([(await d.state(43))!.intake!.created, await draft(f)], [undefined, undefined]);
+	// /omi-flow stop con el issue ya creado no dice que no se creó nada: dice cuál es.
+	const g = await flowFixture(t, { flow: flow() });
+	failing(g);
+	const e = drive(g);
+	await e.command(TYPO);
+	await paused(g, "la pausa al leer el issue creado");
+	await e.command("stop");
+	assert.match(g.notes.at(-1)!.message, /^La sesión volvió al repo principal\. El issue #43 \(https:\/\/github\.com\/test\/repo\/issues\/43\) ya se había creado: \/omi-flow #43 lo toma desde el issue\.$/);
+	assert.equal(await draft(g), undefined);
+	await e.command("#43");
+	await started(g);
+	assert.equal(created(g), 1); assert.equal((await e.state(43))!.intake!.request, TYPO, "el pedido se toma del issue, sin la sección de OMI");
+});
+
+test("flow_fase4: de lo que el repo principal tiene sin commitear sólo se lleva al worktree lo que ya estaba al arrancar el pedido; lo que cambia después se avisa y queda", async (t) => {
+	const f = await flowFixture(t, { flow: flow(), dirty: { "value.txt": "99\n" } });
+	f.world.intake = async (call) => { if (call.lens === "exploración" && call.attempt === 1) await writeFile(join(f.root, "despues.txt"), "nuevo\n"); return replies()(call); };
+	const d = drive(f);
+	await d.command(TYPO);
+	await started(f);
+	const state = (await d.state(43))!;
+	assert.deepEqual(state.carry, ["value.txt"], "el arranque anota qué había sin commitear");
+	assert.equal(await readFile(join(state.worktree, "value.txt"), "utf8"), "99\n");
+	await assert.rejects(access(join(state.worktree, "despues.txt")), "lo que cambió después no se llevó");
+	assert.equal(await readFile(join(f.root, "despues.txt"), "utf8"), "nuevo\n", "y queda en el repo principal");
+	assert.ok(f.notes.some((n) => n.type === "warning" && /En el repo principal hay 1 archivo sin commitear que no estaba cuando arrancó el pedido: no lo llevé al worktree \(despues\.txt\)\./.test(n.message)), f.notes.map((n) => n.message).join("\n"));
+});
+
+test("flow_fase4: una indicación escrita con c mientras el pedido sin issue se promueve a su issue no se descarta", async (t) => {
+	const f = await flowFixture(t, { flow: flow() });
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => { release = resolve; });
+	f.world.intake = async (call) => { if (call.lens === "exploración") await gate; return replies()(call); };
+	const d = drive(f), open = () => f.panels.filter((panel) => panel.open);
+	await d.command(TYPO);
+	await until(() => open().length === 1, "el panel");
+	let type!: (text: string) => void;
+	f.session.inputs.push(new Promise((resolve) => { type = resolve; }));
+	open().at(-1)!.press("c");
+	await until(() => f.prompts.at(-1) === "input: Tu indicación para el flujo", "el campo abierto");
+	// Mientras la persona escribe, el pedido se promueve: el flujo cambia de número pero es el mismo.
+	release();
+	await started(f);
+	type("usá zod");
+	await until(async () => (await d.state(43))!.indications.length === 1, "la indicación anotada");
+	assert.ok(!f.notes.some((n) => /no anoté/.test(n.message)), f.notes.map((n) => n.message).join("\n"));
 });
 
 test("disambiguation: qué va a pregunta según el umbral de su tipo, y cómo se lee una inferencia", () => {
@@ -495,11 +745,20 @@ test("disambiguation: qué va a pregunta según el umbral de su tipo, y cómo se
 	] }));
 	assert.ok(reply.ok);
 	if (!reply.ok) return;
-	assert.deepEqual(reply.inferences[0], { id: "i1", kind: "what", text: "¿El botón va en el header?", confidence: 75, options: [{ label: "En el header", description: "" }, { label: "En el footer", description: "Abajo" }] }, "una línea, opciones sin repetir y la recomendada primero");
+	assert.deepEqual(reply.inferences[0], { id: "i1", kind: "what", text: "¿El botón va en el header?", confidence: 74, options: [{ label: "En el header", description: "" }, { label: "En el footer", description: "Abajo" }] }, "una línea, opciones sin repetir y la recomendada primero, y la confianza no sube al redondear: 74,6 sigue bajo 75");
+	// 79,6 contra un umbral de 80 está debajo: con `Math.round` quedaba en 80 y OMI lo decidía sin preguntar.
+	const decimal = parseInferences(JSON.stringify({ inferences: [{ kind: "what", text: "x", confidence: 79.6, options: ["a"] }] }));
+	assert.ok(decimal.ok && decimal.inferences[0]!.confidence === 79 && needsAnswer(decimal.inferences[0]!, { what: 80, how: 80 }));
 	assert.doesNotMatch(reply.inferences[1]!.text, /ghp_/);
 	const decided = decide(reply.inferences, confidence);
 	assert.deepEqual(decided.map((i) => i.resolution), [undefined, { by: "omi", choice: "typebox" }]); assert.equal(recommended(reply.inferences[0]!), "En el header");
 	for (const bad of ["no es JSON", "{}", JSON.stringify({ inferences: [{ kind: "which", text: "x", confidence: 50, options: ["a"] }] }), JSON.stringify({ inferences: [{ kind: "what", text: "x", confidence: 150, options: ["a"] }] }), JSON.stringify({ inferences: [{ kind: "what", text: "x", confidence: 50, options: [] }] })]) assert.equal(parseInferences(bad).ok, false, bad);
+	// Lo que escribe la persona se guarda y se manda a los modelos con los secretos tapados; elegir una opción lleva lo que implicaba.
+	const typedSecret = personResolution(reply.inferences[0]!, { options: [], text: "usá GH_TOKEN=ghp_abcdefghijklmnop1234" });
+	assert.equal(typedSecret?.by, "person"); assert.doesNotMatch(typedSecret!.choice, /ghp_/); assert.equal(typedSecret!.description, undefined);
+	assert.deepEqual(personResolution(reply.inferences[0]!, { options: ["En el footer"], text: null }), { by: "person", choice: "En el footer", description: "Abajo" });
+	assert.equal(personResolution(reply.inferences[0]!, { options: [], text: "  " }), undefined, "sin respuesta no hay nada que guardar");
+	assert.doesNotMatch(JSON.stringify(resolvedData([{ ...reply.inferences[0]!, resolution: { by: "person", choice: "GH_TOKEN=ghp_abcdefghijklmnop1234" } }])), /ghp_/);
 	assert.deepEqual(parseInferences(JSON.stringify({ inferences: [] })), { ok: true, inferences: [] }, "un pedido claro no deja nada por suponer");
 	assert.equal(parseInferences(JSON.stringify({ inferences: Array.from({ length: 13 }, () => ({ kind: "what", text: "x", confidence: 50, options: ["a"] })) })).ok, false);
 });
