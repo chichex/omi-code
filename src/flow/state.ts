@@ -1,6 +1,7 @@
 // Estado de un flujo de OMI Flow (#133): un archivo local por issue bajo el common-dir de Git, compartido por todos los
 // worktrees del repo, con lock y revisión. La verdad del flujo vive acá; GitHub es un espejo. Cerrar OMI no pierde nada:
-// `/omi-flow #N` lee este archivo y sigue donde estaba.
+// `/omi-flow #N` lee este archivo y sigue donde estaba. Un pedido en texto o del chat todavía no tiene issue mientras corre
+// `disambiguation`: su estado es provisorio (`issue.number` en 0, archivo `draft-<id>.json`) y pasa a `<N>.json` al crear el issue.
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, readFile, rename, unlink, type FileHandle } from "node:fs/promises";
@@ -22,9 +23,34 @@ const Severity = Type.Union([Type.Literal("critical"), Type.Literal("high"), Typ
 /** El comentario de una persona que originó un hallazgo. `key` es `<tipo>:<id>`, único en el flujo (ej.: «line:2001»); `thread`
  * es el comentario raíz del hilo de una línea del diff: a él se responde. */
 const CommentSchema = Type.Object({
-	key: Text(64), kind: Type.Union([Type.Literal("issue"), Type.Literal("pr"), Type.Literal("line"), Type.Literal("review")]),
+	key: Text(64), kind: Type.Union([Type.Literal("issue"), Type.Literal("pr"), Type.Literal("line"), Type.Literal("review"), Type.Literal("edit")]),
 	id: Type.Integer({ minimum: 1 }), author: Text(100), thread: Type.Optional(Type.Integer({ minimum: 1 })),
 }, { additionalProperties: false });
+/** Cuántas inferencias guarda el estado, como mucho. */
+export const MAX_INFERENCES = 12;
+/** Algo que OMI tiene que suponer para hacer el pedido (Fase 4, `disambiguation`): `what` (qué se quiere) o `how` (cómo hacerlo), con su confianza
+ * (0 a 100), las opciones que evaluó (la recomendada primero) y, ya resuelta, quién la resolvió (`person`: lo que contestó; `omi`: la recomendada) y qué eligió. */
+const InferenceSchema = Type.Object({
+	id: Text(16), kind: Type.Union([Type.Literal("what"), Type.Literal("how")]), text: Text(1000), confidence: Type.Integer({ minimum: 0, maximum: 100 }),
+	options: Type.Array(Type.Object({ label: Text(200), description: Text(600) }, { additionalProperties: false }), { minItems: 1, maxItems: 4 }),
+	// `description`: lo que implicaba la opción elegida (con un label corto, «Sí», sin esto se pierde); una respuesta escrita por la persona no la tiene.
+	resolution: Type.Optional(Type.Object({ by: Type.Union([Type.Literal("person"), Type.Literal("omi")]), choice: Text(4000), description: Type.Optional(Text(600)) }, { additionalProperties: false })),
+}, { additionalProperties: false });
+export type Inference = Static<typeof InferenceSchema>;
+/** El pedido que tomó `disambiguation` y lo que sacó de él: de dónde vino (`source`), el pedido tal cual (para un issue, su cuerpo sin la sección de OMI),
+ * los comentarios del issue de personas con escritura que cuentan como parte del pedido, lo que devolvió la exploración, las inferencias y si
+ * ya se publicó la sección de OMI en el issue. `omitted`: cuántos comentarios más antiguos del issue no entraron en `comments` (guarda los 100 más nuevos).
+ * `created`: el issue que ya creó `gh` para un pedido sin issue, guardado apenas GitHub lo confirma: retomar lo reusa y no crea otro. */
+const IntakeSchema = Type.Object({
+	source: Type.Union([Type.Literal("text"), Type.Literal("issue"), Type.Literal("chat")]), request: Text(200000),
+	comments: Type.Array(Type.Object({ id: Type.Integer({ minimum: 1 }), author: Text(100), text: Text(20000) }, { additionalProperties: false }), { maxItems: 100 }),
+	omitted: Type.Optional(Type.Integer({ minimum: 1 })), created: Type.Optional(Type.Object({ number: Type.Integer({ minimum: 1 }), url: Text(2048) }, { additionalProperties: false })),
+	exploration: Type.Optional(Text(20000)), inferences: Type.Optional(Type.Array(InferenceSchema, { maxItems: MAX_INFERENCES })), published: Type.Optional(Type.Literal(true)),
+}, { additionalProperties: false });
+export type Intake = Static<typeof IntakeSchema>;
+/** Lo que decidió `triage`: con plan (`plan`) o sin plan, y por qué. `published`: la sección de OMI del issue ya lo dice. */
+const TriageSchema = Type.Object({ plan: Type.Boolean(), reason: Text(1000), published: Type.Optional(Type.Literal(true)) }, { additionalProperties: false });
+export type Triage = Static<typeof TriageSchema>;
 /** Un hallazgo, de un lente (`source` es su id) o de una persona (`source: "persona"`, con `comment`). `lenses`: los lentes que lo
  * vieron, si el verificador (#150) juntó repetidos; `change`: la severidad que traían los lentes y por qué el verificador la cambió.
  * `outcome` es lo que se hizo con él; `replied` y `resolved`, lo que ya se publicó en GitHub. */
@@ -71,7 +97,12 @@ export type Round = Static<typeof RoundSchema>;
 const StateSchema = Type.Object({
 	version: Type.Literal(1), id: Text(64), revision: Type.Integer({ minimum: 0 }),
 	repo: Type.String({ pattern: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", maxLength: 200 }),
-	issue: Type.Object({ number: Type.Integer({ minimum: 1 }), title: Text(2000), body: Text(200000), url: Text(2048) }, { additionalProperties: false }),
+	/** `number` 0: todavía no hay issue (estado provisorio); `title` y `body` son los del pedido. */
+	issue: Type.Object({ number: Type.Integer({ minimum: 0 }), title: Text(2000), body: Text(200000), url: Text(2048) }, { additionalProperties: false }),
+	/** Lo que sacó `disambiguation` del pedido (ver `IntakeSchema`) y lo que decidió `triage`. */
+	intake: Type.Optional(IntakeSchema), triage: Type.Optional(TriageSchema),
+	/** Los archivos que el repo principal tenía sin commitear cuando arrancó un pedido sin issue: son los únicos que se llevan al worktree, que sale recién con el issue. */
+	carry: Type.Optional(Type.Array(Text(4096), { maxItems: 2000 })),
 	/** El commit de origin/main fijado al arrancar: base del worktree y de donde se leyó `.omi/flow.json`. */
 	base: Type.Object({ commit: Sha() }, { additionalProperties: false }),
 	/** El `.omi/flow.json` de la base, tal cual; null: no había y vale el default. */
@@ -117,6 +148,16 @@ const StateSchema = Type.Object({
 }, { additionalProperties: false });
 export type FlowState = Static<typeof StateSchema>;
 
+/** Todavía no hay issue: el estado es provisorio y su archivo se llama por su id. */
+export const isDraft = (state: Pick<FlowState, "issue">): boolean => state.issue.number === 0;
+/** Cómo se llama el flujo ante la persona: `#42`, o «nuevo» mientras no tiene issue. */
+export const issueTag = (number: number): string => number > 0 ? `#${number}` : "nuevo";
+/** Qué archivo guarda un estado: el número de su issue o, provisorio, su id. */
+export type FlowKey = number | string;
+export const keyOf = (state: Pick<FlowState, "issue" | "id">): FlowKey => isDraft(state) ? state.id : state.issue.number;
+const keyMatches = (state: FlowState, key: FlowKey): boolean => typeof key === "number" ? state.issue.number === key : state.id === key && isDraft(state);
+const DRAFT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 export class FlowStateConflictError extends Error {
 	constructor(message = "El flujo cambió en otra sesión; volvé a leerlo con /omi-flow status") { super(message); this.name = "FlowStateConflictError"; }
 }
@@ -124,10 +165,14 @@ export class FlowStateConflictError extends Error {
 function assertCommonDir(commonDir: string): void {
 	if (!isAbsolute(commonDir) || resolve(commonDir) !== commonDir || commonDir.includes("\0")) throw new Error("El common-dir de Git tiene que ser una ruta absoluta normalizada");
 }
-export function flowStatePath(commonDir: string, issue: number): string {
+export function flowStatePath(commonDir: string, key: FlowKey): string {
 	assertCommonDir(commonDir);
-	if (!Number.isSafeInteger(issue) || issue < 1) throw new Error("Número de issue inválido");
-	return join(commonDir, "omi", "flow", `${issue}.json`);
+	if (typeof key === "string") {
+		if (!DRAFT_ID.test(key)) throw new Error("Id de flujo inválido");
+		return join(commonDir, "omi", "flow", `draft-${key}.json`);
+	}
+	if (!Number.isSafeInteger(key) || key < 1) throw new Error("Número de issue inválido");
+	return join(commonDir, "omi", "flow", `${key}.json`);
 }
 
 export function parseFlowState(value: unknown): FlowState {
@@ -136,7 +181,7 @@ export function parseFlowState(value: unknown): FlowState {
 }
 
 /** Sin seguir symlinks y con tope de tamaño. undefined: no hay flujo para ese issue. */
-export async function readFlowState(commonDir: string, issue: number): Promise<FlowState | undefined> {
+export async function readFlowState(commonDir: string, issue: FlowKey): Promise<FlowState | undefined> {
 	const path = flowStatePath(commonDir, issue);
 	try {
 		await directories(dirname(path), false);
@@ -146,7 +191,7 @@ export async function readFlowState(commonDir: string, issue: number): Promise<F
 		let value: unknown;
 		try { value = JSON.parse(raw); } catch { throw new Error(`Estado del flujo ilegible: ${path}`); }
 		const state = parseFlowState(value);
-		if (state.issue.number !== issue) throw new Error("El estado del flujo pertenece a otro issue");
+		if (!keyMatches(state, issue)) throw new Error("El estado del flujo pertenece a otro issue");
 		return state;
 	} catch (error) { if (codeIs(error, "ENOENT")) return undefined; throw error; }
 }
@@ -185,7 +230,7 @@ async function releaseLock(path: string, lock: FileHandle): Promise<void> {
 }
 
 /** Escribe el estado nuevo si el vigente sigue en `expected` (undefined: todavía no existe). La revisión avanza una vez. */
-export async function updateFlowState(commonDir: string, issue: number, expected: number | undefined, change: (current: FlowState | undefined) => FlowState): Promise<FlowState> {
+export async function updateFlowState(commonDir: string, issue: FlowKey, expected: number | undefined, change: (current: FlowState | undefined) => FlowState): Promise<FlowState> {
 	const path = flowStatePath(commonDir, issue), directory = dirname(path);
 	await directories(directory, true);
 	const lockPath = `${path}.lock`, lock = await takeLock(lockPath);
@@ -194,11 +239,11 @@ export async function updateFlowState(commonDir: string, issue: number, expected
 		const current = await readFlowState(commonDir, issue);
 		if (expected === undefined ? current !== undefined : current?.revision !== expected) throw new FlowStateConflictError();
 		const next = parseFlowState(JSON.parse(JSON.stringify(change(current === undefined ? undefined : structuredClone(current)))));
-		if (next.issue.number !== issue || (current && next.id !== current.id)) throw new Error("No se reemplaza la identidad de un flujo");
+		if (!keyMatches(next, issue) || (current && next.id !== current.id)) throw new Error("No se reemplaza la identidad de un flujo");
 		if (next.revision !== (current ? current.revision + 1 : 0)) throw new Error("La revisión del flujo avanza de a una");
 		const serialized = `${JSON.stringify(next, null, 2)}\n`;
 		if (Buffer.byteLength(serialized) > MAX_BYTES) throw new Error("El estado del flujo es demasiado grande");
-		temp = join(directory, `.${issue}.${randomUUID()}.tmp`);
+		temp = join(directory, `.${typeof issue === "number" ? issue : "draft"}.${randomUUID()}.tmp`);
 		const file = await open(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
 		try { await file.writeFile(serialized); await file.sync(); } finally { await file.close(); }
 		await rename(temp, path); temp = undefined;
@@ -206,4 +251,21 @@ export async function updateFlowState(commonDir: string, issue: number, expected
 	} finally {
 		try { if (temp) await unlink(temp); } finally { await releaseLock(lockPath, lock); }
 	}
+}
+
+/** Borra el archivo provisorio de un flujo; uno que ya no está no es un error. */
+export async function removeFlowDraft(commonDir: string, id: string): Promise<void> {
+	await unlink(flowStatePath(commonDir, id)).catch((error: unknown) => { if (!codeIs(error, "ENOENT")) throw error; });
+}
+
+/** El flujo provisorio `draft` pasa a su archivo por issue (`<N>.json`, revisión 0) y el provisorio se borra. `next` es el mismo flujo, ya con su issue.
+ * Si el archivo del issue ya existe no se pisa. Con un corte en el medio quedan los dos, y el del issue es el que vale. */
+export async function promoteFlowState(commonDir: string, draft: FlowState, next: FlowState): Promise<FlowState> {
+	if (!isDraft(draft) || isDraft(next) || next.id !== draft.id || next.revision !== 0) throw new Error("Un flujo provisorio pasa a su issue con la misma identidad y la revisión en 0");
+	// Un corte entre guardar `<N>.json` y borrar el provisorio dejó los dos: retomar termina de pasarlo, sin pisar lo que ese flujo ya avanzó.
+	const existing = await readFlowState(commonDir, next.issue.number);
+	if (existing && existing.id !== draft.id) throw new Error(`El issue #${next.issue.number} ya tiene otro flujo`);
+	const saved = existing ?? await updateFlowState(commonDir, next.issue.number, undefined, () => next);
+	await removeFlowDraft(commonDir, draft.id);
+	return saved;
 }

@@ -3,8 +3,9 @@
 
 import { terminalSafe } from "./terminal.ts";
 
-/** issue: toma ese issue; `repo` viene del link y tiene que ser el de la sesión. text: crea el issue con ese texto. */
-export type FlowRequest = { issue: number; repo?: string } | { text: string };
+/** issue: toma ese issue; `repo` viene del link y tiene que ser el de la sesión. text: el pedido, que crea el issue al terminar `disambiguation`. `chat`: el
+ * pedido es la conversación de la sesión (`/omi-flow` sin texto y sin flujo pausado) y `title` sale de ella. */
+export type FlowRequest = { issue: number; repo?: string } | { text: string; chat?: true; title?: string };
 
 // El link entero, con o sin esquema y www. Después del número vale cualquier sufijo: `/`, `#issuecomment-…`, `?…`, `/files`.
 const LINK = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+)\/(issues|pull)\/(\d+)(?:[/?#]\S*)?$/i;

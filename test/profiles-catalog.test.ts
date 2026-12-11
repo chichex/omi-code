@@ -5,12 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { defaultFlowConfig } from "../src/flow/config.ts";
-import { isProfileModelId, parseProfileCatalog, PR_LENS_ROWS, PR_LENSES, PR_VERIFIER_ROW, profileCell, type ModelProfile } from "../src/profiles/catalog.ts";
+import { EXPLORER_ROW, isProfileModelId, parseProfileCatalog, PR_LENS_ROWS, PR_LENSES, PR_VERIFIER_ROW, profileCell, type ModelProfile } from "../src/profiles/catalog.ts";
 import { modelProfileStore } from "../src/profiles/store.ts";
 
 const fast = { provider: "fake-fast", id: "same/model" };
 const deep = { provider: "fake-deep", id: "same/model" };
-const original: ModelProfile = { name: "Mi perfil", models: { classify: fast, verify: deep } };
+const original: ModelProfile = { name: "Mi perfil", models: { plan: fast, verify: deep } };
 async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
 	const root = await mkdtemp(join(tmpdir(), "omi-profiles-"));
 	t.after(() => rm(root, { recursive: true, force: true }));
@@ -20,11 +20,11 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
 test("el formato sigue en versión 1: lee lo anterior y rechaza un effort o una clave que no conoce", () => {
 	const legacy = { version: 1, defaultProfile: original.name, profiles: [original] };
 	assert.deepEqual(parseProfileCatalog(legacy), legacy, "un catálogo sin orquestador ni effort se lee igual");
-	const full: ModelProfile = { name: "Completo", orchestrator: { ...deep, thinking: "xhigh" }, models: { classify: { ...fast, thinking: "off" } } };
+	const full: ModelProfile = { name: "Completo", orchestrator: { ...deep, thinking: "xhigh" }, models: { plan: { ...fast, thinking: "off" } } };
 	assert.deepEqual(parseProfileCatalog({ version: 1, defaultProfile: null, profiles: [full] }).profiles[0], full);
-	assert.deepEqual(profileCell(full, "orchestrator"), full.orchestrator); assert.deepEqual(profileCell(full, "classify"), full.models.classify);
+	assert.deepEqual(profileCell(full, "orchestrator"), full.orchestrator); assert.deepEqual(profileCell(full, "plan"), full.models.plan);
 	const catalog = (profile: unknown) => ({ version: 1, defaultProfile: null, profiles: [profile] });
-	assert.throws(() => parseProfileCatalog(catalog({ name: "X", models: { classify: { ...fast, thinking: "ultra" } } })), /inválido/);
+	assert.throws(() => parseProfileCatalog(catalog({ name: "X", models: { plan: { ...fast, thinking: "ultra" } } })), /inválido/);
 	assert.throws(() => parseProfileCatalog(catalog({ name: "X", orchestrator: { ...fast, effort: "high" }, models: {} })), /inválido/);
 	assert.throws(() => parseProfileCatalog(catalog({ name: "X", orchestrator: { provider: "p", id: "con​cero" }, models: {} })), /inválido/, "el id del orquestador también debe ser visible");
 	assert.throws(() => parseProfileCatalog(catalog({ name: "X", models: {}, base: fast })), /inválido/);
@@ -39,12 +39,23 @@ test("Implementar del harness viejo pasa a Implementador al leer, sin pisar uno 
 	assert.deepEqual(read({ implement: fast, implementer: deep }), { implementer: deep }, "el Implementador elegido gana y la fila vieja se va");
 });
 
+test("Explorar del harness viejo pasa a la fila Exploración (de la Fase 4) al leer, sin pisar una ya elegida; Clasificar ya no existe y se borra", () => {
+	const read = (models: ModelProfile["models"]) => parseProfileCatalog({ version: 1, defaultProfile: null, profiles: [{ name: "P", models }] }).profiles[0]!.models;
+	assert.deepEqual([EXPLORER_ROW.key, EXPLORER_ROW.label], ["explorer", "Exploración"]);
+	assert.deepEqual(read({ explore: fast, verify: deep }), { explorer: fast, verify: deep }, "Explorar alimenta a Exploración y se va");
+	assert.deepEqual(read({ explore: fast, explorer: deep }), { explorer: deep }, "la Exploración elegida gana y la fila vieja se va");
+	assert.deepEqual(read({ classify: fast, plan: deep }), { plan: deep }, "Clasificar la hace el Orquestador en el triage: se borra");
+	assert.deepEqual(read({ classify: fast }), {}, "un perfil que sólo la tenía queda sin filas");
+	const moved = read({ explore: fast });
+	assert.deepEqual(read(moved), moved, "leerlo otra vez no cambia nada");
+});
+
 test("Review local del harness viejo pasa de una vez a todas las filas pr · <lente>, sin pisar las ya elegidas, y recién después se borra", () => {
 	const read = (models: ModelProfile["models"]) => parseProfileCatalog({ version: 1, defaultProfile: null, profiles: [{ name: "P", models }] }).profiles[0]!.models;
 	const lenses = PR_LENSES.map((lens) => `pr.${lens}`);
 	assert.deepEqual(PR_LENS_ROWS.map((row) => row.key), lenses);
 	assert.deepEqual([...PR_LENSES], defaultFlowConfig().steps.find((step) => step.id === "pr")!.lenses.map((lens) => lens.id), "son los lentes de pr del default");
-	assert.deepEqual(read({ reviewLocal: fast, classify: deep }), { ...Object.fromEntries(lenses.map((row) => [row, fast])), classify: deep }, "Review local alimenta a todas");
+	assert.deepEqual(read({ reviewLocal: fast, plan: deep }), { ...Object.fromEntries(lenses.map((row) => [row, fast])), plan: deep }, "Review local alimenta a todas");
 	assert.deepEqual(read({ reviewLocal: fast, "pr.security": deep }), Object.fromEntries(lenses.map((row) => [row, row === "pr.security" ? deep : fast])), "la fila ya elegida gana y Review local se va");
 	assert.deepEqual(read({ "pr.security": deep }), { "pr.security": deep }, "sin Review local no se inventa nada");
 	const moved = read({ reviewLocal: fast });

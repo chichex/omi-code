@@ -12,13 +12,13 @@ const physical = (provider: string, id: string, extra: Partial<Model<Api>> = {})
 const sonnet = physical("anthropic", "claude-sonnet-5-5"), haiku = physical("anthropic", "claude-haiku-5-5"), bridge = physical("claude-bridge", "claude-opus-5-5");
 const KEY = { up: "\x1b[A", down: "\x1b[B", right: "\x1b[C", left: "\x1b[D", enter: "\r", esc: "\x1b", save: "\x13", del: "\x1b[3~", backspace: "\x7f" };
 const catalog: ProfileCatalog = { version: 1, defaultProfile: "Rápido", profiles: [
-	{ name: "Rápido", orchestrator: { provider: "anthropic", id: "claude-sonnet-5-5", thinking: "medium" }, models: { classify: { provider: "anthropic", id: "claude-haiku-5-5", thinking: "low" } } },
+	{ name: "Rápido", orchestrator: { provider: "anthropic", id: "claude-sonnet-5-5", thinking: "medium" }, models: { smoke: { provider: "anthropic", id: "claude-haiku-5-5", thinking: "low" } } },
 	{ name: "Cuidadoso", models: {} },
 ] };
 const empty: ProfileCatalog = { version: 1, defaultProfile: null, profiles: [] };
 
 /** Filas de ejemplo: la tabla muestra las que le pasan. Siete, para recorrer la grilla de punta a punta. */
-const ROWS: readonly ProfileRowDef[] = [ORCHESTRATOR_ROW, ...([["classify", "Clasificar"], ["explore", "Explorar"], ["plan", "Planificar"], ["implement", "Implementar"], ["verify", "Verificar"], ["reviewLocal", "Review local"]] as const).map(([key, label]) => ({ key, label }))];
+const ROWS: readonly ProfileRowDef[] = [ORCHESTRATOR_ROW, ...([["smoke", "Clasificar"], ["explore", "Explorar"], ["plan", "Planificar"], ["implement", "Implementar"], ["verify", "Verificar"], ["reviewLocal", "Review local"]] as const).map(([key, label]) => ({ key, label }))];
 function table(initial: ProfileCatalog = catalog, session: string | null = null, models: Model<Api>[] = [sonnet, haiku, bridge], size = { rows: 40 }, choices?: Model<Api>[], profileRows: readonly ProfileRowDef[] = ROWS) {
 	const results: ProfilesTableResult[] = []; let redraws = 0;
 	const theme = getThemeByName("dark")!;
@@ -205,5 +205,5 @@ test("tabla de perfiles con sólo el Orquestador: una fila, y guardar conserva l
 	// ↓ no sale de la única fila: Supr vacía el Orquestador de Rápido, no otra celda.
 	press(KEY.down, KEY.del, KEY.save);
 	assert.equal(results.length, 1);
-	assert.deepEqual(results[0]!.catalog.profiles[0], { name: "Rápido", models: { classify: { provider: "anthropic", id: "claude-haiku-5-5", thinking: "low" } } }, "la fila oculta queda como estaba");
+	assert.deepEqual(results[0]!.catalog.profiles[0], { name: "Rápido", models: { smoke: { provider: "anthropic", id: "claude-haiku-5-5", thinking: "low" } } }, "la fila oculta queda como estaba");
 });

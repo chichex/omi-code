@@ -9,6 +9,8 @@ export interface ProfileRowDef { key: string; label: string }
 export const ORCHESTRATOR_ROW: ProfileRowDef = { key: "orchestrator", label: "Orquestador" };
 /** El agente de `implementation` en OMI Flow (#133, Fase 1). */
 export const IMPLEMENTER_ROW: ProfileRowDef = { key: "implementer", label: "Implementador" };
+/** La exploración de `disambiguation` en OMI Flow (#133, Fase 4): lee el repo en la base fijada y dice qué partes toca el pedido. Vacía, usa el modelo del Orquestador. */
+export const EXPLORER_ROW: ProfileRowDef = { key: "explorer", label: "Exploración" };
 /** Los lentes de `pr` en OMI Flow (#133, Fase 3): los del default de `.omi/flow.json`. Cada uno tiene su fila `pr · <lens>`; sin
  * celda, el lente usa el modelo del Orquestador. */
 export const PR_LENSES = ["consistency", "quality", "breaking_changes", "best_practices", "security"] as const;
@@ -19,8 +21,10 @@ export const PR_VERIFIER_ROW: ProfileRowDef = { key: "pr.verificador", label: "p
 /** Cada fila nueva de OMI Flow toma su valor de la vieja equivalente, así no hay que volver a elegir. Una vieja puede alimentar a
  * varias nuevas: se copia a todas de una vez y recién después se borra, así ninguna se queda sin su valor. Se mueve una sola vez:
  * si quedara, vaciar la nueva la volvería a copiar.
- * Ej.: `implement` (Implementar) → `implementer` (Implementador); `reviewLocal` (Review local) → `pr.security`, `pr.quality`… */
-const ROW_ORIGINS: Readonly<Record<string, string>> = { implementer: "implement", ...Object.fromEntries(PR_LENS_ROWS.map((row) => [row.key, "reviewLocal"])) };
+ * Ej.: `implement` (Implementar) → `implementer` (Implementador); `explore` (Explorar) → `explorer` (Exploración); `reviewLocal` (Review local) → `pr.security`, `pr.quality`… */
+const ROW_ORIGINS: Readonly<Record<string, string>> = { implementer: "implement", [EXPLORER_ROW.key]: "explore", ...Object.fromEntries(PR_LENS_ROWS.map((row) => [row.key, "reviewLocal"])) };
+/** Filas que ya no existen: «Clasificar» (`classify`) la hace el Orquestador en el triage. Si un perfil la tiene, se borra al leerlo. */
+const RETIRED_ROWS: readonly string[] = ["classify"];
 function withRowOrigins(profile: ModelProfile): ModelProfile {
 	const models = { ...profile.models }, moved = new Set<string>();
 	for (const [row, origin] of Object.entries(ROW_ORIGINS)) {
@@ -29,7 +33,7 @@ function withRowOrigins(profile: ModelProfile): ModelProfile {
 		if (models[row] === undefined) models[row] = old;
 		moved.add(origin);
 	}
-	for (const origin of moved) delete models[origin];
+	for (const origin of [...moved, ...RETIRED_ROWS]) delete models[origin];
 	return { ...profile, models };
 }
 export const PROFILE_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;

@@ -6,6 +6,8 @@ import type { FlowSession } from "./session.ts";
 
 /** Las pausas que salen de la pregunta de un step: retomar con /omi-flow es el sí a esa pregunta. */
 export const PAUSED_BY_PERSON = "Pausado por la persona", CLOSED_QUESTION = "Se cerró la confirmación sin elegir", NO_SCREEN = "pide confirmación y esta sesión no tiene pantalla";
+/** Las pausas que salen de una pregunta de `disambiguation` (intake.ts): Esc, o una pregunta sin pantalla donde hacerla. Retomar con /omi-flow la vuelve a hacer. */
+export const CLOSED_ASK = "Se cerró la pregunta sin responder", ASK_NO_SCREEN = "tiene una pregunta para vos y esta sesión no tiene pantalla para hacerla";
 
 /** Las opciones de toda pregunta, y lo que dice abajo de ella en la TUI. */
 const YES = "Sí", YES_WITH_NOTE = "Sí, con una indicación", NO = "No", ESC_HINT = "Esc pausa";

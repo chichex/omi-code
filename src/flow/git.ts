@@ -108,13 +108,14 @@ export async function changedFiles(git: Git, root: string): Promise<string[]> {
 }
 
 /** Lleva los cambios sin commitear (también los archivos nuevos) del repo principal al worktree. Si no aplican sobre la base,
- * los deja donde estaban y falla. Devuelve los archivos que llevó. */
-export async function carryChanges(git: Git, from: string, to: string, label: string): Promise<string[]> {
-	const files = await changedFiles(git, from);
+ * los deja donde estaban y falla. Devuelve los archivos que llevó. `only`: lleva sólo esos (lo que ya estaba sin commitear al arrancar el flujo): lo que cambió
+ * después en el repo principal no es del flujo y queda donde está. */
+export async function carryChanges(git: Git, from: string, to: string, label: string, only?: readonly string[]): Promise<string[]> {
+	const dirty = await changedFiles(git, from), files = only ? dirty.filter((file) => only.includes(file)) : dirty;
 	if (!files.length) return [];
 	const stashTip = async () => (await gitRun(git, from, ["rev-parse", "--verify", "--quiet", "refs/stash"])).stdout.trim();
 	const before = await stashTip();
-	await gitOk(git, from, ["stash", "push", "--include-untracked", "--quiet", "-m", label], "No se pudieron guardar los cambios sin commitear");
+	await gitOk(git, from, ["stash", "push", "--include-untracked", "--quiet", "-m", label, ...(only ? ["--", ...files.map((file) => `:(literal)${file}`)] : [])], "No se pudieron guardar los cambios sin commitear");
 	// Un push que no guardó nada (por ejemplo, sólo un submódulo sucio) deja refs/stash en un stash viejo de la persona: ése no se lleva.
 	const stash = await stashTip();
 	if (!stash || stash === before) return [];

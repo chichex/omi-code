@@ -3,6 +3,9 @@
   "steps": [
     { "id": "disambiguation" },
 
+    { "id": "triage",
+      "settings": { "auto": true } },
+
     { "id": "implementation",
       "settings": { "auto": false, "setup": ["npm ci"], "gates": ["npm run typecheck", "npm test"], "max_attempts": 3 } },
 

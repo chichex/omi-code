@@ -44,34 +44,64 @@ export async function repoOf(g: GitHub, root: string): Promise<string> {
 	return data.nameWithOwner;
 }
 
-function issueOf(value: unknown, repo: string, number?: number): Issue & { state: string } {
+function issueOf(value: unknown, repo: string, number?: number, raw = false): Issue & { state: string } {
 	const data = object(value);
 	const n = data.number, url = data.url;
 	if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1 || (number !== undefined && n !== number)) throw new Error("GitHub devolvió otro issue");
 	if (typeof data.title !== "string" || !data.title.trim() || typeof data.body !== "string" || typeof url !== "string" || url.toLowerCase() !== `https://github.com/${repo}/issues/${n}`.toLowerCase()) throw new Error("Issue inválido");
-	return { number: n, title: terminalSafe(data.title).slice(0, 2000), body: terminalSafe(data.body).slice(0, 200000), url, state: String(data.state) };
+	return { number: n, title: terminalSafe(data.title).slice(0, 2000), body: raw ? data.body : terminalSafe(data.body).slice(0, 200000), url, state: String(data.state) };
 }
 
-export async function readIssue(g: GitHub, root: string, repo: string, number: number): Promise<Issue> {
+/** Lee el issue abierto. `raw`: el cuerpo tal como está en GitHub, sin sacarle controles (un \r de un CRLF, por ejemplo): para reescribirlo sin tocar el pedido byte a byte.
+ * Para mostrarlo o dárselo a un modelo, el cuerpo sin controles (el de siempre). `closed`: también lo lee si está cerrado (para mirar su cuerpo, no para tomarlo). */
+export async function readIssue(g: GitHub, root: string, repo: string, number: number, options: { raw?: boolean; closed?: boolean } = {}): Promise<Issue> {
 	if (!Number.isSafeInteger(number) || number < 1) throw new Error("Número de issue inválido");
-	const issue = issueOf(json(await gh(g, root, ["issue", "view", String(number), "--repo", repo, "--json", "number,title,body,url,state"])), repo, number);
-	if (issue.state !== "OPEN") throw new Error(`El issue #${number} está cerrado`);
+	const issue = issueOf(json(await gh(g, root, ["issue", "view", String(number), "--repo", repo, "--json", "number,title,body,url,state"])), repo, number, options.raw === true);
+	if (issue.state !== "OPEN" && !options.closed) throw new Error(`El issue #${number} está cerrado`);
 	return { number: issue.number, title: issue.title, body: issue.body, url: issue.url };
 }
 
-/** El título sale de la primera línea del pedido; el cuerpo es el pedido entero. Ej.: «arreglá el login\n…» → «arreglá el login». */
-export function issueDraft(text: string): { title: string; body: string } {
-	const request = text.trim();
-	if (!request) throw new Error("Falta el pedido: /omi-flow <qué hacer>");
-	if (request.length > 60000) throw new Error("El pedido es demasiado largo para un issue de GitHub");
-	return { title: shorten(request.split("\n").find((line) => line.trim()) ?? request, 80), body: `${request}\n\n<!-- omi-flow:request -->\n` };
+/** Cuánto puede medir el pedido de un issue nuevo: GitHub rechaza un cuerpo de más de 65 536 caracteres y OMI le suma su sección (issue-section.ts, de hasta unos 12 000). */
+export const ISSUE_REQUEST_MAX = 50_000;
+/** El título sale de la primera línea del pedido (o es `title`, si ya lo tiene); el pedido es el texto tal cual: se valida con una copia recortada y se guarda el original,
+ * así el cuerpo del issue lo lleva byte a byte. Ej.: «arreglá el login\n…» → «arreglá el login». */
+export function issueDraft(text: string, title?: string): { title: string; request: string } {
+	const trimmed = text.trim();
+	if (!trimmed) throw new Error("Falta el pedido: /omi-flow <qué hacer>");
+	if (text.length > ISSUE_REQUEST_MAX) throw new Error(`El pedido es demasiado largo para un issue de GitHub: hasta ${ISSUE_REQUEST_MAX} caracteres, porque OMI le suma su sección`);
+	return { title: shorten(title?.trim() || (trimmed.split("\n").find((line) => line.trim()) ?? trimmed), 80), request: text };
 }
-export async function createIssue(g: GitHub, root: string, repo: string, text: string): Promise<Issue> {
-	const draft = issueDraft(text);
+/** Crea el issue con ese título y cuerpo (que ya trae el pedido arriba y la sección de OMI, issue-section.ts) y devuelve su número y su link, sin leerlo de vuelta:
+ * quien llama lo guarda apenas GitHub lo confirma, así un fallo después no deja un issue que nadie sabe que existe. */
+export async function createIssue(g: GitHub, root: string, repo: string, draft: { title: string; body: string }): Promise<{ number: number; url: string }> {
 	const url = (await gh(g, root, ["issue", "create", "--repo", repo, "--title", draft.title, "--body-file", "-"], draft.body)).trim().split("\n").pop() ?? "";
 	const number = Number(/\/issues\/(\d+)$/.exec(url)?.[1]);
 	if (!Number.isSafeInteger(number) || number < 1) throw new Error("No se pudo confirmar el issue creado; revisalo en GitHub antes de reintentar");
-	return readIssue(g, root, repo, number);
+	return { number, url: `https://github.com/${repo}/issues/${number}` };
+}
+
+/** El cuerpo del issue, reemplazado. */
+export async function editIssueBody(g: GitHub, root: string, repo: string, number: number, body: string): Promise<void> {
+	if (!Number.isSafeInteger(number) || number < 1) throw new Error("Número de issue inválido");
+	await gh(g, root, ["issue", "edit", String(number), "--repo", repo, "--body-file", "-"], body);
+}
+
+const EDITS = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){userContentEdits(first:20){nodes{createdAt editor{login}}}}}}";
+const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+/** Quién editó por última vez el cuerpo del issue: de las últimas ediciones (`userContentEdits` de GraphQL), la más nueva que no es de `except`. OMI también edita el
+ * cuerpo (su sección), así que el último editor a secas puede ser la cuenta que corre OMI y no quien tocó el pedido: `except` es esa cuenta. undefined: nadie más lo editó o
+ * GitHub no dice quién. */
+export async function lastEditedBy(g: GitHub, root: string, repo: string, number: number, except?: string): Promise<string | undefined> {
+	if (!Number.isSafeInteger(number) || number < 1 || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new Error("Issue inválido");
+	const [owner, name] = repo.split("/") as [string, string];
+	const reply = await gh(g, root, ["api", "graphql", "--hostname", "github.com", "-f", `query=${EDITS}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`]);
+	const nodes = object(object(object(object(json(reply)).data).repository).issue).userContentEdits;
+	const list = nodes === null || nodes === undefined ? [] : object(nodes).nodes;
+	const edits = (Array.isArray(list) ? list : []).flatMap((node: unknown) => {
+		const item = object(node), login = item.editor === null || item.editor === undefined ? undefined : object(item.editor).login, at = typeof item.createdAt === "string" ? Date.parse(item.createdAt) : 0;
+		return typeof login === "string" && LOGIN.test(login) ? [{ login, at: Number.isNaN(at) ? 0 : at }] : [];
+	}).sort((a, b) => b.at - a.at);
+	return edits.find((edit) => edit.login.toLowerCase() !== except?.toLowerCase())?.login;
 }
 
 /** Un PR de esta rama del repo; undefined si es de un fork que usa el mismo nombre de rama, que no es nuestro. */

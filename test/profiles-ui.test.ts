@@ -29,7 +29,7 @@ test("Perfiles: la tabla crea perfiles, asigna modelo y effort por celda y elige
 	await f.edit([
 		"n", ...type("Rápido"), K.enter, "n", ...type("Cuidadoso"), K.enter,
 		// Cuidadoso › Implementador: dos/same/model con el effort que propone el selector.
-		K.down, K.enter, ...type("dos"), K.enter, K.enter,
+		K.down, K.down, K.enter, ...type("dos"), K.enter, K.enter,
 		"u", K.save,
 	], ["uno/same/model"]);
 	const screens = f.profileScreens.at(-1)!;
