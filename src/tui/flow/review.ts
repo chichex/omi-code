@@ -11,7 +11,7 @@ import { numbered, opensRound, PERSON, redact, safePath } from "../../flow/findi
 import { assertBranch, headOf, pushBranch, readCommitDiff, remoteHead } from "../../flow/git.ts";
 import { editBody, issueComments, lineComments, postComment, replyInThread, resolveThread, unreachable, viewer, type RemoteComment } from "../../flow/github-comments.ts";
 import { readPull } from "../../flow/github.ts";
-import { classifierSystem, classifierUser, LENS_MAX_PARTS, lensParts, lensSystem, lensUser, readableByVerifier, verifierDiff, verifierSystem, verifierUser } from "../../flow/lenses.ts";
+import { classifierSystem, classifierUser, cutMarked, LENS_MAX_PARTS, lensParts, lensSystem, lensUser, readableByVerifier, verifierDiff, verifierSystem, verifierUser } from "../../flow/lenses.ts";
 import { classesOf, commentUrl, markHandled, peopleComments, sortByClass, type CommentClass, type Person } from "../../flow/people.ts";
 import { pullRequestBody } from "../../flow/pr-body.ts";
 import { hasMarker, REPLY_MARKER, replyBody, ROUND_MARKER, roundComment } from "../../flow/review-comment.ts";
@@ -37,11 +37,15 @@ export function roundOf(state: FlowState, number: number): Round {
 	return round;
 }
 export const gitOf = (run: Run) => ({ runner: run.session.runner, signal: run.signal });
-/** Un comentario de OMI ya publicado: su marcador en la primera línea y escrito por quien usa `gh`. El marcador es HTML oculto y
- * cualquiera puede escribirlo: el de otro autor no cuenta, así no le impide a OMI publicar una ronda o una respuesta. Sin login
- * (GitHub no lo dijo), vale el marcador solo. */
-const published = (comments: readonly RemoteComment[], marker: string, me: string | undefined) =>
-	comments.some((comment) => hasMarker(comment.body, marker) && (me === undefined || comment.author === me));
+/** El comentario de OMI con ese marcador: su marcador en la primera línea y escrito por quien usa `gh` (`me`). El marcador es HTML oculto y
+ * cualquiera puede escribirlo: el de otro autor no cuenta, así no le impide a OMI publicar una ronda o una respuesta. Sin login (GitHub no lo
+ * dijo) no se sabe de quién es: vale el marcador solo para saber que ya se publicó, pero quien quiera cambiarlo no puede (ver `ownedBy`). Es la
+ * única regla de qué comentario con marcador es de OMI: la usan `published` y la edición de la ronda (late.ts). */
+export const ownComment = (comments: readonly RemoteComment[], marker: string, me: string | undefined): RemoteComment | undefined =>
+	comments.find((comment) => hasMarker(comment.body, marker) && (me === undefined || comment.author === me));
+/** OMI puede editar ese comentario: sabe quién es (`me`) y es suyo. Sin identidad comprobable no se edita ninguno con marcador. */
+export const ownedBy = (comment: RemoteComment | undefined, me: string | undefined): comment is RemoteComment => comment !== undefined && me !== undefined && comment.author === me;
+const published = (comments: readonly RemoteComment[], marker: string, me: string | undefined) => ownComment(comments, marker, me) !== undefined;
 const finish = (run: Run) => run.session.save((s) => moveOn(s, run.session.config(s)));
 /** Los lentes de OMI de `pr`; los propios (`path`) llegan en la Fase 6. */
 export const omiLenses = (step: FlowStep): string[] => step.lenses.filter((lens) => lens.kind === "omi").map((lens) => lens.id);
@@ -131,9 +135,17 @@ async function begin(run: Run, yes: boolean): Promise<"go" | "end" | "stop"> {
 	return "go";
 }
 
+/** Hasta cuánto del comentario de una persona guarda un hallazgo (`text` del estado): lo que sobra o GitHub no trajo se avisa con la marca de corte. */
+const FINDING_TEXT = 4000;
+/** El texto de un hallazgo que sale de un comentario: entero si entra; si no, cortado y con la marca «… (+N caracteres)» que el Implementador lee, con lo que
+ * faltó desde GitHub (`cut`) incluido. Nunca los primeros 4 000 caracteres en silencio. */
+const requestText = (person: Person): string => {
+	const text = redact(person.text);
+	return text.length <= FINDING_TEXT && !person.cut ? text : cutMarked(text, FINDING_TEXT - 40, person.cut);
+};
 export const asFinding = (person: Person, id: string): Finding => {
 	const path = person.path ? safePath(person.path) : undefined;
-	return { id, source: PERSON, severity: "unknown", text: redact(person.text).slice(0, 4000), ...(path ? { path, ...(person.line ? { line: person.line } : {}) } : {}),
+	return { id, source: PERSON, severity: "unknown", text: requestText(person), ...(path ? { path, ...(person.line ? { line: person.line } : {}) } : {}),
 		comment: { key: person.key, kind: person.kind, id: person.id, author: person.author.slice(0, 100), ...(person.thread ? { thread: person.thread } : {}) } };
 };
 

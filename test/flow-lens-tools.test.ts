@@ -11,7 +11,7 @@ import { processRunner } from "../src/core/exec.ts";
 import { readKit, type ToolKit } from "../src/tui/flow/lens-tools.ts";
 
 /** Un repo con `files` commiteados y las tools sobre ese commit. `runner` envuelve al de siempre para ver qué se le pide a Git. */
-async function repo(t: TestContext, files: Record<string, string>, runner: Runner = processRunner): Promise<{ kit: ToolKit; root: string; commit: string }> {
+async function repo(t: TestContext, files: Record<string, string>, runner: Runner = processRunner, listMs?: number): Promise<{ kit: ToolKit; root: string; commit: string }> {
 	const root = await mkdtemp(join(tmpdir(), "omi-lens-tools-"));
 	t.after(() => rm(root, { recursive: true, force: true }));
 	const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -19,7 +19,7 @@ async function repo(t: TestContext, files: Record<string, string>, runner: Runne
 	for (const [path, content] of Object.entries(files)) { await mkdir(dirname(join(root, path)), { recursive: true }); await writeFile(join(root, path), content); }
 	git("add", "-f", "."); git("commit", "-q", "-m", "chore: inicial");
 	const commit = git("rev-parse", "HEAD");
-	return { kit: readKit({ runner, worktree: root, commit }), root, commit };
+	return { kit: readKit({ runner, worktree: root, commit, ...(listMs ? { listMs } : {}) }), root, commit };
 }
 const run = (kit: ToolKit, name: string, args: Record<string, string | number>) => kit.run({ name, arguments: args }, new AbortController().signal);
 const SECRET = "CREDENCIAL_SECRETA_9f3a";
@@ -88,7 +88,75 @@ test("lens-tools (#164 A7): read con offset lee un tramo de un archivo de más d
 	assert.deepEqual((await run(kit, "read", { path: "data/big.txt", offset: 59_000, limit: 3 })).text.split("\n"), [
 		"data/big.txt (líneas 59000 a 59002 de 60000)", `59000: línea 58999 ${"x".repeat(30)}`, `59001: línea 59000 ${"x".repeat(30)}`, `59002: línea 59001 ${"x".repeat(30)}`, "… 998 líneas más: seguí con offset=59003",
 	]);
-	assert.deepEqual(await run(kit, "read", { path: "data/huge.txt", offset: 2 }), { text: "data/huge.txt pesa más de 16 MiB: buscá adentro con grep", isError: true });
+	// Un archivo que no se puede abrir lo dice claro, y no remite a `grep` (que remite a `read` para el resto de una línea larga: un círculo).
+	const huge = await run(kit, "read", { path: "data/huge.txt", offset: 2 });
+	assert.deepEqual(huge, { text: "data/huge.txt pesa más de 16 MiB: read no abre un archivo tan grande, tampoco un tramo con offset", isError: true }); assert.doesNotMatch(huge.text, /grep/);
+	assert.match(kit.tools.find((tool) => tool.name === "read")!.description, /Un archivo de más de 16 MiB no se abre, tampoco un tramo\./);
+});
+
+test("lens-tools (#164 h3 de #165): los archivos de credenciales más comunes también se excluyen de `grep` por patrón, no sólo uno por uno: sin poder listar el árbol, ninguno gasta el tope de salida; y lo que el diff sí muestra se sigue buscando", async (t) => {
+	const lines = Array.from({ length: 9000 }, (_, i) => `    "NEEDLE ${i}": "${"x".repeat(25)}",`).join("\n");
+	const files: Record<string, string> = { "src/a.ts": "export const NEEDLE = 1;\n", ".env.example": "NEEDLE=ejemplo\n", "src/credentials.ts": "export const NEEDLE = 2;\n" };
+	// Seis archivos de credenciales de ~400 KB cada uno: juntos pasan el tope de salida de la búsqueda (2 MiB).
+	for (const path of ["a/.env", "b/.env.local", "c/credentials.json", "d/id_rsa", "e/server.PEM", "f/.NPMRC"]) files[path] = `${lines}\n`;
+	assert.ok(lines.length * 6 > 2 * 1024 * 1024, "juntos pasan el tope de salida");
+	const asked: string[][] = [];
+	// `ls-tree` falla: no hay exclusión por archivo. Antes, una búsqueda común devolvía «hay demasiadas coincidencias».
+	const blind: Runner = { run: (command, args, options) => { if (args.includes("grep")) asked.push(args); return args.includes("ls-tree") ? Promise.resolve({ code: 128, stdout: "", stderr: "fatal" }) : processRunner.run(command, args, options); } };
+	const { kit } = await repo(t, files, blind);
+	const out = await run(kit, "grep", { pattern: "NEEDLE" });
+	assert.deepEqual(out.text.split("\n").sort(), [".env.example:1: NEEDLE=ejemplo", "src/a.ts:1: export const NEEDLE = 1;", "src/credentials.ts:1: export const NEEDLE = 2;"], "se busca en lo que el diff muestra, y en nada de lo que omite");
+	assert.equal(out.isError, false);
+	for (const glob of ["**/.env", "**/.env.local", "**/credentials.json", "**/id_rsa", "**/?*.pem", "**/.npmrc"]) assert.ok(asked[0]!.includes(`:(exclude,glob,icase)${glob}`), glob);
+	assert.ok(!asked[0]!.includes(":(exclude,glob,icase)**/.env.example") && !asked[0]!.some((arg) => /credentials\.ts/.test(arg)), "lo que el diff muestra no se excluye");
+});
+
+test("lens-tools (#164 h11 y h12 de #165): `read`, `ls` y `grep` aceptan la ruta tal como la muestra `grep`: un salto de línea va como «\\x0a» y el lente puede abrir el archivo y seguir una línea larga", async (t) => {
+	const long = `${"a".repeat(500)}FIN`;
+	const { kit } = await repo(t, { "a\nb.ts": `export const NEEDLE = "${long}";\nsegunda\n`, "dir\n/ok.ts": "export const NEEDLE = 2;\n", "src/c.ts": "export const NEEDLE = 3;\n" });
+	const line = `export const NEEDLE = "${long}";`, hits = (await run(kit, "grep", { pattern: "NEEDLE" })).text.split("\n").sort();
+	assert.ok(hits.includes(`a\\x0ab.ts:1: ${line.slice(0, 400)}… (+${line.length - 400} caracteres)`), hits.join("|"));
+	assert.ok(hits.includes("dir\\x0a/ok.ts:1: export const NEEDLE = 2;"));
+	// Antes `read` rechazaba la ruta: la barra invertida del escape y el control real no pasan `safePath`.
+	assert.deepEqual(await run(kit, "read", { path: "a\\x0ab.ts", offset: 1, limit: 1, column: 400 }), { text: `a\\x0ab.ts (líneas 1 a 1 de 2, desde la columna 400)\n1: ${line.slice(399)}\n… 1 líneas más: seguí con offset=2`, isError: false });
+	assert.equal((await run(kit, "read", { path: "a\\x0ab.ts", offset: 2 })).text.split("\n")[1], "2: segunda");
+	assert.equal((await run(kit, "read", { path: "dir\\x0a/ok.ts" })).text, "dir\\x0a/ok.ts (líneas 1 a 1 de 1)\n1: export const NEEDLE = 2;");
+	assert.deepEqual((await run(kit, "ls", {})).text.split("\n").sort(), ["a\\x0ab.ts", "dir\\x0a/", "src/"]);
+	assert.equal((await run(kit, "ls", { path: "dir\\x0a" })).text, "dir\\x0a/ok.ts");
+	assert.equal((await run(kit, "grep", { pattern: "NEEDLE", path: "dir\\x0a" })).text, "dir\\x0a/ok.ts:1: export const NEEDLE = 2;");
+	// Lo demás de la ruta se valida igual: un «..» o una barra invertida suelta no pasan por más escapes que lleve.
+	for (const path of ["a\\b.ts", "/a\\x0ab.ts", "a/../b\\x0a", "a\\x0a/../../etc"]) { const out = await run(kit, "read", { path }); assert.equal(out.isError, true, path); assert.match(out.text, /^la ruta tiene que ser relativa a la raíz del repo/, path); }
+	assert.match((await run(kit, "read", { path: "a\\x0ac.ts" })).text, /^a\\x0ac\.ts no existe en el commit revisado/);
+});
+
+test("lens-tools (#164 h-omitidos de #165): el listado del árbol que no responde en su plazo no cuelga la búsqueda ni se guarda: `grep` sigue sin la lista por archivo y la próxima búsqueda lo vuelve a intentar", async (t) => {
+	let listed = 0;
+	// La primera vez que se lista el árbol, Git no contesta ni mira la señal; las siguientes, sí.
+	const hung: Runner = { run: (command, args, options) => { if (args.includes("ls-tree") && ++listed === 1) return new Promise<CommandResult>(() => {}); return processRunner.run(command, args, options); } };
+	const { kit } = await repo(t, { "src/a.ts": "export const NEEDLE = 1;\n", ".env": `NEEDLE=${SECRET}\n` }, hung, 50);
+	// Antes la búsqueda esperaba para siempre a un listado que no iba a volver: el cache guardaba la promesa colgada.
+	const first = await Promise.race([run(kit, "grep", { pattern: "NEEDLE" }), new Promise<string>((resolve) => setTimeout(() => resolve("colgado"), 3000))]);
+	assert.deepEqual(first, { text: "src/a.ts:1: export const NEEDLE = 1;", isError: false });
+	assert.equal((await run(kit, "grep", { pattern: "NEEDLE" })).text, "src/a.ts:1: export const NEEDLE = 1;"); assert.equal(listed, 2, "lo que no se pudo listar no se guardó");
+	// Esta vez el listado anduvo: se guarda, y no se vuelve a pedir.
+	assert.equal((await run(kit, "grep", { pattern: "NEEDLE" })).text, "src/a.ts:1: export const NEEDLE = 1;"); assert.equal(listed, 2);
+});
+
+test("lens-tools (#164 h-omitidos de #165): una señal cortada de quien pidió el listado no le tira la búsqueda a quien lo comparte, y el listado no se guarda", async (t) => {
+	let listed = 0;
+	// El primer listado se corta con la señal, como el de un runner real.
+	const spy: Runner = { run: (command, args, options) => {
+		if (args.includes("ls-tree") && ++listed === 1) return new Promise<CommandResult>((_resolve, reject) => options!.signal!.addEventListener("abort", () => reject(options!.signal!.reason), { once: true }));
+		return processRunner.run(command, args, options);
+	} };
+	const { kit } = await repo(t, { "src/a.ts": "export const NEEDLE = 1;\n", ".env": `NEEDLE=${SECRET}\n` }, spy);
+	const cut = new AbortController();
+	const first = kit.run({ name: "grep", arguments: { pattern: "NEEDLE" } }, cut.signal), second = run(kit, "grep", { pattern: "NEEDLE" });
+	setTimeout(() => cut.abort(), 20);
+	await assert.rejects(first, "la búsqueda de la señal cortada se corta");
+	// Antes la segunda recibía el rechazo del listado de la primera y fallaba con «la tool falló».
+	assert.deepEqual(await second, { text: "src/a.ts:1: export const NEEDLE = 1;", isError: false });
+	assert.equal((await run(kit, "grep", { pattern: "NEEDLE" })).isError, false); assert.equal(listed, 2, "el listado cortado no se guardó");
 });
 
 test("lens-tools (#164 A8): grep lee una ruta con un salto de línea entera: no la pierde ni se la atribuye a otro archivo", async (t) => {

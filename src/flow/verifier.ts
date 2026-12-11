@@ -4,7 +4,7 @@
 // comprobar, queda como lo dieron los lentes. En la misma llamada clasifica los comentarios de personas que van a entrar en la ronda
 // (#151): `pide`, `pregunta`, `informa` o `aprueba`; el que informa o aprueba no es un hallazgo. Lógica pura: qué se le pide, cómo se lee su respuesta y cómo se aplica; la llamada vive
 // en tui/flow/lens-call.ts.
-import { isSeverity, jsonOf, lensesOf, opensRound, redact, safePath, SEVERITIES, type RawFinding, type Severity } from "./findings.ts";
+import { isSeverity, jsonOf, lensesOf, redact, safePath, uncut, weight, type RawFinding, type Severity } from "./findings.ts";
 import { isCommentClass, type Classified } from "./people.ts";
 import type { Discarded, Finding } from "./state.ts";
 
@@ -48,11 +48,15 @@ export interface Verdict { findings: RawFinding[]; discarded: Discarded[]; used:
 
 const text = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
 const ids = (value: unknown): string[] | undefined => Array.isArray(value) && value.length > 0 && value.every((id) => typeof id === "string" && id !== "") ? [...new Set<string>(value)].slice(0, 200) : undefined;
+/** Los ids que menciona un ítem, aunque el ítem esté mal formado y no valga: lo que se confunde de ronda o inventa también está ahí. */
+const mentioned = (value: unknown): string[] => Array.isArray(value) ? [...new Set(value.filter((id): id is string => typeof id === "string" && id !== ""))].slice(0, 200) : [];
 
 /** Qué tiene mal una respuesta con ítems, según los ids que recibió (`known`); undefined si está bien. Un id que no recibió o uno que ya está
- * en otro ítem la invalidan: o se confundió de ronda o inventa, y lo que dice de un hallazgo (su texto, un motivo) quedaría aplicado a otro. */
-function badIds(items: readonly { from: readonly string[] }[], known: ReadonlySet<string>): string | undefined {
-	const all = items.flatMap((item) => item.from);
+ * en otro ítem la invalidan: o se confundió de ronda o inventa, y lo que dice de un hallazgo (su texto, un motivo) quedaría aplicado a otro. Se
+ * miran los ids de todos los ítems, también los que no valen por su formato (sin `reason`, con una severidad que no existe): `ids` es lo que
+ * menciona cada ítem, uno por ítem. */
+function badIds(items: readonly (readonly string[])[], known: ReadonlySet<string>): string | undefined {
+	const all = items.flat();
 	if (!all.length) return undefined;
 	if (!all.some((id) => known.has(id))) return "ningún ítem corresponde a un hallazgo que recibió";
 	const invented = all.find((id) => !known.has(id));
@@ -75,9 +79,10 @@ export function parseVerifierReply(raw: string, known?: ReadonlySet<string>): Ve
 	if (!Array.isArray(fields.findings) && !Array.isArray(fields.discarded) && !Array.isArray(fields.comments)) return { ok: false, reason: "la respuesta no cumple el formato del verificador" };
 	// Si la llamada mandó hallazgos, una respuesta con sólo `comments` los deja como los dieron los lentes, con repetidos, y sin decir que no se verificó.
 	if (known?.size && !Array.isArray(fields.findings) && !Array.isArray(fields.discarded)) return { ok: false, reason: "la respuesta no trae findings ni discarded: recibió hallazgos que verificar" };
-	const kept: Kept[] = [], dropped: Dropped[] = [], classes: Classified[] = [];
+	const kept: Kept[] = [], dropped: Dropped[] = [], classes: Classified[] = [], claimed: string[][] = [];
 	const listed = (value: unknown): Record<string, unknown>[] => (Array.isArray(value) ? value : []).filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null);
 	for (const item of listed(fields.findings)) {
+		claimed.push(mentioned(item.from));
 		const from = ids(item.from);
 		if (!from || !isSeverity(item.severity)) continue;
 		// Con varios `from` el texto es lo que junta: sin él no hay qué publicar. Con uno, sin texto queda el del lente.
@@ -89,6 +94,7 @@ export function parseVerifierReply(raw: string, known?: ReadonlySet<string>): Ve
 		});
 	}
 	for (const item of listed(fields.discarded)) {
+		claimed.push(mentioned(item.from));
 		const from = ids(item.from);
 		if (from && text(item.reason)) dropped.push({ from, reason: item.reason });
 	}
@@ -96,17 +102,14 @@ export function parseVerifierReply(raw: string, known?: ReadonlySet<string>): Ve
 	const given = (Array.isArray(fields.findings) ? fields.findings.length : 0) + (Array.isArray(fields.discarded) ? fields.discarded.length : 0);
 	if (given > 0 && !kept.length && !dropped.length) return { ok: false, reason: "la respuesta no cumple el formato del verificador" };
 	// Ids que no recibió o repetidos: no vale aunque haya clasificado comentarios.
-	const wrong = known && badIds([...kept, ...dropped], known);
+	const wrong = known && badIds(claimed, known);
 	if (wrong) return { ok: false, reason: wrong };
 	// Un comentario sin id se ignora; uno con una clase que no es una de las cuatro queda con `null`: no se clasificó y entra en la ronda.
 	for (const item of listed(fields.comments)) if (text(item.id)) classes.push({ id: item.id, class: isCommentClass(item.class) ? item.class : null });
 	return { ok: true, kept, dropped, ...(classes.length ? { classes } : {}) };
 }
 
-const rank = (severity: Severity) => SEVERITIES.indexOf(severity);
-/** Qué tan arriba está una severidad, de menos a más: primero si abre ronda y después el orden de `SEVERITIES`. Un `low` queda debajo de
- * un `unknown` aunque el orden los ponga al revés: `unknown` abre ronda y `low`, no. */
-const weight = (severity: Severity) => (opensRound({ severity }) ? 0 : SEVERITIES.length) + rank(severity);
+/** La más alta de las severidades de `findings` (ver `weight`: la que abre ronda antes que la que no). */
 const worst = (findings: readonly Finding[]): Severity => findings.reduce<Severity>((top, finding) => weight(finding.severity) < weight(top) ? finding.severity : top, findings[0]!.severity);
 /** Hasta 20 lentes, sin repetir, en el orden en que aparecen. */
 const seenBy = (findings: readonly Finding[]): string[] => [...new Set(findings.flatMap(lensesOf))].slice(0, 20);
@@ -133,7 +136,9 @@ export function applyVerdict(input: readonly Finding[], reply: Said): Verdict {
 		touched++;
 		const lenses = seenBy(mine), was = worst(mine), lead = mine.find((finding) => finding.path) ?? mine[0]!;
 		// Al verificador sólo le llegó el principio de cada texto: si el del lente era más largo y es el único, no lo reemplaza.
-		const own = mine.length === 1 && (mine[0]!.text.length > VERIFIER_TEXT_MAX || !item.text) ? mine[0]!.text : item.text ?? lead.text;
+		// Con la marca de corte que le pusimos copiada al final, el texto del verificador no la publica (ver `cutMarked`).
+		const said = item.text === undefined ? undefined : uncut(item.text) || undefined;
+		const own = mine.length === 1 && (mine[0]!.text.length > VERIFIER_TEXT_MAX || !said) ? mine[0]!.text : said ?? lead.text;
 		const reason = item.severity !== was ? item.why?.trim() : undefined, severity = item.severity !== was && !reason ? was : item.severity;
 		// La línea del lente se conserva si el verificador repite su archivo sin línea; con otro archivo, no.
 		const path = item.path ?? lead.path, line = item.line ?? (path === lead.path ? lead.line : undefined);

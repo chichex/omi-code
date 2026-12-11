@@ -284,15 +284,17 @@ export function drive(f: Fixture, loaded: Loaded = f) {
 	};
 	return {
 		emit,
-		/** Espera a que el flujo esté en `want` en el disco. Pausado, espera también a que la sesión lo sepa (su pie dice «pausado»): el estado se
-		 * escribe antes de que la sesión lo guarde en memoria, y un /omi-flow en esa ventana contesta «ya está corriendo» y no retoma nada: el
-		 * flujo queda pausado y el test espera para siempre. Si la sesión ya no muestra nada (se cerró), no espera más de 2 s. Si no llega, el
-		 * error trae `diagnose`. */
-		async reached(want: string) {
-			await until(async () => (await state())?.status === want, `el flujo ${want}`, 30000, diagnose);
+		/** Espera a que el flujo esté en `want` en el disco. Pausado, espera también a que la sesión lo sepa (su pie dice «pausado», o ya no dice nada):
+		 * el estado se escribe antes de que la sesión lo guarde en memoria, y un /omi-flow en esa ventana contesta «ya está corriendo» y no retoma
+		 * nada: el flujo queda pausado y el test espera para siempre. Si la sesión sigue creyendo que corre después de 2 s, falla acá, con
+		 * `diagnose`, y no más adelante en un `done` que nunca llega. Una sesión cerrada (`session_shutdown`) ya no muestra nada: con ella se espera
+		 * el disco con `until`. */
+		async reached(want: string, ms = 30000) {
+			await until(async () => (await state())?.status === want, `el flujo ${want}`, ms, diagnose);
 			if (want !== "paused") return;
-			const end = Date.now() + 2000, knows = () => f.statuses.at(-1)?.endsWith("pausado") ?? true;
+			const end = Date.now() + 2000, knows = () => { const last = f.statuses.at(-1); return last === undefined || last.endsWith("pausado"); };
 			while (!knows() && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 5));
+			if (!knows()) throw new Error(`No pasó a tiempo: el flujo quedó pausado en el disco pero la sesión sigue creyendo que corre\n${await diagnose()}`);
 		},
 		diagnose,
 		command: (args: string) => loaded.commands.get("omi-flow")!(args, f.ctx),

@@ -15,6 +15,14 @@ export const lensesOf = (finding: Pick<Finding, "source" | "lenses">): readonly 
 /** Un `low` se anota y no abre ronda. Todo lo demás sí, también `unknown` y el comentario de una persona, que no trae severidad
  * hasta que el Implementador la asigna. */
 export const opensRound = (finding: Pick<Finding, "severity">): boolean => finding.severity !== "low";
+/** Qué tan abajo está una severidad: 0 es la más alta. Primero cuenta si abre ronda y después el orden de `SEVERITIES`: un `unknown` (abre ronda)
+ * queda por encima de un `low` (no), aunque el orden los ponga al revés. Es lo que mide «la más alta» del verificador y lo que ordena `numbered`, así el
+ * tope de la ronda no deja afuera un `unknown` antes que un `low`. */
+export const weight = (severity: Severity): number => (opensRound({ severity }) ? 0 : SEVERITIES.length) + SEVERITIES.indexOf(severity);
+
+/** Le saca a un texto la marca «… (+N caracteres)» con la que se le avisa a un modelo que le llegó cortado (ver `cutMarked`, en lenses.ts): si la copia
+ * en lo que devuelve, no es parte del texto que se publica. Ej.: «falta validar… (+120 caracteres)» → «falta validar». */
+export const uncut = (value: string): string => value.replace(/(?:…\s*)?\(\+\d+ caracteres\)\s*$/, "").trimEnd();
 
 // Tapar secretos va antes de cualquier otro tratamiento de un texto que se publica o se guarda: lo que escribe un lente, el
 // Implementador o una persona puede traer un token pegado de un log.
@@ -92,6 +100,6 @@ export function parseLensReply(raw: string, lens: string): LensReply {
 
 /** Los hallazgos de una ronda, con id propio (h1, h2…) y en orden de gravedad. */
 export function numbered(found: readonly RawFinding[], from = 0): Finding[] {
-	const rank = (finding: RawFinding) => SEVERITIES.indexOf(finding.severity);
+	const rank = (finding: RawFinding) => weight(finding.severity);
 	return [...found].sort((a, b) => rank(a) - rank(b)).map((finding, index) => ({ ...finding, id: `h${from + index + 1}` }));
 }

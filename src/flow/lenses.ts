@@ -104,14 +104,25 @@ const SAFE_ENV = /\.env\.(?:example|sample|template|dist)$/;
 // El código que maneja credenciales sí se revisa: `.env.ts` o `credentials.ts` son código, no secretos.
 const CODE = /\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|swift|php|cs|md|mdx)$/i;
 const sensitive = (path: string) => SENSITIVE.test(path) && !SAFE_ENV.test(path) && !CODE.test(path);
-// Ni lockfiles ni archivos generados: nadie los revisa línea por línea y pueden ser megas.
-const GENERATED = /(^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|go\.sum|poetry\.lock|Pipfile\.lock|composer\.lock|Gemfile\.lock|[^/]+\.min\.(?:js|css)|[^/]+\.map)$/;
+// Ni lockfiles ni archivos generados: nadie los revisa línea por línea y pueden ser megas. Una sola lista arma la regex de abajo y los patrones de
+// `GENERATED_GLOBS`: lo que una omite, el otro lo excluye de `grep`.
+/** Los nombres de lockfiles que se omiten, en cualquier directorio. */
+export const GENERATED_NAMES: readonly string[] = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "Cargo.lock", "go.sum", "poetry.lock", "Pipfile.lock", "composer.lock", "Gemfile.lock"];
+/** Las terminaciones de archivos generados que se omiten: cualquier nombre (al menos un carácter) que termine así. */
+export const GENERATED_SUFFIXES: readonly string[] = [".min.js", ".min.css", ".map"];
+const literal = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const GENERATED = new RegExp(`(^|/)(?:${GENERATED_NAMES.map(literal).join("|")}|[^/]+(?:${GENERATED_SUFFIXES.map(literal).join("|")}))$`);
 // Los mismos archivos que GENERATED, como pathspecs `glob` de Git: `grep` los excluye por patrón en el propio comando (ej.: `:(exclude,glob)**/yarn.lock`)
 // y no uno por uno, así ninguno gasta su tope de salida aunque el repo tenga miles. `?*` es «al menos un carácter», como `[^/]+`.
 /** Los patrones `glob` de Git de lo generado, cada uno en cualquier directorio. */
-export const GENERATED_GLOBS: readonly string[] = [
-	...["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "Cargo.lock", "go.sum", "poetry.lock", "Pipfile.lock", "composer.lock", "Gemfile.lock"].map((name) => `**/${name}`),
-	"**/?*.min.js", "**/?*.min.css", "**/?*.map",
+export const GENERATED_GLOBS: readonly string[] = [...GENERATED_NAMES.map((name) => `**/${name}`), ...GENERATED_SUFFIXES.map((suffix) => `**/?*${suffix}`)];
+/** Los archivos de credenciales más comunes como pathspecs `glob` de Git (se usan con `icase`, como la regex SENSITIVE), para que `grep` los excluya por
+ * patrón además de uno por uno. Es un subconjunto de SENSITIVE: nunca excluye lo que el diff sí muestra (`.env.example`, `.env.ts`, `credentials.ts`). */
+export const SENSITIVE_GLOBS: readonly string[] = [
+	...[".env", ".env.local", ".env.production", ".env.development", ".env.staging", ".env.test", ".env.prod", ".env.dev", ".npmrc", ".netrc", ".git-credentials", "auth.json", "credentials", ".credentials",
+		"id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"].map((name) => `**/${name}`),
+	...["json", "yml", "yaml", "ini", "toml", "xml", "conf", "cfg", "csv"].flatMap((ext) => [`**/credentials.${ext}`, `**/.credentials.${ext}`]),
+	...["pem", "key", "p12", "pfx"].map((ext) => `**/?*.${ext}`),
 ];
 /** Las rutas que nombra la cabecera de una sección (hasta el primer @@): la de antes y la de después de un rename, también
  * entre comillas. Una ruta con espacios se corta en pedazos: el último sigue terminando en el nombre del archivo. */
@@ -190,11 +201,12 @@ export const leftOut = (left: number, budget: number): string =>
 /** Corta `text` en `size` caracteres sin partir un par sustituto (un emoji). */
 const clip = (text: string, size: number): string => text.slice(0, size > 0 && size < text.length && /[\uD800-\uDBFF]/.test(text[size - 1]!) ? size - 1 : size);
 /** `text` hasta `max` caracteres. Si era más largo, termina en «… (+N caracteres)»: quien lo lee (un modelo) sabe que le falta y cuánto, y no
- * toma el principio por el todo. Ej.: 1 700 caracteres con tope 1 500 → los primeros 1 500 y «… (+200 caracteres)». */
-export function cutMarked(text: string, max: number): string {
-	if (text.length <= max) return text;
+ * toma el principio por el todo. `missing`: lo que ya le faltaba a `text` antes de llegar (un cuerpo que GitHub trajo cortado), que también cuenta.
+ * Ej.: 1 700 caracteres con tope 1 500 → los primeros 1 500 y «… (+200 caracteres)». */
+export function cutMarked(text: string, max: number, missing = 0): string {
+	if (text.length <= max && !missing) return text;
 	const head = clip(text, max);
-	return `${head}… (+${text.length - head.length} caracteres)`;
+	return `${head}… (+${text.length - head.length + missing} caracteres)`;
 }
 
 /** La sección «Indicaciones de la persona» del pedido de un lente o del verificador, con una línea en blanco al final; sin indicaciones
@@ -258,8 +270,8 @@ export function verifierDiff(parts: readonly string[], budget = VERIFIER_DIFF_BU
 export const VERIFIER_COMMENT_MAX = 1500;
 const PLACE: Readonly<Record<Person["kind"], string>> = { pr: "comentario general del PR", line: "línea del diff", review: "cuerpo de una review", issue: "comentario del issue" };
 /** El verificador lo ve entero (con los secretos tapados): sólo así puede decir que no pide nada. Uno que GitHub trajo cortado (`cut`) no se ve
- * entero aunque lo que queda sea corto: ej. «Corregido.», 20 000 espacios y «pero falta el test» llega como «Corregido.». */
-export const readableByVerifier = (person: Pick<Person, "text" | "cut">): boolean => !person.cut && redact(person.text).length <= VERIFIER_COMMENT_MAX;
+ * entero aunque lo que queda sea corto, y uno que responde a un comentario que vino cortado (`parentCut`) tampoco ve de qué depende. */
+export const readableByVerifier = (person: Pick<Person, "text" | "cut" | "parentCut">): boolean => !person.cut && !person.parentCut && redact(person.text).length <= VERIFIER_COMMENT_MAX;
 
 /** Los comentarios de personas como los lee el verificador: `c1`, `c2`… en el orden en que llegan, sin el autor, con los secretos tapados y,
  * si responde en un hilo, el comentario al que responde (hasta `PARENT_MAX` caracteres; si era más largo, termina en «… (+N caracteres)»). */

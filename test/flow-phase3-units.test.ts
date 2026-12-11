@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { defaultFlowConfig } from "../src/flow/config.ts";
-import { lensesOf, numbered, opensRound, parseLensReply, redact, safePath } from "../src/flow/findings.ts";
+import { lensesOf, numbered, opensRound, parseLensReply, redact, safePath, uncut, weight } from "../src/flow/findings.ts";
 import { applyHandled, checkHandled } from "../src/flow/handled.ts";
 import { asksNothing, classesOf, COMMENT_CLASSES, commentId, commentUrl, entersRound, HANDLED_MAX, markHandled, PARENT_MAX, rememberClasses, sortByClass, type CommentClass, type Person } from "../src/flow/people.ts";
-import { classifierSystem, classifierUser, cutMarked, fence, GENERATED_GLOBS, INDICATION_TEXT_MAX, INDICATIONS_BUDGET, indicationsSection, LENS_MAX_TOOL_CALLS, LENS_PART_BUDGET, lensParts, lensSystem, lensUser, omittedPath, readableByVerifier, VERIFIER_COMMENT_MAX, verifierDiff, verifierSystem, verifierUser, type Indication } from "../src/flow/lenses.ts";
+import { classifierSystem, classifierUser, cutMarked, fence, GENERATED_GLOBS, GENERATED_NAMES, GENERATED_SUFFIXES, SENSITIVE_GLOBS, INDICATION_TEXT_MAX, INDICATIONS_BUDGET, indicationsSection, LENS_MAX_TOOL_CALLS, LENS_PART_BUDGET, lensParts, lensSystem, lensUser, omittedPath, readableByVerifier, VERIFIER_COMMENT_MAX, verifierDiff, verifierSystem, verifierUser, type Indication } from "../src/flow/lenses.ts";
 import { code, codeBlock, longestTicks } from "../src/flow/markdown.ts";
 import { pullRequestBody } from "../src/flow/pr-body.ts";
 import { DISCARDED_BUDGET, discardedLine, discardedList, findingLine, hasMarker, isOmiBody, moreInState, publishable, replyBody, roundComment, unaskedItem, unaskedLine, unaskedList, unverifiedTail } from "../src/flow/review-comment.ts";
@@ -757,7 +757,11 @@ test("lenses y people (#164 B3): lo que responde un comentario llega con la marc
 	assert.equal(seen(classifierUser([asPerson({ id: 5, kind: "line", text: "x", thread: 4, parent: "p".repeat(PARENT_MAX) })]))[0]!.reply_to, "p".repeat(PARENT_MAX), "entero, sin marca");
 	for (const system of [verifierSystem(), classifierSystem()]) assert.match(system, /Si `reply_to` termina en «\(\+N caracteres\)», te llegó cortado: sin el texto entero, ante la duda, `pide`/);
 	// «Corregido.», 20 000 espacios y «pero falta el test»: GitHub lo trae cortado en «Corregido.», que parece corto.
-	assert.equal(readableByVerifier({ text: "Corregido." }), true); assert.equal(readableByVerifier({ text: "Corregido.", cut: true }), false);
+	assert.equal(readableByVerifier({ text: "Corregido." }), true); assert.equal(readableByVerifier({ text: "Corregido.", cut: 5018 }), false);
+	// Una respuesta a un comentario raíz que GitHub trajo cortado no se ve entera aunque ella sea corta (h2 de la ronda 1 de #165).
+	assert.equal(readableByVerifier({ text: "Totalmente de acuerdo", parentCut: true }), false);
+	// La marca suma lo que ya le faltaba a un texto que llegó cortado de GitHub.
+	assert.equal(cutMarked("a".repeat(10), 10), "a".repeat(10)); assert.equal(cutMarked("a".repeat(10), 10, 7), `${"a".repeat(10)}… (+7 caracteres)`); assert.equal(cutMarked("a".repeat(15), 10, 7), `${"a".repeat(10)}… (+12 caracteres)`);
 });
 
 test("markdown y lenses (#164 B8): la cerca se calcula sin un argumento por racha: un texto con cientos de miles de rachas no tira un RangeError", () => {
@@ -821,11 +825,52 @@ test("lenses (#164 A4): los patrones de Git que excluyen lo generado son los mis
 		const name = glob.slice(3).replace("?*", "x");
 		for (const path of [name, `dir/sub/${name}`]) assert.equal(omittedPath(path), "lockfile o archivo generado", `${glob} → ${path}`);
 	}
-	// Y no falta ninguno: cada nombre que omittedPath marca como generado tiene su patrón.
-	const named = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "Cargo.lock", "go.sum", "poetry.lock", "Pipfile.lock", "composer.lock", "Gemfile.lock"];
-	for (const name of named) { assert.ok(GENERATED_GLOBS.includes(`**/${name}`), name); assert.equal(omittedPath(name), "lockfile o archivo generado", name); }
-	for (const glob of ["**/?*.min.js", "**/?*.min.css", "**/?*.map"]) assert.ok(GENERATED_GLOBS.includes(glob), glob);
-	assert.equal(GENERATED_GLOBS.length, named.length + 3);
+	// Una sola lista arma la regex y los patrones: cada nombre y cada terminación de la lista se omite y tiene su patrón, ni uno más ni uno menos.
+	for (const name of GENERATED_NAMES) { assert.ok(GENERATED_GLOBS.includes(`**/${name}`), name); assert.equal(omittedPath(name), "lockfile o archivo generado", name); assert.equal(omittedPath(`dir/${name}`), "lockfile o archivo generado", name); }
+	for (const suffix of GENERATED_SUFFIXES) { assert.ok(GENERATED_GLOBS.includes(`**/?*${suffix}`), suffix); assert.equal(omittedPath(`dist/app${suffix}`), "lockfile o archivo generado", suffix); assert.equal(omittedPath(suffix), undefined, `${suffix} solo no es un archivo generado`); }
+	assert.equal(GENERATED_GLOBS.length, GENERATED_NAMES.length + GENERATED_SUFFIXES.length);
+	for (const name of ["yarn.lock", "bun.lockb", "Cargo.lock"]) assert.ok(GENERATED_NAMES.includes(name), `${name} sigue en la lista`);
+	for (const near of ["yarn.lockx", "my-yarn.lock", "a.min.jsx", "a.mapx"]) assert.equal(omittedPath(near), undefined, near);
 	// Un nombre que sólo parece generado no se excluye: `.map` solo no es un archivo `*.map`.
 	assert.equal(omittedPath(".map"), undefined); assert.equal(omittedPath("src/map.ts"), undefined);
+});
+
+// Lo que sumó la ronda 1 de #165.
+test("lenses (#164 h3): los patrones de credenciales de `grep` son un subconjunto de lo que el diff omite: nunca excluyen lo que sí se muestra", () => {
+	assert.ok(SENSITIVE_GLOBS.length > 20);
+	for (const glob of SENSITIVE_GLOBS) {
+		assert.match(glob, /^\*\*\//, glob);
+		// En la raíz y en un directorio, y sin importar mayúsculas (los patrones de `grep` van con `icase`, como la regex).
+		const name = glob.slice(3).replace("?*", "x");
+		for (const path of [name, `dir/sub/${name}`, `dir/${name.toUpperCase()}`]) assert.equal(omittedPath(path), "archivo sensible", `${glob} → ${path}`);
+	}
+	for (const wanted of [".env", ".env.local", "a/b/id_rsa", "server.pem", "credentials.json", ".credentials.yml", "auth.json"]) assert.ok(SENSITIVE_GLOBS.some((glob) => glob === `**/${wanted.split("/").at(-1)}` || glob === `**/?*.${wanted.split(".").at(-1)}`), wanted);
+	// Lo que el diff sí muestra no tiene patrón: un .env.example o código que maneja credenciales se sigue pudiendo buscar.
+	for (const shownPath of [".env.example", ".env.sample", ".env.ts", "src/credentials.ts", "docs/credentials.md", "src/aws/credentials.py"]) assert.equal(omittedPath(shownPath), undefined, shownPath);
+	for (const glob of SENSITIVE_GLOBS) for (const shownPath of [".env.example", ".env.ts", "credentials.ts", "credentials.md"]) assert.ok(glob !== `**/${shownPath}`, `${glob} excluiría ${shownPath}`);
+});
+
+test("findings (#164 h1 de #165): `numbered` ordena lo que abre ronda antes que un `low`, así el tope de la ronda no deja afuera un `unknown` antes que un `low`; `weight` es lo que mide la más alta", () => {
+	assert.deepEqual(["critical", "high", "medium", "unknown", "low"].map((severity) => weight(severity as Finding["severity"])), [0, 1, 2, 4, 8]);
+	const order = (severities: Finding["severity"][]) => numbered(severities.map((severity) => ({ source: "quality", severity, text: severity }))).map((item) => [item.id, item.severity]);
+	assert.deepEqual(order(["low", "unknown", "medium", "low", "critical"]), [["h1", "critical"], ["h2", "medium"], ["h3", "unknown"], ["h4", "low"], ["h5", "low"]]);
+	// Con el tope de la ronda, entran primero los que abren: 150 `low` y un `unknown` → el `unknown` va primero.
+	const many = numbered([...Array.from({ length: 150 }, () => ({ source: "quality", severity: "low" as const, text: "x" })), { source: "quality", severity: "unknown" as const, text: "y" }]);
+	assert.equal(many.slice(0, 150).some((item) => item.severity === "unknown"), true);
+});
+
+test("verifier (#164 h8 y h1 de #165): un ítem mal formado que menciona un id inventado o repetido también invalida la respuesta; la marca de corte copiada no se publica", () => {
+	const known = new Set(["h1", "h2"]), reason = (raw: string) => { const reply = parseVerifierReply(raw, known); return reply.ok ? "ok" : reply.reason; };
+	// Sin `reason` el ítem no vale por formato: antes se descartaba antes de mirar sus ids y la respuesta pasaba.
+	assert.equal(reason('{"findings":[],"discarded":[{"from":["h1"],"reason":"no aplica"},{"from":["h1","h2"]}]}'), "h1 está en más de un ítem");
+	assert.equal(reason('{"findings":[{"from":["h1"],"severity":"low","why":"x"},{"from":["h999"],"severity":"enorme","text":"x"}]}'), "un ítem menciona h999, que no recibió");
+	// Un ítem mal formado con ids que recibió y no se repiten no invalida nada: se descarta solo y esos hallazgos quedan como vinieron.
+	assert.equal(reason('{"findings":[{"from":["h1"],"severity":"low","why":"x"}],"discarded":[{"from":["h2"]}]}'), "ok");
+	// El verificador copia la marca con la que se le avisó que un texto le llegó cortado: no se publica como parte del problema.
+	assert.equal(uncut("Falta validar el input… (+120 caracteres)"), "Falta validar el input"); assert.equal(uncut("Falta validar (+3 caracteres)"), "Falta validar"); assert.equal(uncut("Sube 5 caracteres"), "Sube 5 caracteres");
+	const input = [from149("h1", "security", "high", "Uno", "a.ts", 1), from149("h2", "quality", "medium", "Dos", "b.ts", 2)];
+	const joined = applyVerdict(input, { kept: [{ from: ["h1", "h2"], severity: "high", text: "Uno y dos… (+300 caracteres)" }], dropped: [] }).findings[0]!;
+	assert.equal(joined.text, "Uno y dos");
+	// Con un solo from y la marca como todo texto, queda el del lente.
+	assert.equal(applyVerdict(input, { kept: [{ from: ["h1"], severity: "high", text: "… (+300 caracteres)" }], dropped: [] }).findings[0]!.text, "Uno");
 });

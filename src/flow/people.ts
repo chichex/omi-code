@@ -13,9 +13,10 @@ export type { CommentClass };
 
 /** Un comentario de una persona, listo para ser un hallazgo. `parent`: si responde en un hilo de una línea del diff, el comentario al
  * que responde (aunque sea de una app), con los secretos tapados y entero: el verificador lo lee, hasta `PARENT_MAX` caracteres y con la
- * marca de lo que le falta, para entender qué dice; no se guarda. `cut`: GitHub lo trajo cortado (pasaba el tope de `github-comments.ts`): el
- * verificador no lo ve entero y entra sin clasificar. */
-export interface Person { key: string; kind: NonNullable<Finding["comment"]>["kind"]; id: number; author: string; text: string; path?: string; line?: number; thread?: number; parent?: string; cut?: true }
+ * marca de lo que le falta, para entender qué dice; no se guarda. `cut`: cuántos caracteres de su texto GitHub no trajo (pasaba el tope de
+ * `github-comments.ts`); `parentCut`: GitHub trajo cortado el comentario al que responde. Con cualquiera de los dos el verificador no lo ve
+ * entero y entra sin clasificar. */
+export interface Person { key: string; kind: NonNullable<Finding["comment"]>["kind"]; id: number; author: string; text: string; path?: string; line?: number; thread?: number; parent?: string; cut?: number; parentCut?: true }
 /** Cuánto del comentario al que responde otro se le muestra al verificador, en caracteres; si era más largo, termina en «… (+N caracteres)». */
 export const PARENT_MAX = 500;
 
@@ -88,17 +89,20 @@ export function commentUrl(repo: string, numbers: { pr: number; issue: number },
  * está clasificado (menos lo que `asksNothing` ya deja afuera). */
 export async function peopleComments(g: GitHub, root: string, repo: string, scope: { pr: number; issue?: { number: number; since: string }; handled: readonly string[] }): Promise<Person[]> {
 	const seen = new Set(scope.handled), candidates: Person[] = [];
-	const take = (kind: Person["kind"], comment: RemoteComment, extra: Pick<Person, "path" | "line" | "thread" | "parent"> = {}) => {
+	const take = (kind: Person["kind"], comment: RemoteComment, extra: Pick<Person, "path" | "line" | "thread" | "parent" | "parentCut"> = {}) => {
 		const key = `${kind}:${comment.id}`;
-		if (seen.has(key) || comment.bot || !comment.author || !comment.body.trim() || isOmiBody(comment.body) || asksNothing(comment.body)) return;
-		candidates.push({ key, kind, id: comment.id, author: comment.author, text: comment.body.trim(), ...(comment.cut ? { cut: true as const } : {}), ...extra });
+		if (seen.has(key) || comment.bot || !comment.author || isOmiBody(comment.body)) return;
+		// Uno cortado no se juzga por lo que queda: «LGTM» seguido de relleno y de un pedido no pide nada, o vacío, sólo si se lo ve entero. Entra.
+		if (!comment.cut && (!comment.body.trim() || asksNothing(comment.body))) return;
+		candidates.push({ key, kind, id: comment.id, author: comment.author, text: comment.body.trim(), ...(comment.cut ? { cut: comment.cut } : {}), ...extra });
 	};
 	for (const comment of await issueComments(g, root, repo, scope.pr)) take("pr", comment);
 	// Una respuesta en un hilo se entiende con lo que responde, también si lo escribió una app: el comentario raíz es el de `thread`.
-	const lines = await lineComments(g, root, repo, scope.pr), roots = new Map(lines.map((comment) => [comment.id, comment.body]));
+	const lines = await lineComments(g, root, repo, scope.pr), roots = new Map(lines.map((comment) => [comment.id, comment]));
 	for (const comment of lines) {
-		const parent = comment.thread === comment.id ? undefined : roots.get(comment.thread)?.trim();
-		take("line", comment, { path: comment.path, ...(comment.line ? { line: comment.line } : {}), thread: comment.thread, ...(parent ? { parent: redact(parent) } : {}) });
+		const root = comment.thread === comment.id ? undefined : roots.get(comment.thread), parent = root?.body.trim();
+		// Si la raíz vino cortada, lo que responde no se ve entero: la respuesta entra sin clasificar.
+		take("line", comment, { path: comment.path, ...(comment.line ? { line: comment.line } : {}), thread: comment.thread, ...(parent ? { parent: redact(parent) } : {}), ...(root?.cut ? { parentCut: true as const } : {}) });
 	}
 	for (const comment of await reviewBodies(g, root, repo, scope.pr)) take("review", comment);
 	if (scope.issue) {

@@ -1372,20 +1372,63 @@ test("flow_fase3 (#164 B1): si la llamada mandó hallazgos, una respuesta con s�
 	assert.match(rounds(f)[0]!.body, /\*\*Sin verificar\*\*: el verificador no dio resultado \(formato inválido: la respuesta no trae findings ni discarded/);
 });
 
-test("flow_fase3 (#164 B3): un comentario que GitHub trae cortado entra sin clasificar aunque lo que queda parezca corto: «Corregido.», 20 000 espacios y «pero falta el test»", async (t) => {
+test("flow_fase3 (#164 B3 y h10 de #165): el relleno de espacios no esconde el pedido: «Corregido.», 20 000 espacios y «pero falta el test» llega entero al verificador y a la corrección", async (t) => {
 	const f = await flowFixture(t, { flow: withLenses({}, { merge: false }), model: MODEL });
 	person(f, "maria", "write");
 	f.world.comments.push({ id: 6701, kind: "pr", number: 100, login: "maria", body: `Corregido.${" ".repeat(20_000)}pero falta el test` }, { id: 6702, kind: "pr", number: 100, login: "maria", body: "Corregido." });
-	// Un modelo que clasifica por lo que ve: «Corregido.» informa.
+	// Un modelo que clasifica por lo que ve: «Corregido.» solo informa.
 	f.world.lens = (call) => call.lens === "verificador" ? JSON.stringify({ comments: receivedComments(call).map(({ id, text }) => ({ id, class: text === "Corregido." ? "informa" : "pide" })) }) : NONE;
 	const d = drive(f);
 	await implement(f, d);
 	await until(() => f.sent.length === 2, "la corrección");
 	const round = (await d.state())!.rounds![0]!;
-	// Antes llegaba como «Corregido.», se clasificaba informa y el pedido del final se perdía.
-	assert.deepEqual(receivedComments(verifierCalls(f)[0]!).map((c) => c.text), ["Corregido."], "el cortado no se le manda");
-	assert.deepEqual(round.findings.map((x) => x.comment!.key), ["pr:6701"]); assert.deepEqual(round.unasked!.map((x) => x.key), ["pr:6702"]);
+	// Antes llegaba como «Corregido.», se clasificaba informa y el pedido del final se perdía; y el Implementador recibía los primeros 4 000 caracteres: espacios.
+	assert.deepEqual(receivedComments(verifierCalls(f)[0]!).map((c) => c.text), ["Corregido. pero falta el test", "Corregido."], "el relleno va como un espacio");
+	assert.deepEqual(round.findings.map((x) => [x.comment!.key, x.text]), [["pr:6701", "Corregido. pero falta el test"]]); assert.deepEqual(round.unasked!.map((x) => x.key), ["pr:6702"]);
+	assert.ok(f.sent[1]!.content.includes("Corregido. pero falta el test"), "el pedido llega a la corrección");
 	await correct(f, d, 2, [{ id: "h1", fixed: false, severity: "low", note: "ya estaba corregido" }]);
+	await status(d, "done");
+});
+
+test("flow_fase3 (#164 B3 y h1 y h10 de #165): un comentario que GitHub trae cortado no pasa por el filtro barato: entra sin clasificar, sin llamar al verificador, y el Implementador lo recibe con la marca de lo que falta", async (t) => {
+	// 25 018 caracteres: GitHub se lo trae hasta 20 000, que son todos «LGTM»: antes `asksNothing` lo descartaba y el pedido del final se perdía.
+	const body = `${"LGTM ".repeat(5000)}pero falta el test`;
+	const f = await flowFixture(t, { flow: withLenses({}, { merge: false }), model: MODEL });
+	person(f, "maria", "write");
+	f.world.comments.push({ id: 6701, kind: "pr", number: 100, login: "maria", body });
+	f.world.lens = (call) => call.lens === "verificador" ? new Error("no tendría que llamar") : NONE;
+	const d = drive(f);
+	await implement(f, d);
+	await until(() => f.sent.length === 2, "la corrección del comentario cortado");
+	const round = (await d.state())!.rounds![0]!, text = round.findings[0]!.text;
+	assert.equal(verifierCalls(f).length, 0, "ni se le manda"); assert.equal(round.unverified, undefined); assert.deepEqual(round.findings.map((x) => x.comment!.key), ["pr:6701"]);
+	// Nunca los primeros 4 000 caracteres en silencio: de 19 999 que trajo GitHub (sin el espacio del final) se guardan 3 960, y la marca suma lo que falta (los 16 039 y los 5 018 que GitHub no trajo).
+	assert.ok(text.length <= 4000, String(text.length)); assert.ok(text.endsWith("… (+21057 caracteres)"), text.slice(-60)); assert.ok(text.startsWith("LGTM LGTM"));
+	assert.ok(f.sent[1]!.content.includes("… (+21057 caracteres)"), "el Implementador ve que le falta");
+	await correct(f, d, 2, [{ id: "h1", fixed: false, severity: "low", note: "no pude ver el pedido entero" }]);
+	await status(d, "done");
+});
+
+test("flow_fase3 (#164 B3 y h2 de #165): una respuesta a un comentario raíz que GitHub trajo cortado entra sin clasificar: el verificador no ve de qué depende; el resto de los comentarios sí se le manda", async (t) => {
+	// La raíz es de un bot (Claude Review): 27 018 caracteres con el pedido al final. La respuesta es corta.
+	const root = `${"Se exporta `YES`. ".repeat(1500)}pero falta el test`;
+	const f = await flowFixture(t, { flow: withLenses({}, { merge: false }), model: MODEL });
+	person(f, "maria", "write");
+	f.world.comments.push(
+		{ id: 7001, kind: "line", number: 100, login: "claude-review", bot: true, body: root, path: "value.txt", line: 1 },
+		{ id: 7002, kind: "line", number: 100, login: "maria", body: "Totalmente de acuerdo", path: "value.txt", line: 1, root: 7001 },
+		{ id: 7003, kind: "pr", number: 100, login: "maria", body: "Se ve bien, buen trabajo" },
+	);
+	// Un modelo que lee lo que responde: sin eso, «Totalmente de acuerdo» es un aplauso.
+	f.world.lens = (call) => call.lens === "verificador" ? classified(call) : NONE;
+	const d = drive(f);
+	await implement(f, d);
+	await until(() => f.sent.length === 2, "la corrección");
+	const round = (await d.state())!.rounds![0]!;
+	// Antes se le mandaba con la raíz cortada a 500 caracteres, sin marca, y «Totalmente de acuerdo» podía salir `aprueba`.
+	assert.deepEqual(receivedComments(verifierCalls(f)[0]!).map((c) => c.text), ["Se ve bien, buen trabajo"], "la respuesta no se le manda");
+	assert.deepEqual(round.findings.map((x) => x.comment!.key), ["line:7002"]); assert.deepEqual(round.unasked!.map((x) => [x.key, x.class]), [["pr:7003", "aprueba"]]);
+	await correct(f, d, 2, [{ id: "h1", fixed: false, severity: "low", note: "no pude ver el hallazgo entero" }]);
 	await status(d, "done");
 });
 
@@ -1432,7 +1475,7 @@ test("flow_fase3 (#164 B5): merge relee hasta que una lectura no traiga nada nue
 	await implement(g, e);
 	await status(e, "paused");
 	const paused = (await e.state())!;
-	assert.match(paused.reason!, /^Siguen llegando comentarios de personas al PR #100: pasaron 1 min leyéndolos y una lectura todavía trae alguno nuevo\. OMI no mergea sin saber que ya no llega nada/);
+	assert.match(paused.reason!, /^Siguen llegando comentarios de personas al PR #100: pasaron 1 min leyéndolos y todavía quedan comentarios sin tratar\. OMI no mergea sin saber que ya no llega nada/);
 	assert.equal(puts(g).length, 0, "no mergea"); assert.deepEqual(paused.handled, ["pr:8000"], "el que no se trató no se marca como leído");
 	// Cuando ya no llega nada, /omi-flow lo lee, lo trata y mergea.
 	more = false;
@@ -1488,4 +1531,100 @@ test("flow_fase3 (#164 B4): un comentario que no piden nada y no entra en la lis
 	await d.command("");
 	await until(() => pausesOf(f) > before, "la segunda pausa", 30000, d.diagnose);
 	assert.equal(verifierCalls(f).length, 1);
+});
+
+// Lo que sumó la ronda 1 de #165.
+test("flow_fase3 (#164 h5 de #165): el tope de tiempo de la relectura se mira antes de cada lote: una lectura de más de un lote no sigue clasificando pasado el tope; lo que falta no se marca y el flujo pausa", async (t) => {
+	let clock = 0;
+	const f = await flowFixture(t, { flow: withLenses({ max_rounds: 1 }), model: MODEL, ci: { limitMs: 60_000, now: () => clock } });
+	person(f, "maria", "maintain");
+	// 60 comentarios que no piden nada llegan juntos: dos lotes (50 y 10). La clasificación del primero tarda más que el plazo.
+	let late = false;
+	f.world.onCall = (args) => { if (!late && args[0] === "pr" && args[1] === "edit") { late = true; f.world.comments.push(...Array.from({ length: 60 }, (_, i): GhComment => ({ id: 8000 + i, kind: "pr", number: 100, login: "maria", body: `Corregido en 5dd7fe6: parte ${i}.` }))); } };
+	f.world.lens = (call) => { if (call.lens !== "verificador") return NONE; clock += 120_000; return classified(call); };
+	const d = drive(f);
+	await implement(f, d);
+	await status(d, "paused");
+	const state = (await d.state())!;
+	// Antes el plazo se miraba una vez por lectura: se clasificaban los dos lotes y, con la lectura siguiente vacía, merge seguía sin pausar.
+	assert.match(state.reason!, /^Siguen llegando comentarios de personas al PR #100: pasaron 1 min leyéndolos y todavía quedan comentarios sin tratar\./);
+	assert.equal(verifierCalls(f).length, 1, "el segundo lote no se clasificó"); assert.equal(puts(f).length, 0, "no mergea");
+	assert.equal(state.handled!.length, 50); assert.ok(!state.handled!.includes("pr:8050"), "lo que falta no se marca"); assert.equal(state.rounds![0]!.unasked!.length, 50);
+});
+
+test("flow_fase3 (#164 h6 de #165): un comentario que no pide nada queda como leído recién cuando el comentario de la ronda y el cuerpo del PR lo muestran; si GitHub falla, la próxima lectura lo vuelve a mostrar, sin repetirlo ni volver a clasificarlo", async (t) => {
+	/** Un flujo con un comentario tardío que informa, y GitHub que rechaza las primeras `failures` ediciones del comentario de la ronda. */
+	const scenario = async (failures: number) => {
+		const f = await flowFixture(t, { flow: withLenses({ max_rounds: 1 }), model: MODEL });
+		person(f, "maria", "maintain");
+		let late = false, failed = 0;
+		f.world.onCall = (args) => {
+			if (!late && args[0] === "pr" && args[1] === "edit") { late = true; f.world.comments.push({ id: 6100, kind: "pr", number: 100, login: "maria", body: INFORMS }); }
+			if (args[0] === "api" && args.includes("PATCH") && failed < failures) { failed++; throw new Error("gh: HTTP 502"); }
+		};
+		f.world.lens = (call) => call.lens === "verificador" ? classified(call) : NONE;
+		const d = drive(f);
+		await implement(f, d);
+		await status(d, "done"); await finished(f);
+		return { f, state: (await d.state())! };
+	};
+	const warned = (f: Fixture) => f.notes.filter((n) => n.type === "warning" && /no pude actualizar el comentario de la ronda del PR #100: gh: HTTP 502/.test(n.message)).length;
+	// Falla una vez: merge mira dos veces (antes de pasar el PR a listo y antes del PUT), y la segunda lo muestra y lo marca como leído.
+	const once = await scenario(1);
+	assert.equal(warned(once.f), 1); assert.equal(verifierCalls(once.f).length, 1, "la segunda lectura no lo clasifica de nuevo: su clase quedó guardada");
+	assert.deepEqual(once.state.handled, ["pr:6100"]); assert.equal(once.state.classified, undefined); assert.equal(once.state.rounds![0]!.unasked!.length, 1, "sin repetirlo en la lista");
+	assert.equal(rounds(once.f).length, 1); assert.match(rounds(once.f)[0]!.body, /1 comentario no pide nada: no entra en la ronda\./, "la ronda lo muestra");
+	// Falla siempre: no se marca como leído (antes quedaba en handled aunque nadie lo viera), queda su clase y merge sigue: es información, no el merge.
+	const always = await scenario(99);
+	assert.equal(warned(always.f), 2); assert.equal(puts(always.f).length, 1);
+	assert.ok(!(always.state.handled ?? []).includes("pr:6100")); assert.deepEqual(always.state.classified, [{ key: "pr:6100", class: "informa" }]); assert.equal(always.state.rounds![0]!.unasked!.length, 1);
+	assert.doesNotMatch(rounds(always.f)[0]!.body, /no pide nada/, "el comentario de la ronda no se pudo editar");
+});
+
+test("flow_fase3 (#164 h9 de #165): sin identidad comprobable (gh no dice quién es), OMI no edita un comentario con marcador que puede ser de otro: publica uno nuevo y el de la otra persona queda como estaba", async (t) => {
+	const f = await flowFixture(t, { flow: withLenses({ max_rounds: 1 }), model: MODEL });
+	person(f, "maria", "maintain");
+	// Un tercero escribió el marcador de la ronda 1 antes que OMI, y gh no puede decir quién es OMI (un token de una app).
+	f.world.comments.push({ id: 6400, kind: "pr", number: 100, login: "curioso", body: "<!-- omi-flow:round:1 -->\noculto" });
+	let late = false;
+	f.world.onCall = (args) => {
+		if (args[0] === "api" && args[1] === "user") throw new Error("gh: Resource not accessible by integration (HTTP 403)");
+		if (!late && args[0] === "pr" && args[1] === "edit") { late = true; f.world.comments.push({ id: 6100, kind: "pr", number: 100, login: "maria", body: INFORMS }); }
+	};
+	f.world.lens = (call) => call.lens === "verificador" ? classified(call) : NONE;
+	const d = drive(f);
+	await implement(f, d);
+	await status(d, "done"); await finished(f);
+	assert.equal(f.world.comments.find((c) => c.id === 6400)!.body, "<!-- omi-flow:round:1 -->\noculto", "el comentario del tercero no se tocó");
+	const own = rounds(f).filter((c) => c.login === f.world.me);
+	assert.equal(own.length, 1, "OMI publicó uno nuevo"); assert.match(own[0]!.body, /1 comentario no pide nada: no entra en la ronda\./);
+	assert.deepEqual((await d.state())!.handled, ["pr:6100"]);
+	// Con identidad, edita el suyo y no el de un tercero (la regla es la misma que usa `published`).
+	const g = await flowFixture(t, { flow: withLenses({ max_rounds: 1 }), model: MODEL });
+	person(g, "maria", "maintain");
+	g.world.comments.push({ id: 6400, kind: "pr", number: 100, login: "curioso", body: "<!-- omi-flow:round:1 -->\noculto" });
+	let again = false;
+	g.world.onCall = (args) => { if (!again && args[0] === "pr" && args[1] === "edit") { again = true; g.world.comments.push({ id: 6100, kind: "pr", number: 100, login: "maria", body: INFORMS }); } };
+	g.world.lens = (call) => call.lens === "verificador" ? classified(call) : NONE;
+	const e = drive(g);
+	await implement(g, e);
+	await status(e, "done"); await finished(g);
+	assert.equal(g.world.comments.find((c) => c.id === 6400)!.body, "<!-- omi-flow:round:1 -->\noculto");
+	const mine = rounds(g).filter((c) => c.login === g.world.me);
+	assert.equal(mine.length, 1, "OMI publicó su ronda y después la editó"); assert.match(mine[0]!.body, /1 comentario no pide nada/);
+});
+
+test("test helper (#164 h7 de #165): `reached(\"paused\")` falla con el diagnóstico si la sesión sigue creyendo que el flujo corre, en vez de dejar que el test espere un `done` que no llega", async (t) => {
+	const f = await flowFixture(t, { flow: withLenses({ auto_review: false }), model: MODEL });
+	f.session.answers.push(undefined);
+	f.world.lens = () => NONE;
+	const d = drive(f);
+	await implement(f, d);
+	await d.reached("paused");
+	// La sesión lo sabe (su pie dice «pausado»): sigue. Si todavía creyera que corre, falla en 2 s con el estado, el pie y los últimos avisos.
+	f.statuses.push("Flow #42 · pr · OMI");
+	await assert.rejects(d.reached("paused"), (error: Error) => /^No pasó a tiempo: el flujo quedó pausado en el disco pero la sesión sigue creyendo que corre\n/.test(error.message) && /"status": "paused"/.test(error.message) && /"pie": "Flow #42 · pr · OMI"/.test(error.message));
+	f.statuses.push("Flow #42 · pr · pausado");
+	await d.reached("paused");
+	await assert.rejects(d.reached("done", 100), /^Error: No pasó a tiempo: el flujo done\n[\s\S]*"status": "paused"/, "y un estado que no llega dice cómo estaba todo");
 });
