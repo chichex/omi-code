@@ -319,8 +319,9 @@ jobs:
       # La ruta fuerte usa el SDK 0.3.321 fijado en package-lock, no el Action legacy. El reviewer
       # lee el repo del PR con Read, Grep y Glob, y nada más: sin Bash, sin red, sin MCP ni settings del
       # PR (`settingSources: []`). Antes de correr, el script saca del checkout `.omi-review-pr` los
-      # archivos sensibles y los symlinks que salen de él; el checkout no guarda credenciales
-      # (`persist-credentials: false`) y `canUseTool` rechaza cualquier ruta de afuera, sensible o .git.
+      # archivos sensibles y los symlinks que salen de él y aparta `.git` mientras el reviewer corre
+      # (el paso `finish` lo devuelve); el checkout no guarda credenciales (`persist-credentials: false`)
+      # y `canUseTool` rechaza cualquier ruta de afuera, sensible o .git, también en los patrones.
       - name: Reviewer aislado · diff fijo y lectura del checkout del PR
         if: steps.prepare.outputs.complete == 'true'
         env:

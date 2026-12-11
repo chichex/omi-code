@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { artifactFindings, checkArtifact, correlationOf, runTitle, workflowLenses, WORKFLOW_FIND_MS, WORKFLOW_LIMIT_MS, type Expected } from "../src/flow/workflow-lens.ts";
+import { lensTally } from "../src/flow/review-comment.ts";
 import { parseFlowConfig } from "../src/flow/config.ts";
 import { MODEL, claudeReview, drive, flowFile, flowFixture, load, until, type Fixture, type ReviewFinding, type ReviewReply } from "./helpers/flow.ts";
 
@@ -55,7 +56,8 @@ test("flow_fase4b: Claude Review corre en cada ronda de pr: con 0 hallazgos de l
 	const state = (await d.state())!, [first, second] = f.world.dispatches;
 	// Un disparo por ronda, en la rama default, con el PR, el HEAD revisado y una correlación única por flujo, ronda y lente.
 	assert.equal(f.world.dispatches.length, 2);
-	assert.equal(first!.workflow, WORKFLOW); assert.equal(first!.ref, "main"); assert.equal(first!.repo, "test/repo");
+	// `gh workflow run` recibe el nombre del archivo, no la ruta (el selector de `gh` no la acepta).
+	assert.equal(first!.workflow, "claude-review.yml"); assert.equal(first!.ref, "main"); assert.equal(first!.repo, "test/repo");
 	assert.deepEqual(Object.keys(first!.inputs).sort(), ["correlation_id", "pr", "sha"]);
 	assert.equal(first!.inputs.pr, "100"); assert.equal(first!.inputs.sha, state.rounds![0]!.commit); assert.match(first!.inputs.correlation_id!, /^omi-flow-42-r1-claude_review-[0-9a-f]{8}$/);
 	assert.equal(second!.inputs.sha, state.rounds![1]!.commit, "la ronda 2 revisa el HEAD nuevo"); assert.notEqual(second!.inputs.sha, first!.inputs.sha);
@@ -65,7 +67,10 @@ test("flow_fase4b: Claude Review corre en cada ronda de pr: con 0 hallazgos de l
 	assert.equal(calls(f, "download").length, 2);
 	// El hallazgo entra en la ronda con el lente claude_review y abre la ronda aunque los lentes de OMI no hayan dado nada.
 	assert.deepEqual(state.rounds![0]!.findings.map((item) => [item.source, item.severity, item.text, item.path, item.line]), [["claude_review", "high", "Falta validar el input", "value.txt", 1]]);
-	assert.deepEqual(state.rounds![0]!.missing, []); assert.equal(state.rounds![0]!.notes, undefined);
+	assert.deepEqual(state.rounds![0]!.missing, []); assert.equal(state.rounds![0]!.notes, undefined); assert.deepEqual(state.rounds![0]!.reviewed, ["consistency", "claude_review"]);
+	// El comentario cuenta lo que dejó cada lente que dio resultado, también con cero: así se sabe que corrió.
+	assert.match(rounds(f)[0]!.body, /\*\*Hallazgos por lente\*\*[^\n]*: `consistency`: 0 hallazgos · `claude_review`: 1 hallazgo\./);
+	assert.match(rounds(f)[1]!.body, /\*\*Hallazgos por lente\*\*[^\n]*: `consistency`: 0 hallazgos · `claude_review`: 0 hallazgos\./);
 	assert.match(rounds(f)[0]!.body, /\*\*1 hallazgo abre ronda\*\*[\s\S]*- \*\*high\*\* · `claude_review` · `value\.txt:1` — Falta validar el input/);
 	assert.match(rounds(f)[1]!.body, /No hay hallazgos que abran ronda/); assert.doesNotMatch(rounds(f)[0]!.body, /Lentes sin resultado|Notas de los lentes/);
 	assert.match(f.world.pulls[0]!.body, /`claude_review`/);
@@ -78,7 +83,14 @@ test("flow_fase4b: Claude Review corre en cada ronda de pr: con 0 hallazgos de l
 const NO_RESULT: [string, ReviewReply | undefined, RegExp][] = [
 	["no aparece el run", undefined, /^el run no apareció en 2 min$/],
 	["aparecen dos runs con la correlación", { copies: 2 }, /^aparecieron 2 runs con la correlación del disparo/],
+	["aparece un segundo run después del primero", { lateCopy: true }, /^aparecieron 2 runs con la correlación del disparo/],
 	["el run falla", { findings: [FINDING], run: { conclusion: "failure" } }, /^el run terminó en failure$/],
+	// El workflow termina en failure con cualquier `state` que no sea complete y sube el artefacto igual (`if: always()`): el motivo dice el state.
+	["el run falla con un review incompleto", { run: { conclusion: "failure" }, artifact: { state: "incomplete", verdict: "unknown" } }, /^el run terminó en failure: el review no terminó \(state: incomplete\)$/],
+	["el run falla con un review en error", { run: { conclusion: "failure" }, artifact: { state: "error", verdict: "unknown" } }, /^el run terminó en failure: el review no terminó \(state: error\)$/],
+	["el run falla y su artefacto es de otro HEAD", { run: { conclusion: "failure" }, artifact: { state: "incomplete", headSha: "d".repeat(40) } }, /^el run terminó en failure: el artefacto revisó otro commit/],
+	["el run falla sin dejar artefacto", { run: { conclusion: "failure" }, noArtifact: true }, /^el run terminó en failure$/],
+	["el run falla y deja un artefacto que no es un JSON", { run: { conclusion: "failure" }, raw: "no es un json" }, /^el run terminó en failure$/],
 	["el run se cancela", { run: { conclusion: "cancelled" } }, /^el run terminó en cancelled$/],
 	["vence el plazo", { findings: [FINDING], run: { status: "in_progress" } }, /^el run no terminó en 25 min$/],
 	["el artefacto es de otro HEAD", { findings: [FINDING], artifact: { headSha: "d".repeat(40) } }, /^el artefacto revisó otro commit \(ddddddd, no [0-9a-f]{7}\)$/],
@@ -101,12 +113,49 @@ for (const [name, reply, reason] of NO_RESULT) {
 		const state = (await d.state())!, round = state.rounds![0]!;
 		assert.equal(state.rounds!.length, 1); assert.equal(f.sent.length, 1, "no hay corrección"); assert.deepEqual(round.findings, [], "nada de lo que dijo se toma");
 		assert.deepEqual(round.missing.map((miss) => miss.lens), ["claude_review"]); assert.match(round.missing[0]!.reason, reason);
+		assert.deepEqual(round.reviewed, ["consistency"], "un lente sin resultado no cuenta como que corrió"); assert.match(rounds(f)[0]!.body, /\*\*Hallazgos por lente\*\*[^\n]*: `consistency`: 0 hallazgos\.\n/);
 		assert.match(rounds(f)[0]!.body, /\*\*Lentes sin resultado\*\* \(no frenan la revisión\):\n- `claude_review`: /);
 		assert.match(f.world.pulls[0]!.body, /Lentes sin resultado: `claude_review`/);
 		assert.equal(calls(f, "cancel").length, 0, "no cancela el run");
 		assert.ok(!f.notes.some((note) => note.type === "error"), f.notes.map((note) => note.message).join("\n"));
 	});
 }
+
+// Una operación de GitHub que no responde (el proceso `gh` colgado, sin mirar la señal) no deja la ronda esperando: el plazo la corta y el lente queda sin resultado.
+const HUNG: [string, (args: string[]) => boolean, RegExp][] = [
+	["el disparo", (args) => args[0] === "workflow" && args[1] === "run", /^GitHub no respondió al disparar el workflow/],
+	["la lista de runs", (args) => args[0] === "run" && args[1] === "list", /^el run no apareció en/],
+	["la lectura del run", (args) => args[0] === "run" && args[1] === "view", /^el run no terminó en/],
+	["la descarga del artefacto", (args) => args[0] === "run" && args[1] === "download", /^GitHub no entregó el artefacto dentro del plazo/],
+];
+for (const [name, hangs, reason] of HUNG) {
+	test(`flow_fase4b: si ${name} no responde, vence el plazo y la ronda sigue sin Claude Review`, async (t) => {
+		// Con el reloj falso los 25 minutos no pasarían nunca: los plazos reales son cortos y el reloj sigue siendo el de los tests.
+		const f = await flowFixture(t, { flow: withReview(), model: MODEL, ci: { workflowMs: 150, workflowFindMs: 150 } });
+		f.world.lens = quiet;
+		claudeReview(f, { findings: [FINDING] });
+		f.world.onCall = (args) => hangs(args) ? new Promise<void>(() => {}) : undefined;
+		const d = drive(f);
+		await implement(f, d);
+		await d.reached("done", 15000);
+		const round = (await d.state())!.rounds![0]!;
+		assert.deepEqual(round.missing.map((miss) => miss.lens), ["claude_review"]); assert.match(round.missing[0]!.reason, reason);
+		assert.deepEqual(round.findings, []); assert.deepEqual(round.reviewed, ["consistency"]);
+	});
+}
+test("flow_fase4b: una lectura que vuelve después del plazo no se acepta, ni siquiera con el run terminado", async (t) => {
+	const f = await flowFixture(t, { flow: withReview(), model: MODEL });
+	f.world.lens = quiet;
+	claudeReview(f, { findings: [FINDING] });
+	// Para cuando `gh run view` contesta (con el run terminado), el reloj ya pasó los 25 minutos.
+	f.world.onCall = async (args) => { if (args[0] === "run" && args[1] === "view") await f.ci.sleep(26 * 60_000, new AbortController().signal); };
+	const d = drive(f);
+	await implement(f, d);
+	await d.reached("done");
+	const round = (await d.state())!.rounds![0]!;
+	assert.deepEqual(round.missing.map((miss) => [miss.lens, miss.reason]), [["claude_review", "el run no terminó en 25 min"]]);
+	assert.deepEqual(round.findings, []); assert.equal(calls(f, "download").length, 0);
+});
 
 test("flow_fase4b: el plazo es de 25 minutos desde el disparo y la ventana para que aparezca el run es de 2; un run que tarda en aparecer y en terminar igual da resultado", async (t) => {
 	assert.equal(WORKFLOW_LIMIT_MS, 25 * 60_000); assert.equal(WORKFLOW_FIND_MS, 2 * 60_000);
@@ -139,7 +188,7 @@ test("flow_fase4b: alcanza con que un lente dé resultado: con los de OMI caído
 	await implement(f, d);
 	await until(() => f.sent.length === 2, "la corrección: Claude Review dio resultado y abrió la ronda");
 	const round = (await d.state())!.rounds![0]!;
-	assert.deepEqual(round.findings.map((item) => item.source), ["claude_review"]); assert.deepEqual(round.missing.map((miss) => miss.lens), ["consistency"]);
+	assert.deepEqual(round.findings.map((item) => item.source), ["claude_review"]); assert.deepEqual(round.missing.map((miss) => miss.lens), ["consistency"]); assert.deepEqual(round.reviewed, ["claude_review"]);
 	// Ningún lente da resultado: no hubo revisión y el flujo pausa, sin publicar la ronda.
 	const blind = await flowFixture(t, { flow: withReview({}, [{ id: "consistency" }, CLAUDE]), model: MODEL });
 	blind.world.lens = () => new Error("503 overloaded");
@@ -241,12 +290,20 @@ test("flow_fase4b: lo que dice el artefacto es dato: se valida, los secretos se 
 		{ id: "F1", severity: "critical", message: "El token GH_TOKEN=ghp_abcdefghijklmnop1234 quedó en el código", path: "src/a.ts", line: 12 },
 		{ id: "F2", severity: "low", message: "Ruta de afuera", path: "/etc/passwd", line: 3 }, { id: "F3", severity: "medium", message: "Sin línea", path: "src/b.ts", line: null },
 		{ id: "F4", severity: "unknown", message: "Sin ubicación", path: null, line: 9 }, { id: "F5", severity: "high", message: "Con \u001b[2J control", path: "../x.ts", line: 1 },
+		// Una ruta con forma de secreto (lo que el reviewer escribió en `path`) no se guarda ni se publica: `safePath` sólo mira su forma.
+		{ id: "F6", severity: "high", message: "Ruta con un token", path: "config/GH_TOKEN=ghp_abcdefghijklmnop1234.env", line: 4 },
 	] }, "claude_review");
 	assert.deepEqual(found, [
 		{ source: "claude_review", severity: "critical", text: "El token GH_TOKEN=[tapado] quedó en el código", path: "src/a.ts", line: 12 },
 		{ source: "claude_review", severity: "low", text: "Ruta de afuera" }, { source: "claude_review", severity: "medium", text: "Sin línea", path: "src/b.ts" },
 		{ source: "claude_review", severity: "unknown", text: "Sin ubicación" }, { source: "claude_review", severity: "high", text: "Con [2J control" },
+		{ source: "claude_review", severity: "high", text: "Ruta con un token" },
 	]);
+	// El comentario de la ronda cuenta lo que vio cada lente que dio resultado (también con cero); uno que vieron varios cuenta en cada uno y los comentarios de personas no son de ningún lente.
+	const finding = (id: string, source: string, lenses?: string[]) => ({ id, source, severity: "medium" as const, text: "x", ...(lenses ? { lenses } : {}) });
+	assert.equal(lensTally({ reviewed: ["consistency", "security", "claude_review"], findings: [finding("h1", "consistency", ["consistency", "claude_review"]), finding("h2", "claude_review"), { ...finding("h3", "persona"), comment: { key: "pr:1", kind: "pr" as const, id: 1, author: "maria" } }] }),
+		"`consistency`: 1 hallazgo · `security`: 0 hallazgos · `claude_review`: 2 hallazgos");
+	assert.equal(lensTally({ findings: [finding("h1", "consistency")] }), undefined, "una ronda de antes no guardó qué lentes corrieron");
 	// La correlación es única por llamada y cumple lo que exige el workflow; el run-name es el que arma el workflow.
 	const one = correlationOf(174, 1, "claude_review"), two = correlationOf(174, 1, "claude_review");
 	assert.notEqual(one, two); assert.match(one, /^omi-flow-174-r1-claude_review-[0-9a-f]{8}$/); assert.match(one, /^[A-Za-z0-9][A-Za-z0-9_.:-]{15,127}$/);

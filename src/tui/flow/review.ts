@@ -287,6 +287,8 @@ async function review(run: Run, round: Round): Promise<boolean> {
 	// El estado tiene un tope de tamaño: una ronda guarda los más graves de los lentes (lo que pasa del tope, la ronda lo dice) y los primeros comentarios.
 	const ranked = numbered([...results.flatMap(({ result }) => result.ok ? result.findings : []), ...flows.flatMap((result) => result.ok ? result.findings : [])]), sent = ranked.slice(0, MAX_VERIFIED), left = ranked.length - sent.length;
 	const notes = flows.flatMap((result, index) => result.ok ? result.notes.map((text) => ({ lens: run.workflows[index]!.id, text: text.slice(0, 500) })) : []);
+	// Los lentes que dieron resultado, aunque sea con cero hallazgos: el comentario de la ronda cuenta lo que dejó cada uno.
+	const reviewed = [...run.lenses.filter((lens) => results.some((item) => item.lens === lens && item.result.ok)), ...run.workflows.filter((_lens, index) => flows[index]!.ok).map((lens) => lens.id)];
 	const missing = [
 		...(left ? [{ lens: "todos", reason: `${left} ${left === 1 ? "hallazgo" : "hallazgos"} de los lentes, los menos graves, ${left === 1 ? "queda afuera" : "quedan afuera"} de la ronda: pasa el tope de ${MAX_VERIFIED}` }] : []),
 		...(unread ? [{ lens: "todos", reason: `${unread} de ${all.length} partes del diff sin revisar: pasa el tope de ${LENS_MAX_PARTS} partes por lente` }] : []),
@@ -300,6 +302,7 @@ async function review(run: Run, round: Round): Promise<boolean> {
 		const open = roundOf(s, round.number), unasked = unaskedOf(s, quiet, checked.classes);
 		open.findings = [...lensFindings, ...enter.map((person, index) => asFinding(person, `h${lensFindings.length + index + 1}`))]; open.missing = missing.slice(0, 50); open.stage = "found";
 		if (notes.length) open.notes = notes.slice(0, 20);
+		if (reviewed.length) open.reviewed = reviewed.slice(0, 40);
 		// Hasta LOT (50) comentarios en la lectura de una ronda, sin lista previa: nunca pasan del tope de `unasked` del estado.
 		if (unasked.length) open.unasked = unasked;
 		if (checked.discarded.length) open.discarded = checked.discarded;

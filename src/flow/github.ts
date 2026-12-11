@@ -214,16 +214,17 @@ function runOf(value: unknown): WorkflowRun {
 	return { id, title, createdAt: created, status: data.status, conclusion: typeof data.conclusion === "string" ? data.conclusion : "", ...(typeof attempt === "number" && Number.isSafeInteger(attempt) && attempt >= 1 ? { attempt } : {}) };
 }
 
-/** Dispara `workflow` (un `.yml` de .github/workflows/) con `workflow_dispatch` en la rama `ref`, con esos inputs. Ej.: `gh workflow run .github/workflows/claude-review.yml --ref main -f pr=7 -f sha=… -f correlation_id=…`.
+/** Dispara `workflow` (la ruta de un `.yml` de .github/workflows/) con `workflow_dispatch` en la rama `ref`, con esos inputs. `gh workflow run` acepta el nombre del archivo, el del workflow o su id, no la ruta:
+ * va el nombre del archivo, como en `listWorkflowRuns`. Ej.: `gh workflow run claude-review.yml --ref main -f pr=7 -f sha=… -f correlation_id=…`.
  * `gh` no dice qué run creó: quien lo dispara lo busca con `listWorkflowRuns`. */
 export async function dispatchWorkflow(g: GitHub, root: string, repo: string, workflow: string, ref: string, inputs: Readonly<Record<string, string>>): Promise<void> {
-	workflowFile(workflow);
+	const file = workflowFile(workflow);
 	if (!/^[A-Za-z0-9][A-Za-z0-9_./-]{0,254}$/.test(ref)) throw new Error("Rama inválida");
 	const fields = Object.entries(inputs).flatMap(([key, value]) => {
 		if (!/^[a-z][a-z0-9_]{0,63}$/.test(key) || value.includes("\0")) throw new Error("Input de workflow inválido");
 		return ["-f", `${key}=${value}`];
 	});
-	await gh(g, root, ["workflow", "run", workflow, "--repo", checkedRepo(repo), "--ref", ref, ...fields]);
+	await gh(g, root, ["workflow", "run", file, "--repo", checkedRepo(repo), "--ref", ref, ...fields]);
 }
 
 /** Los últimos runs de `workflow` disparados a mano (`workflow_dispatch`), los más nuevos primero. */

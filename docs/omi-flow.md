@@ -231,14 +231,18 @@ step es el de la Fase 2. Un `pr` sólo con lentes de workflow abre rondas igual.
    último), sin fila de Perfiles ni modelo de OMI, y no publica nada en el PR: lo publica OMI en el comentario de la ronda.
 
    1. **Dispara** el workflow en la rama default (`workflow_dispatch` pide una rama, no un SHA):
-      `gh workflow run <path> --ref main -f pr=<N> -f sha=<HEAD revisado> -f correlation_id=<único>`. La correlación es única por flujo, ronda y lente. Ej.:
+      `gh workflow run claude-review.yml --ref main -f pr=<N> -f sha=<HEAD revisado> -f correlation_id=<único>` (`gh` acepta el nombre del archivo, no la ruta). La correlación es única por flujo, ronda y lente. Ej.:
       `omi-flow-174-r1-claude_review-3fa9c01b`. Si OMI se cierra y se retoma a mitad de la espera, la ronda se corre entera de nuevo, con otra correlación; el run viejo se ignora.
    2. **Encuentra el run** por su `run-name` («omi-review-v1 PR #N `<correlación>`») entre los `workflow_dispatch` creados después del disparo. Tiene 2 min para aparecer;
-      ninguno, o más de uno, deja el lente sin resultado.
+      ninguno, o más de uno, deja el lente sin resultado. Con el run ya terminado, OMI vuelve a mirar la lista: un segundo run con la misma correlación que GitHub mostró recién
+      después del primero también lo deja sin resultado.
    3. **Lo espera** hasta 25 minutos desde el disparo (el job tiene `timeout-minutes: 20`), mirando cada 20 s. Si vence, OMI deja de esperar y **no cancela** el run; un
-      artefacto que deje después se ignora. Un run que no termina en `success` deja el lente sin resultado, con la conclusión: «el run terminó en failure».
+      artefacto que deje después se ignora. El plazo también corta cada operación de GitHub (el disparo, la lista, la lectura del run y la descarga): una que no responde no deja
+      la ronda esperando, y una lectura que vuelve después del plazo no se acepta, ni siquiera con el run terminado.
    4. **Baja y valida el artefacto**: `contract` en `omi-review-v1`; el `pr`, el `headSha`, la `correlationId`, el repo y el run esperados; y `state` en `complete`. Cualquier otra
-      cosa lo deja sin resultado, con el motivo. Si el `workflowSha` no es la base fijada del flujo (el workflow sale de la rama default, que pudo avanzar), el comentario de la
+      cosa lo deja sin resultado, con el motivo. El artefacto se baja **aunque el run termine en rojo**: el workflow lo sube siempre y termina en `failure` con cualquier `state` que no
+      sea `complete` (un diff con un binario o un archivo sensible, más de 300 KB, un veredicto `unknown`). Un run que no termina en `success` nunca da resultado, y el motivo dice
+      qué pasó: «el run terminó en failure: el review no terminó (state: incomplete)». Sin artefacto, el motivo es el del run: «el run terminó en failure». Si el `workflowSha` no es la base fijada del flujo (el workflow sale de la rama default, que pudo avanzar), el comentario de la
       ronda lo dice en una nota, pero el resultado vale.
    5. **Pasa los hallazgos al formato de OMI**, con el lente como fuente (`claude_review`): la misma severidad, `message` es el texto y `path` y `line` dicen dónde. Se
       suman a los de los lentes de OMI **antes del verificador**, que los junta, revisa y descarta como los demás, y abren ronda igual: con 0 hallazgos de OMI y 1 de Claude
@@ -247,8 +251,10 @@ step es el de la Fase 2. Un `pr` sólo con lentes de workflow abre rondas igual.
    El workflow `claude-review.yml` en este modo (con `sha` y `correlation_id`) revisa el diff fijo y **lee el repo del PR** con `Read`, `Grep` y `Glob`, sin `Bash`, sin red y sin MCP,
    con `cwd` en el checkout del PR (`.omi-review-pr`) y sin sus settings (`settingSources: []`: ni `CLAUDE.md` ni `.claude/settings.json`). Las tools quedan limitadas a ese checkout:
    `canUseTool` (y un hook `PreToolUse`) rechaza una ruta de afuera (se resuelve con `realpath`, así que un symlink que sale tampoco pasa), un archivo sensible (`.env`, claves,
-   credenciales), `.git/` y cualquier otra tool. Antes de correr, el workflow saca del checkout los archivos sensibles y los symlinks que apuntan afuera, y el checkout no guarda
-   credenciales (`persist-credentials: false`). El modo de siempre (`gh workflow run claude-review.yml -f pr=N`) no cambia: publica sus comentarios como antes.
+   credenciales), `.git/` y cualquier otra tool. Los patrones de `Glob` y el filtro `glob` de `Grep` se miran tal cual y con sus llaves expandidas: no pasan una ruta absoluta, `~`,
+   `..` ni `.git`, tampoco dentro de una llave (`{/etc,src}/*`, `{.git,src}/**`) ni armados al concatenar (`.{.,x}/*`). Antes de correr, el workflow saca del checkout los archivos
+   sensibles y los symlinks que apuntan afuera, y aparta `.git` a un lado del checkout mientras el reviewer corre (lo devuelve al terminar, y `finish` lo vuelve a intentar si el
+   paso murió antes), así una búsqueda recursiva ni lo ve; el checkout no guarda credenciales (`persist-credentials: false`). El modo de siempre (`gh workflow run claude-review.yml -f pr=N`) no cambia: publica sus comentarios como antes.
 
    **Indicaciones de la persona (#158).** El pedido de cada lente, y el del verificador, no es sólo el issue: después de él trae lo que la
    persona indicó, en una sección «Indicaciones de la persona (mandan sobre el issue si lo contradicen)». Entran **todas las que ya se
@@ -391,7 +397,8 @@ step es el de la Fase 2. Un `pr` sólo con lentes de workflow abre rondas igual.
    Es mejor una respuesta de más que un pedido perdido.
 5. **Un comentario por ronda** en el PR, con marcador: los hallazgos ya verificados (con los lentes que los vieron y el motivo de un
    cambio de severidad), lo que quedó anotado, lo que descartó el verificador con su motivo, los comentarios que no piden nada (uno por
-   línea), si la ronda va sin verificar, los lentes sin resultado y las notas de los lentes de workflow. Antes de publicar, OMI busca su marcador en sus propios comentarios (los de quien usa `gh`): un corte no lo duplica, y
+   línea), si la ronda va sin verificar, cuántos hallazgos vio cada lente que dio resultado (también con cero: ej. «`consistency`: 0 hallazgos · `claude_review`: 2 hallazgos»; uno que vieron
+   varios cuenta en cada uno), los lentes sin resultado y las notas de los lentes de workflow. Antes de publicar, OMI busca su marcador en sus propios comentarios (los de quien usa `gh`): un corte no lo duplica, y
    el marcador en el comentario de otro no le impide publicar. GitHub no acepta más de 65 536 caracteres: lo que no
    entra en el comentario o en el cuerpo del PR dice cuántos hallazgos faltan.
 6. **Corrección.** La hace el Implementador, con sus tools de siempre (sin bash) sobre el mismo worktree. Recibe, como datos, los
@@ -510,7 +517,7 @@ es idempotente (un corte entre guardar `<N>.json` y borrar el provisorio no pisa
 `disambiguation` (de dónde vino, el texto tal cual, los comentarios del issue que cuentan, la exploración y las inferencias con su respuesta), los archivos que el repo principal
 traía sin commitear al arrancar un pedido sin issue, el triage, el issue, la base fijada,
 el worktree, el step, los gates de base, el commit, las indicaciones, el PR, las rondas de `pr` (el commit revisado, los hallazgos, lo que
-se hizo con cada uno, los lentes que lo vieron, lo que descartó el verificador, los comentarios que no pedían nada, los lentes sin resultado, las notas de los lentes de workflow y lo ya publicado), los comentarios procesados, la clase de los que `merge` clasificó y todavía no entraron en una ronda, y el commit del merge. Un flujo que corre en otro OMI vivo no se toma
+se hizo con cada uno, los lentes que lo vieron, lo que descartó el verificador, los comentarios que no pedían nada, los lentes que dieron resultado, los lentes sin resultado, las notas de los lentes de workflow y lo ya publicado), los comentarios procesados, la clase de los que `merge` clasificó y todavía no entraron en una ronda, y el commit del merge. Un flujo que corre en otro OMI vivo no se toma
 desde esta sesión.
 
 ## Perfiles

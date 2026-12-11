@@ -35,8 +35,8 @@ rex window new omi-flow-N -c /home/chiche/workspace/omi-code --interactive --jso
 
 ## 3. Vigilar
 
-Corré `scripts/watch.sh BLOCK N` en background. Avisa cuando el flujo pide una decisión, se pausa, termina o abre su PR, y deja
-el estado y la pantalla. No mires la pantalla a cada rato: sólo gasta contexto. Después de contestar, volvé a correr `watch.sh`.
+Corré `scripts/watch.sh BLOCK N` en background. Avisa cuando el flujo pide una decisión, se pausa o termina, y deja
+el estado y la pantalla. Abrir el PR no lo corta: no hay nada que hacer ahí. No mires la pantalla a cada rato: sólo gasta contexto. Después de contestar, volvé a correr `watch.sh`.
 
 Mientras vigilás, anotá en una bitácora lo que veas raro de OMI, con su evidencia: qué pasó, dónde se ve (estado, pantalla, PR) y
 qué esperabas. Es la materia prima del paso 7.
@@ -45,7 +45,6 @@ qué esperabas. Es la materia prima del paso 7.
 
 | Parada | Quién decide | Qué hacer |
 |---|---|---|
-| «Se abrió el PR #N» (aviso de `watch.sh`) | Vos | Nada que disparar: Claude Review corre solo en cada ronda (paso 5). Volvé a correr `watch.sh`. |
 | «¿Abro el PR draft?» | Vos | Mirá el commit (`git log`/`git diff --stat` en el worktree) y contestá **Sí**. |
 | «¿Reviso el PR?» | Vos | **Sí**. La ronda 1 conviene siempre; la última sólo anota, así que tampoco cuesta nada. |
 | «¿Lo corrijo?» | La persona | Consultala (paso 6). No aparece con el `flow.json` de este repo (`auto_fix` en `true`): la ronda se corrige sin preguntar. |
@@ -85,8 +84,9 @@ saltea la revisión. **Esc** pausa siempre. Una pestaña con una versión anteri
 
 ## 5. Claude Review
 
-Claude Review lee el repo; los lentes de OMI sólo ven el diff. Juntos encuentran más que cada uno por separado. Desde la Fase 4b
-(#174) corre como un lente de `pr` (`claude_review` en el `flow.json`), en cada ronda y junto con los demás lentes:
+Claude Review y los lentes de OMI leen el repo (los de OMI, en el commit revisado y con `read`, `grep` y `ls`), pero con otro modelo,
+otras instrucciones y otro contexto: encuentran cosas distintas, y juntos encuentran más que cada uno por separado (en #167 los lentes dieron
+0 hallazgos y Claude Review, 4). Desde la Fase 4b (#174) corre como un lente de `pr` (`claude_review` en el `flow.json`), en cada ronda y junto con los demás lentes:
 
 - **No lo dispares a mano.** OMI lo dispara solo (`gh workflow run claude-review.yml -f pr=<N> -f sha=<HEAD revisado> -f correlation_id=…`),
   espera su run hasta 25 minutos y baja su artefacto. No publica nada en el PR: sus hallazgos salen en el comentario de la ronda
@@ -138,11 +138,10 @@ evidencia en un comentario. Un issue nuevo sigue el formato de la casa, como #14
 
 1. **Confirmá el merge:** `gh pr view <PR> --json state,mergeCommit` y el estado `done` del flujo. El flujo ya borró su worktree.
 2. **El release:** esperá el workflow `Release` de `main` y anotá la versión (`gh release list --limit 1`).
-3. **Comentarios sueltos.** Los hallazgos de `claude_review` ya los trató la ronda: no hay comentarios suyos que responder. Si una
-   persona dejó uno en el PR, uno por hilo: qué cambió y en qué commit, verificado contra el diff.
-   ```bash
-   gh api repos/chichex/omi-code/pulls/<PR>/comments/<id>/replies --method POST --input - <<< '{"body":"Corregido en abc1234: …"}'
-   ```
+3. **Los comentarios del PR no se responden a mano.** OMI responde cada comentario de una persona dentro de la ronda («Corregido en `abc1234`»
+   o «No lo cambio porque …»), y los hallazgos de `claude_review` salen en el comentario de la ronda, no como comentarios sueltos. Mirá que
+   estén respondidos (`gh pr view <PR> --json comments`); si falta alguno, anótalo en la bitácora (paso 7) en vez de contestarlo vos: una
+   respuesta tuya duplicaría la de OMI o diría «Corregido» de algo que la ronda decidió no cambiar.
 4. **Limpieza:**
    - La rama del flujo, local y en GitHub, si su commit es el head del PR mergeado (`git branch -D`, `git push origin --delete`).
    - La pestaña: `rex window ls` para el id, y `rex window close <id>`.

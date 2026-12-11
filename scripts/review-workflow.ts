@@ -1,6 +1,6 @@
 // Adaptador del workflow fuerte. Se ejecuta desde el checkout confiable, nunca desde el árbol del PR.
 import { constants } from "node:fs";
-import { mkdir, open, readdir, realpath, unlink, writeFile, appendFile } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, realpath, rename, unlink, writeFile, appendFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,6 +51,16 @@ export async function sanitizeCheckout(root: string): Promise<number> {
  await walk(base);
  return removed;
 }
+/** Dónde queda el `.git` del checkout del PR mientras corre el reviewer: al lado del checkout (el mismo disco, así mover es un rename) y fuera de lo que sus tools pueden ver. */
+export const hiddenGit = (prRoot: string): string => `${prRoot}-git`;
+/** Aparta `.git` del checkout del PR: Grep y Glob recorren todo el checkout, y un patrón que no lo nombra (`.g[i]t/**`) o una búsqueda sin filtro lo alcanzaría. Sin `.git` adentro no hay qué evitar. */
+export async function hideGit(prRoot: string): Promise<void> { await rename(join(prRoot, ".git"), hiddenGit(prRoot)); }
+/** Lo devuelve a su lugar (el paso que cierra el review lo necesita para comprobar el HEAD). Sin nada apartado, no hace nada; si no puede, tira: sin `.git` el cierre falla y el review no acredita. */
+export async function restoreGit(prRoot: string): Promise<void> {
+ const hidden = hiddenGit(prRoot);
+ if (!await lstat(hidden).then(() => true, () => false)) return;
+ await rename(hidden, join(prRoot, ".git"));
+}
 async function privateJson(path: string, value: unknown): Promise<void> {
  const file = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
  try { const entry = await file.stat(); if (!entry.isFile() || entry.nlink !== 1) fail("Archivo de review inseguro"); await file.chmod(0o600); await file.truncate(0); await file.writeFile(JSON.stringify(value)); await file.sync(); } finally { await file.close(); }
@@ -86,9 +96,15 @@ async function main(): Promise<void> {
   const effort = env.REVIEW_EFFORT ?? "xhigh"; if (!["low", "medium", "high", "xhigh", "max"].includes(effort)) fail("Effort inválido");
   // El reviewer lee el repo del PR y nada más: sin sensibles ni symlinks que salgan del checkout, y con el checkout como cwd.
   await sanitizeCheckout(prRoot);
-  const result = await runReadonlyGhaReview({ material, cwd: prRoot, model: env.REVIEW_MODEL ?? "claude-opus-5-5", effort: effort === "low" || effort === "medium" || effort === "high" || effort === "max" ? effort : "xhigh", env, signal });
+  // Sin `.git` mientras corre el reviewer; vuelve en cuanto termina, y `finish` lo vuelve a intentar si este paso murió antes.
+  await hideGit(prRoot);
+  let result: Awaited<ReturnType<typeof runReadonlyGhaReview>>;
+  try { result = await runReadonlyGhaReview({ material, cwd: prRoot, model: env.REVIEW_MODEL ?? "claude-opus-5-5", effort: effort === "low" || effort === "medium" || effort === "high" || effort === "max" ? effort : "xhigh", env, signal }); }
+  finally { await restoreGit(prRoot); }
   await privateJson(resultPath, result); if (result.conclusion !== "success") process.exitCode = 1;
  } else if (mode === "finish") {
+  // Si el paso del reviewer murió con `.git` apartado (cancelado, timeout), vuelve acá; si no puede, `git rev-parse` de abajo falla y el review no acredita.
+  await restoreGit(prRoot).catch(() => {});
   const metadata = await readJson(metadataPath); if (!Value.Check(ReviewMetadataSchema, metadata)) fail("No se pudo confirmar metadata completa");
   let result: unknown; try { result = await readJson(resultPath); } catch { result = null; }
   const ResultSchema = Type.Object({ conclusion: Type.Enum(["success", "failure"]), structuredOutput: Type.String() });

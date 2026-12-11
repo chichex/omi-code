@@ -250,6 +250,8 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 		const flag = (name: string) => args[args.indexOf(name) + 1] ?? "";
 		const runJson = (r: WorkflowRunFake) => ({ databaseId: r.id, displayTitle: r.title, createdAt: r.createdAt, status: r.status, conclusion: r.status === "completed" ? r.conclusion : "", attempt: r.attempt });
 		if (args[0] === "workflow" && args[1] === "run") {
+			// `gh workflow run` acepta el nombre del archivo, el del workflow o su id, no la ruta: con una ruta no encuentra nada, como el verdadero.
+			if (!/^[A-Za-z0-9_.-]+\.ya?ml$/.test(args[2] ?? "")) return fail(`could not find any workflows named ${args[2]}`);
 			const inputs: Record<string, string> = {};
 			args.forEach((arg, index) => { if (arg === "-f") { const [key, ...value] = (args[index + 1] ?? "").split("="); inputs[key!] = value.join("="); } });
 			const dispatch: Dispatch = { workflow: args[2]!, repo: flag("--repo"), ref: flag("--ref"), inputs };
@@ -405,6 +407,8 @@ export interface ReviewReply {
 	run?: Partial<WorkflowRunFake>;
 	/** Cuántos runs aparecen por el disparo (2: la correlación repetida). Sin esto, uno. */
 	copies?: number;
+	/** Un run más con la misma correlación que GitHub muestra recién en la segunda lista de runs: después de que el primero ya apareció. */
+	lateCopy?: boolean;
 	/** El run no deja artefacto. */
 	noArtifact?: boolean;
 }
@@ -415,13 +419,13 @@ export function claudeReview(f: Pick<Fixture, "world" | "bare" | "git">, reply: 
 	f.world.onDispatch = (dispatch) => {
 		const given = typeof reply === "function" ? reply(dispatch, f.world.dispatches.length) : reply;
 		if (!given) return;
-		for (let copy = 0; copy < (given.copies ?? 1); copy++) {
+		for (let copy = 0; copy < (given.copies ?? 1) + (given.lateCopy ? 1 : 0); copy++) {
 			const id = ++nextRun, main = f.git(f.bare, "rev-parse", "refs/heads/main"), correlation = dispatch.inputs.correlation_id ?? "";
 			const findings = (given.findings ?? []).map((item, index) => ({ id: `F${index + 1}`, path: null, line: null, ...item }));
 			const review = given.raw ?? { version: 1, contract: "omi-review-v1", repo: REPO, pr: Number(dispatch.inputs.pr), headSha: dispatch.inputs.sha, baseSha: main, diffBaseSha: main, workflowSha: main, materialHash: "f".repeat(64), materialComplete: true, fileCount: 1,
 				correlationId: correlation, runId: id, runAttempt: 1, state: "complete", verdict: findings.length ? "findings" : "pass", findings, ...given.artifact };
 			f.world.runs.push({ id, title: `omi-review-v1 PR #${dispatch.inputs.pr} ${correlation}`, createdAt: new Date().toISOString(), status: "completed", conclusion: "success", attempt: 1,
-				...(given.noArtifact ? {} : { artifact: { name: `omi-review-v1-${correlation}-${id}-1`, review } }), ...given.run });
+				...(copy >= (given.copies ?? 1) ? { hidden: 1 } : {}), ...(given.noArtifact ? {} : { artifact: { name: `omi-review-v1-${correlation}-${id}-1`, review } }), ...given.run });
 		}
 	};
 }

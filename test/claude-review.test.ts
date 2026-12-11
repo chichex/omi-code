@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import { READ_TOOLS, runReadonlyGhaReview } from "../scripts/review-runner.ts";
-import { inspectReviewSubject, prepareReviewMaterial, sanitizeCheckout } from "../scripts/review-workflow.ts";
+import { hiddenGit, hideGit, inspectReviewSubject, prepareReviewMaterial, restoreGit, sanitizeCheckout } from "../scripts/review-workflow.ts";
 import { buildReviewArtifact, ModelReviewSchema, parseReviewDispatchInputs } from "../scripts/review/contract.ts";
 import { MAX_REVIEW_MATERIAL_BYTES } from "../scripts/review/material.ts";
 import { SEVERITY_CRITERIA } from "../src/flow/severity.ts";
@@ -174,6 +174,8 @@ test("el reviewer lee con Read, Grep y Glob sólo dentro del checkout del PR: ca
 	const allowed: [string, Record<string, unknown>][] = [
 		["Read", { file_path: join(checkout, "src/app.ts") }], ["Read", { file_path: "src/app.ts" }], ["Read", { file_path: join(checkout, ".env.example") }], ["Read", { file_path: join(checkout, "link-in.ts") }],
 		["Grep", { pattern: "export" }], ["Grep", { pattern: "export", path: "src", glob: "*.ts" }], ["Grep", { pattern: "a", path: checkout }], ["Glob", { pattern: "**/*.ts" }], ["Glob", { pattern: "*.ts", path: join(checkout, "src") }],
+		// Patrones con llaves que quedan adentro, y `.github` y `.gitignore`, que no son `.git`.
+		["Glob", { pattern: "{src,config}/**/*.ts" }], ["Glob", { pattern: "src/{a,b}.ts" }], ["Glob", { pattern: ".github/{workflows,actions}/**" }], ["Glob", { pattern: "**/.gitignore" }], ["Grep", { pattern: "x", glob: "*.{ts,tsx}" }],
 		["StructuredOutput", { verdict: "pass", findings: [] }],
 	];
 	const denied: [string, Record<string, unknown>][] = [
@@ -184,6 +186,13 @@ test("el reviewer lee con Read, Grep y Glob sólo dentro del checkout del PR: ca
 		["Read", { file_path: join(checkout, "no-existe.ts") }], ["Read", {}], ["Read", { file_path: 5 }], ["Read", { file_path: "" }],
 		["Grep", { pattern: "x", path: root }], ["Grep", { pattern: "x", path: "/" }], ["Grep", { pattern: "x", path: join(checkout, ".git") }], ["Grep", { pattern: "x", path: join(checkout, "link-out.txt") }], ["Grep", { pattern: "x", glob: "../*" }], ["Grep", { pattern: "x", path: 7 }],
 		["Glob", { pattern: "../*" }], ["Glob", { pattern: "/etc/*" }], ["Glob", { pattern: "~/*" }], ["Glob", { pattern: "{..,a}/*" }], ["Glob", { pattern: "*", path: root }], ["Glob", {}],
+		// `.git` en un patrón, sin `path`: la ruta no lo nombra, el patrón sí. También dentro de una llave.
+		["Glob", { pattern: ".git/**" }], ["Glob", { pattern: "**/.git/**" }], ["Glob", { pattern: "./.git/*" }], ["Grep", { pattern: "x", glob: ".git/**" }], ["Grep", { pattern: "x", glob: "**/.git/*" }],
+		["Glob", { pattern: "{.git,src}/**" }], ["Glob", { pattern: "{src,.git}/**" }], ["Grep", { pattern: "x", glob: "{.git,src}/**" }],
+		// Una ruta absoluta, `~` o `..` dentro de una llave, al principio de una alternativa.
+		["Glob", { pattern: "{/etc,src}/*" }], ["Glob", { pattern: "{src,/etc}/*" }], ["Glob", { pattern: "**/{,/etc}/*" }], ["Glob", { pattern: "{~,src}/*" }], ["Glob", { pattern: "{C:/Windows,src}/*" }], ["Glob", { pattern: "{src,../x}/*" }], ["Grep", { pattern: "x", glob: "{/etc,src}/*" }],
+		// Lo que una llave arma al concatenar con lo que la rodea, y una llave que no se puede expandir.
+		["Glob", { pattern: ".{.,x}/*" }], ["Glob", { pattern: ".g{i,}t/**" }], ["Glob", { pattern: "{{/etc,a},b}/*" }], ["Glob", { pattern: "{src,lib/*" }], ["Glob", { pattern: "{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}/*" }],
 		// Cualquier otra tool, y una salida estructurada que no cumple el schema.
 		["Bash", { command: "cat .env" }], ["Write", { file_path: join(checkout, "x") }], ["Edit", {}], ["WebFetch", { url: "https://example.com" }], ["mcp__github__get_file", {}], ["StructuredOutput", { fake: true }],
 	];
@@ -199,6 +208,20 @@ test("el reviewer lee con Read, Grep y Glob sólo dentro del checkout del PR: ca
 	// Un checkout que no se puede resolver no deja leer nada.
 	const lost = await sdkOptions(join(root, "no-existe"));
 	assert.equal((await lost.canUseTool!("Read", { file_path: join(checkout, "src/app.ts") }, { signal, toolUseID: "tool1", requestId: "request1" }))?.behavior, "deny");
+});
+
+test("el workflow aparta .git del checkout mientras corre el reviewer y lo devuelve después: sin .git adentro, ninguna búsqueda lo alcanza", async (t) => {
+	const { checkout } = await checkoutFixture(t), exists = (path: string) => lstat(path).then(() => true, () => false);
+	await hideGit(checkout);
+	assert.equal(await exists(join(checkout, ".git")), false, "no queda .git adentro del checkout"); assert.equal(await exists(hiddenGit(checkout)), true);
+	assert.ok(!hiddenGit(checkout).startsWith(`${checkout}/`), "queda afuera del checkout, donde el reviewer no lee");
+	assert.equal(await exists(join(checkout, "src/app.ts")), true, "el resto del checkout sigue ahí");
+	await restoreGit(checkout);
+	assert.equal(await readFile(join(checkout, ".git/config"), "utf8"), "[core]\n", "vuelve con lo que tenía"); assert.equal(await exists(hiddenGit(checkout)), false);
+	await restoreGit(checkout);
+	assert.equal(await exists(join(checkout, ".git")), true, "sin nada apartado no hace nada");
+	// Sin `.git` que apartar, el review no corre: no hay un checkout de un PR.
+	await assert.rejects(hideGit(join(checkout, "src")));
 });
 
 test("el runner deja que el reviewer use Read, Grep y Glob, pero una tool declarada o usada fuera de esa lista no acredita", async () => {
