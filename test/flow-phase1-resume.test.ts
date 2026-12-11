@@ -134,8 +134,9 @@ test("flow_fase1: un .omi/flow.json inválido no arranca nada; sin archivo vale 
 
 	const f = await flowFixture(t);
 	const d = drive(f);
-	// Todo pide confirmación, salvo implementation: la pediste con /omi-flow. Con los lentes de pr, también antes de revisar (No la saltea).
-	f.session.answers.push("Sí", "No", "Sí");
+	// Todo pide confirmación. El triage se lleva el sí del arranque pero igual pregunta por su resultado, así que implementation también pregunta. Con los lentes de pr,
+	// también antes de revisar (No la saltea).
+	f.session.answers.push("Sí", "Sí", "Sí", "No", "Sí");
 	await d.command("#42");
 	await until(() => f.sent.length === 1, "el arranque");
 	assert.match(f.sent[0]!.content, /no declara gates/);
@@ -144,8 +145,9 @@ test("flow_fase1: un .omi/flow.json inválido no arranca nada; sin archivo vale 
 	await d.settle();
 	await until(async () => (await d.state())?.status === "done", "el flujo termina");
 	const state = (await d.state())!;
-	assert.deepEqual(state.skipped.map((s) => s.step), ["triage", "plan", "ship"]);
-	assert.match(state.skipped[2]!.reason, /Fase 6/);
+	assert.deepEqual(state.skipped.map((s) => s.step), ["plan", "ship"], "triage ya existe: corre y dice sin plan; plan y ship llegan después");
+	assert.match(state.skipped[0]!.reason, /Fase 5.*el triage dijo sin plan: es un cambio chico y acotado/); assert.match(state.skipped[1]!.reason, /Fase 6/);
+	assert.deepEqual(state.triage, { plan: false, reason: "es un cambio chico y acotado", published: true });
 	assert.deepEqual(state.rounds!.map((round) => [round.number, round.skipped]), [[1, true]], "No deja la revisión sin hacer, anotada en el estado");
 	assert.ok(state.merge, "el default mergea");
 	await until(() => f.notes.some((n) => n.message.includes("La sesión volvió al repo principal")), "el cierre del flujo");

@@ -74,6 +74,8 @@ const issue = { number: 42, title: 'Que value valga 2', body: 'El valor tiene qu
 if (args[0] === 'repo' && args[1] === 'view') out({ nameWithOwner: 'test/repo', hasIssuesEnabled: true, isFork: false, defaultBranchRef: { name: 'main' } });
 else if (args[0] === 'issue' && args[1] === 'view') out(issue);
 else if (args[0] === 'issue' && args[1] === 'list') out([issue]);
+else if (args[0] === 'issue' && args[1] === 'edit') fs.readFileSync(0, 'utf8');
+else if (args[0] === 'api' && args.includes('--slurp')) out([[]]);
 else if (args[0] === 'pr' && args[1] === 'list') {
   if (!fs.existsSync(marker)) out([]);
   else { const pr = JSON.parse(fs.readFileSync(marker, 'utf8')); const sha = require('child_process').execFileSync(${JSON.stringify(realGit)}, ['-C', ${JSON.stringify(bare)}, 'rev-parse', 'refs/heads/' + pr.head], { encoding: 'utf8' }).trim();
@@ -83,11 +85,18 @@ else if (args[0] === 'pr' && args[1] === 'create') { fs.writeFileSync(marker, JS
 else if (args[0] === 'run') out([]);
 else out({ currentBranch: null });
 `, { mode: 0o755 });
-	const requests: string[] = [];
+	const requests: string[] = [], aside: string[] = [];
 	const server = createServer((request, response) => {
 		if (request.method !== "POST" || request.url !== "/v1/chat/completions") { request.resume(); response.writeHead(404); response.end(); return; }
 		let body = ""; request.on("data", (data: Buffer) => { body += data; });
 		request.on("end", () => {
+			// Las llamadas aisladas de disambiguation (la exploración y las inferencias) no son del Implementador: un pedido claro, sin nada que suponer.
+			const which = /OMI Flow · (exploración|inferencias)/.exec(body)?.[1];
+			if (which) {
+				aside.push(which); response.writeHead(200, { "content-type": "text/event-stream" });
+				response.end(chunk({ role: "assistant", content: which === "inferencias" ? JSON.stringify({ inferences: [] }) : "El pedido toca value.txt." }, null) + chunk({}, "stop") + "data: [DONE]\n\n");
+				return;
+			}
 			requests.push(body); response.writeHead(200, { "content-type": "text/event-stream" });
 			if (requests.length === 1) response.end(call("w1", "write", { path: "value.txt", content: "2\n" }));
 			else response.end(call("d1", "omi_flow_done", { message: "fix: value vale 2", summary: "Cambia value.txt a 2." }));
@@ -107,7 +116,9 @@ else out({ currentBranch: null });
 	const plain = plainTerminal(result.output);
 	assert.equal(result.code, 0, plain); assert.match(plain, /FLOW_DRIVER_PHASE=4\b/, plain);
 	const worktree = join(home, "repo-worktrees", "omi-42");
-	// Dos pedidos al modelo, los dos del Implementador: write y omi_flow_done, que cierra el turno.
+	// disambiguation corre siempre: la exploración y las inferencias, aisladas, antes de que el Implementador tenga el turno.
+	assert.deepEqual(aside, ["exploración", "inferencias"], plain);
+	// Dos pedidos al modelo del Implementador: write y omi_flow_done, que cierra el turno.
 	assert.equal(requests.length, 2, plain);
 	assert.deepEqual(toolNames(requests[0]!), [...IMPLEMENTER_TOOLS].sort(), "el Implementador no tiene bash ni otras tools");
 	assert.match(requests[0]!, /OMI Flow · issue #42 · implementation/);

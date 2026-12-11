@@ -44,34 +44,53 @@ export async function repoOf(g: GitHub, root: string): Promise<string> {
 	return data.nameWithOwner;
 }
 
-function issueOf(value: unknown, repo: string, number?: number): Issue & { state: string } {
+function issueOf(value: unknown, repo: string, number?: number, raw = false): Issue & { state: string } {
 	const data = object(value);
 	const n = data.number, url = data.url;
 	if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1 || (number !== undefined && n !== number)) throw new Error("GitHub devolvió otro issue");
 	if (typeof data.title !== "string" || !data.title.trim() || typeof data.body !== "string" || typeof url !== "string" || url.toLowerCase() !== `https://github.com/${repo}/issues/${n}`.toLowerCase()) throw new Error("Issue inválido");
-	return { number: n, title: terminalSafe(data.title).slice(0, 2000), body: terminalSafe(data.body).slice(0, 200000), url, state: String(data.state) };
+	return { number: n, title: terminalSafe(data.title).slice(0, 2000), body: raw ? data.body : terminalSafe(data.body).slice(0, 200000), url, state: String(data.state) };
 }
 
-export async function readIssue(g: GitHub, root: string, repo: string, number: number): Promise<Issue> {
+/** Lee el issue abierto. `raw`: el cuerpo tal como está en GitHub, sin sacarle controles (un \r de un CRLF, por ejemplo): para reescribirlo sin tocar el pedido byte a byte.
+ * Para mostrarlo o dárselo a un modelo, el cuerpo sin controles (el de siempre). */
+export async function readIssue(g: GitHub, root: string, repo: string, number: number, raw = false): Promise<Issue> {
 	if (!Number.isSafeInteger(number) || number < 1) throw new Error("Número de issue inválido");
-	const issue = issueOf(json(await gh(g, root, ["issue", "view", String(number), "--repo", repo, "--json", "number,title,body,url,state"])), repo, number);
+	const issue = issueOf(json(await gh(g, root, ["issue", "view", String(number), "--repo", repo, "--json", "number,title,body,url,state"])), repo, number, raw);
 	if (issue.state !== "OPEN") throw new Error(`El issue #${number} está cerrado`);
 	return { number: issue.number, title: issue.title, body: issue.body, url: issue.url };
 }
 
-/** El título sale de la primera línea del pedido; el cuerpo es el pedido entero. Ej.: «arreglá el login\n…» → «arreglá el login». */
-export function issueDraft(text: string): { title: string; body: string } {
+/** El título sale de la primera línea del pedido (o es `title`, si ya lo tiene); el pedido es el texto, sin tocar. Ej.: «arreglá el login\n…» → «arreglá el login». */
+export function issueDraft(text: string, title?: string): { title: string; request: string } {
 	const request = text.trim();
 	if (!request) throw new Error("Falta el pedido: /omi-flow <qué hacer>");
 	if (request.length > 60000) throw new Error("El pedido es demasiado largo para un issue de GitHub");
-	return { title: shorten(request.split("\n").find((line) => line.trim()) ?? request, 80), body: `${request}\n\n<!-- omi-flow:request -->\n` };
+	return { title: shorten(title?.trim() || (request.split("\n").find((line) => line.trim()) ?? request), 80), request };
 }
-export async function createIssue(g: GitHub, root: string, repo: string, text: string): Promise<Issue> {
-	const draft = issueDraft(text);
+/** Crea el issue con ese título y cuerpo y lo lee de vuelta. El cuerpo ya trae el pedido arriba y la sección de OMI (issue-section.ts). */
+export async function createIssue(g: GitHub, root: string, repo: string, draft: { title: string; body: string }): Promise<Issue> {
 	const url = (await gh(g, root, ["issue", "create", "--repo", repo, "--title", draft.title, "--body-file", "-"], draft.body)).trim().split("\n").pop() ?? "";
 	const number = Number(/\/issues\/(\d+)$/.exec(url)?.[1]);
 	if (!Number.isSafeInteger(number) || number < 1) throw new Error("No se pudo confirmar el issue creado; revisalo en GitHub antes de reintentar");
 	return readIssue(g, root, repo, number);
+}
+
+/** El cuerpo del issue, reemplazado. */
+export async function editIssueBody(g: GitHub, root: string, repo: string, number: number, body: string): Promise<void> {
+	if (!Number.isSafeInteger(number) || number < 1) throw new Error("Número de issue inválido");
+	await gh(g, root, ["issue", "edit", String(number), "--repo", repo, "--body-file", "-"], body);
+}
+
+const EDITOR = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){lastEditedAt editor{login}}}}";
+/** Quién editó por última vez el cuerpo del issue (`lastEditedBy`): GraphQL lo expone como `editor`, el actor de la última edición. undefined: nadie lo editó o GitHub no dice quién. */
+export async function lastEditedBy(g: GitHub, root: string, repo: string, number: number): Promise<string | undefined> {
+	if (!Number.isSafeInteger(number) || number < 1 || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new Error("Issue inválido");
+	const [owner, name] = repo.split("/") as [string, string];
+	const reply = await gh(g, root, ["api", "graphql", "--hostname", "github.com", "-f", `query=${EDITOR}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`]);
+	const editor = object(object(object(object(json(reply)).data).repository).issue).editor;
+	const login = editor === null || editor === undefined ? undefined : object(editor).login;
+	return typeof login === "string" && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(login) ? login : undefined;
 }
 
 /** Un PR de esta rama del repo; undefined si es de un fork que usa el mismo nombre de rama, que no es nuestro. */

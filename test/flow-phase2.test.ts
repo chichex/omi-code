@@ -20,7 +20,7 @@ async function toMerge(f: Fixture, d: Driver): Promise<void> {
 const status = (d: Driver, want: string) => d.reached(want);
 /** done se guarda antes de soltar la sesión y borrar el worktree: esto espera el aviso del final. */
 const finished = (f: Fixture) => until(() => f.notes.some((n) => n.message.includes("La sesión volvió al repo principal")), "el cierre del flujo");
-const puts = (f: Fixture) => f.world.calls.filter((args) => args[0] === "api");
+const puts = (f: Fixture) => f.world.calls.filter((args) => args[0] === "api" && args.includes("PUT"));
 const exists = (path: string) => access(path).then(() => true, () => false);
 const noAdmin = (f: Fixture) => assert.ok(!f.world.calls.flat().some((arg) => /admin/i.test(arg)), "nunca un flag ni un parámetro de admin");
 
@@ -203,5 +203,5 @@ test("flow_fase2: sin merge en el flow.json, el flujo termina en el PR draft y e
 	const state = (await d.state())!;
 	assert.equal(state.reason, "PR draft listo: https://github.com/test/repo/pull/100");
 	assert.equal(await exists(state.worktree), true);
-	assert.ok(!f.world.calls.some((args) => args[1] === "ready" || args[0] === "api"));
+	assert.ok(!f.world.calls.some((args) => args[1] === "ready" || (args[0] === "api" && args.includes("PUT"))));
 });

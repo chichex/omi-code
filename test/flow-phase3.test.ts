@@ -175,25 +175,28 @@ test("flow_fase3: el comentario de una persona con escritura abre una ronda; el 
 	f.world.comments.push(
 		{ id: 6001, kind: "pr", number: 100, login: "maria", body: "falta validar el input" },
 		{ id: 6002, kind: "line", number: 100, login: "maria", body: "este valor viene de afuera", path: "value.txt", line: 1 },
-		{ id: 6003, kind: "issue", number: 42, login: "maria", body: "ojo con los negativos" },
 		{ id: 6004, kind: "pr", number: 100, login: "curioso", body: "yo opino otra cosa" },
 		{ id: 6005, kind: "pr", number: 100, login: "bot-app", body: "coverage 80%" },
 		{ id: 6006, kind: "pr", number: 100, login: "omi-user", body: "<!-- omi-flow:round:9 -->\nuna ronda vieja de OMI" },
 		{ id: 6007, kind: "review", number: 100, login: "maria", body: "revisá los límites" },
 		{ id: 6008, kind: "line", number: 100, login: "maria", body: "falta el límite superior", path: "value.txt", line: 1 },
-		// Lo del issue de antes de arrancar el flujo es la discusión del pedido, y un «LGTM» no pide nada (review de #147).
+		// Lo del issue de antes de arrancar el flujo es la discusión del pedido (lo toma `disambiguation`, no es un hallazgo), y un «LGTM» no pide nada (review de #147).
 		{ id: 6009, kind: "issue", number: 42, login: "maria", body: "discusión vieja del pedido", at: "2020-01-01T00:00:00Z" },
 		{ id: 6010, kind: "pr", number: 100, login: "maria", body: "LGTM 👍" },
 	);
+	// Un comentario del issue que llega después de arrancar el flujo: la primera ronda lo lee.
+	f.world.onCreate = () => { f.world.comments.push({ id: 6003, kind: "issue", number: 42, login: "maria", body: "ojo con los negativos" }); };
 	f.world.lens = () => NONE;
 	const d = drive(f);
 	await implement(f, d);
 	await until(() => f.sent.length === 2, "la corrección");
 	const kickoff = f.sent[1]!.content;
 	for (const wanted of ["falta validar el input", "este valor viene de afuera", "falta el límite superior", "ojo con los negativos", "revisá los límites"]) assert.ok(kickoff.includes(wanted), wanted);
-	for (const ignored of ["yo opino otra cosa", "coverage 80%", "una ronda vieja", "discusión vieja del pedido", "LGTM"]) assert.ok(!kickoff.includes(ignored), ignored);
+	for (const ignored of ["yo opino otra cosa", "coverage 80%", "una ronda vieja", "LGTM"]) assert.ok(!kickoff.includes(ignored), ignored);
+	assert.match(kickoff, /## Comentarios del issue[\s\S]*discusión vieja del pedido[\s\S]*## Hallazgos de la revisión/, "la discusión del pedido le llega al Implementador como parte del pedido, no como un hallazgo");
+	assert.ok(!(await d.state())!.rounds![0]!.findings.some((finding) => finding.text.includes("discusión vieja")));
 	assert.match(kickoff, /"from": "comentario de @maria \(en una línea del diff\)"/); assert.match(kickoff, /"severity": "sin asignar"/);
-	assert.deepEqual((await d.state())!.handled, ["pr:6001", "line:6002", "line:6008", "review:6007", "issue:6003"], "los ids procesados quedan en el estado");
+	assert.deepEqual((await d.state())!.handled, ["issue:6009", "pr:6001", "line:6002", "line:6008", "review:6007", "issue:6003"], "los ids procesados quedan en el estado: primero el comentario que tomó disambiguation como parte del pedido");
 	await correct(f, d, 2, [
 		{ id: "h1", fixed: true, severity: "medium", note: "Validé el input" },
 		{ id: "h2", fixed: false, severity: "low", note: "el valor ya viene validado arriba" },
@@ -696,7 +699,8 @@ test("flow_fase3: sin lentes en pr no hay rondas ni lecturas de comentarios: el 
 	await implement(f, d);
 	await status(d, "done");
 	assert.equal((await d.state())!.rounds, undefined);
-	assert.ok(!f.world.calls.some((args) => args.some((arg) => /comments|collaborators|reviews|graphql/.test(arg)) || (args[0] === "pr" && args[1] === "edit")), "no toca comentarios");
+	// `disambiguation` lee los comentarios del issue (son parte del pedido); las rondas de `pr` no leen ninguno.
+	assert.ok(!f.world.calls.some((args) => args.some((arg) => /comments|collaborators|reviews|graphql/.test(arg) && arg !== "repos/test/repo/issues/42/comments") || (args[0] === "pr" && args[1] === "edit")), "no toca comentarios");
 	assert.equal(f.world.lensCalls.length, 0);
 });
 

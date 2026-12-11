@@ -2,14 +2,15 @@
 // como datos y devuelve hallazgos (o su veredicto sobre ellos). Con tools de lectura del repo (tui/flow/lens-tools.ts) y un tope de
 // llamadas por lente y por parte, compartido entre sus reintentos: pasado el tope, responde con lo que tiene. Con plazo y reintentos;
 // uno que sigue sin resultado (error del proveedor, plazo vencido, respuesta cortada o formato inválido) no frena la revisión: queda
-// anotado en el comentario de la ronda. Usa ctx.modelRegistry.streamSimple, como un subagente.
+// anotado en el comentario de la ronda. Usa ctx.modelRegistry.streamSimple, como un subagente. Las llamadas aisladas de `disambiguation` y `triage` (Fase 4, ver
+// intake.ts) reusan lo mismo con `callModel` y `rowModel`: su propio formato de respuesta, y el modelo de una fila de Perfiles (o el del Orquestador).
 import { clampThinkingLevel, type Api, type Message, type Model, type ThinkingLevel, type ToolCall } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { parseLensReply, type RawFinding } from "../../flow/findings.ts";
 import { LENS_MAX_TOOL_CALLS } from "../../flow/lenses.ts";
 import { parseVerifierReply, type Said } from "../../flow/verifier.ts";
 import { shorten } from "../../flow/words.ts";
-import type { ModelProfile } from "../../profiles/catalog.ts";
+import type { ModelProfile, ProfileRowDef } from "../../profiles/catalog.ts";
 import { pauseUnlessAborted } from "../provider-retry.ts";
 import type { ToolKit, ToolOutput } from "./lens-tools.ts";
 
@@ -29,9 +30,14 @@ export type VerifierResult = ({ ok: true } & Said) | { ok: false; reason: string
 /** El modelo de la fila `pr · <lens>` del perfil (`pr · verificador` para el verificador); si está vacía, el del Orquestador (su celda,
  * o el modelo del chat). Uno que no está o no tiene autenticación tira: frena la revisión, salvo el del verificador, que la ronda
  * sigue sin verificar. */
-export function lensModel(ctx: Pick<ExtensionContext, "model" | "modelRegistry" | "thinkingLevel">, profile: ModelProfile | null, lens: string): LensModel {
-	const own = profile?.models[`pr.${lens}`], cell = own ?? profile?.orchestrator;
-	const where = own ? `La fila pr · ${lens} del perfil «${profile?.name}»` : cell ? `El Orquestador del perfil «${profile?.name}»` : "El modelo del chat";
+export const lensModel = (ctx: Pick<ExtensionContext, "model" | "modelRegistry" | "thinkingLevel">, profile: ModelProfile | null, lens: string): LensModel =>
+	rowModel(ctx, profile, { key: `pr.${lens}`, label: `pr · ${lens}` });
+
+/** Lo mismo para cualquier fila de Perfiles (la Exploración de `disambiguation`, por ejemplo). Sin fila (`undefined`), el del Orquestador: lo que usan las
+ * inferencias y el triage. */
+export function rowModel(ctx: Pick<ExtensionContext, "model" | "modelRegistry" | "thinkingLevel">, profile: ModelProfile | null, row: ProfileRowDef | undefined): LensModel {
+	const own = row ? profile?.models[row.key] : undefined, cell = own ?? profile?.orchestrator;
+	const where = own ? `La fila ${row?.label} del perfil «${profile?.name}»` : cell ? `El Orquestador del perfil «${profile?.name}»` : "El modelo del chat";
 	const model = cell ? ctx.modelRegistry.find(cell.provider, cell.id) : ctx.model;
 	const name = cell ? ` (${cell.provider}/${cell.id})` : "";
 	if (!model || model.api === "pi-virtual") throw new Error(`${where}${name} no está disponible en esta máquina. Elegí otro en Perfiles (OMI › p).`);
@@ -42,9 +48,9 @@ export function lensModel(ctx: Pick<ExtensionContext, "model" | "modelRegistry" 
 	return level === "off" ? { model } : { model, reasoning: level };
 }
 
-type Done<T> = { ok: true; value: T } | { ok: false; reason: string };
+export type Done<T> = { ok: true; value: T } | { ok: false; reason: string };
 /** Una llamada: lo que se le manda al modelo, las tools que puede usar (si puede) y cómo se lee su respuesta final. */
-interface Call<T> { model: LensModel; system: string; user: string; tools?: ToolKit | undefined; parse(raw: string): Done<T> }
+export interface Call<T> { model: LensModel; system: string; user: string; tools?: ToolKit | undefined; parse(raw: string): Done<T> }
 /** Las llamadas a tools que gastó una llamada, entre todos sus intentos: el tope es de la llamada (un lente en una parte), no de cada intento. */
 interface Spent { used: number }
 
@@ -129,6 +135,10 @@ async function attempts<T>(ctx: Pick<ExtensionContext, "modelRegistry">, call: C
 	}
 	return { ok: false, reason: `${reason}, tras ${policy.attempts} ${policy.attempts === 1 ? "intento" : "intentos"}` };
 }
+
+/** Una llamada aislada con su propio formato de respuesta (la exploración, las inferencias y el triage de `disambiguation` y `triage`), con los mismos plazos,
+ * reintentos y tope de tools que un lente. Devuelve lo que `parse` leyó o por qué no hubo resultado. Un corte del flujo tira. */
+export const callModel = <T>(ctx: Pick<ExtensionContext, "modelRegistry">, call: Call<T>, signal: AbortSignal, policy: LensPolicy): Promise<Done<T>> => attempts(ctx, call, signal, policy);
 
 /** Llama al lente hasta `policy.attempts` veces. Devuelve sus hallazgos o por qué no hubo resultado. Un corte del flujo tira. */
 export async function callLens(ctx: Pick<ExtensionContext, "modelRegistry">, call: { lens: string; model: LensModel; system: string; user: string; tools?: ToolKit | undefined }, signal: AbortSignal, policy: LensPolicy): Promise<LensResult> {

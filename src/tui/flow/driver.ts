@@ -1,8 +1,8 @@
-// Lo que OMI hace por su cuenta en un flujo (#133): arrancarlo (issue, base fijada, flow.json, worktree), avanzar de step
-// en step, pedir confirmación cuando `auto` es false (salvo el step que ya tiene el sí de la persona, #145), abrir el PR
-// draft, revisarlo con los lentes de `pr` (las rondas viven en review.ts), mergearlo y, al terminar, borrar el worktree. El
-// trabajo del Implementador corre como un turno de la sesión; cuando lo cierra con omi_flow_done, la extensión vuelve a
-// llamar a `drive`.
+// Lo que OMI hace por su cuenta en un flujo (#133): arrancarlo (base fijada, flow.json, y el issue o un estado provisorio hasta que
+// `disambiguation` lo crea; el worktree sale con el issue), avanzar de step en step, `disambiguation` y `triage` (intake.ts), pedir
+// confirmación cuando `auto` es false (salvo el step que ya tiene el sí de la persona, #145), abrir el PR draft, revisarlo con los lentes
+// de `pr` (las rondas viven en review.ts), mergearlo y, al terminar, borrar el worktree. El trabajo del Implementador corre como un turno de
+// la sesión; cuando lo cierra con omi_flow_done, la extensión vuelve a llamar a `drive`.
 import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -10,14 +10,15 @@ import { parseFlowConfig, defaultFlowConfig, type FlowStep } from "../../flow/co
 import { green, runCommands, runLines } from "../../flow/gates.ts";
 import { listed, minutes, waitForCi } from "../../flow/ci-wait.ts";
 import { assertBranch, carryChanges, changedFiles, ensureWorktree, fetchBase, flowBranch, flowWorktreePath, headOf, pushBranch, readFlowFile, remoteHead, removeWorktree } from "../../flow/git.ts";
-import { createDraftPullRequest, createIssue, findPullRequest, markReady, mergePull, readIssue, readPull, repoOf, type PullView } from "../../flow/github.ts";
+import { createDraftPullRequest, findPullRequest, issueDraft, markReady, mergePull, readIssue, readPull, repoOf, type PullView } from "../../flow/github.ts";
 import { pullRequestBody } from "../../flow/pr-body.ts";
 import { assertSameRepo, type FlowRequest } from "../../flow/request.ts";
-import { readFlowState, updateFlowState, type FlowState } from "../../flow/state.ts";
+import { isDraft, issueTag, readFlowState, updateFlowState, type FlowState } from "../../flow/state.ts";
 import { moveOn, stepOf, stepRun } from "../../flow/steps.ts";
 import { terminalSafe } from "../../flow/terminal.ts";
 import { readGit } from "../workspace/data.ts";
-import { CLOSED_QUESTION, confirm, NO_SCREEN, PAUSED_BY_PERSON } from "./ask.ts";
+import { CLOSED_ASK, CLOSED_QUESTION, confirm, NO_SCREEN, PAUSED_BY_PERSON } from "./ask.ts";
+import { disambiguation, triage } from "./intake.ts";
 import { FLOW_MESSAGE, implementationKickoff, statusText } from "./prompts.ts";
 import { lateComments } from "./late.ts";
 import { omiLenses, reviewRounds } from "./review.ts";
@@ -26,7 +27,8 @@ import type { FlowSession } from "./session.ts";
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 /** Avanza el flujo en segundo plano, uno a la vez. Un fallo pausa con el motivo; `/omi-flow` reintenta ese step.
- * requested: lo pidió la persona con /omi-flow, así que el primer step que hace algo no pregunta aunque tenga `auto: false`. */
+ * requested: lo pidió la persona con /omi-flow, así que el primer step que pediría confirmación no pregunta aunque tenga `auto: false`: no cuentan
+ * `disambiguation`, que no tiene perilla, ni `triage` con `auto: true`, que no pregunta. */
 export function drive(session: FlowSession, ctx: ExtensionContext, requested = false): void {
 	if (!session.isAlive()) return;
 	// Uno que se cortó todavía puede estar cerrando: el nuevo arranca cuando termine, así el flujo no queda corriendo sin nadie.
@@ -37,13 +39,14 @@ export function drive(session: FlowSession, ctx: ExtensionContext, requested = f
 		catch (error) {
 			if (controller.signal.aborted || session.state?.status !== "running") return;
 			try { await session.pause(ctx, message(error)); }
-			catch (failure) { ctx.ui.notify(`El flujo #${session.state.issue.number} falló (${message(error)}) y no se pudo guardar la pausa: ${message(failure)}`, "error"); }
+			catch (failure) { ctx.ui.notify(`El flujo ${issueTag(session.state.issue.number)} falló (${message(error)}) y no se pudo guardar la pausa: ${message(failure)}`, "error"); }
 		}
 		finally { session.driving = undefined; session.working(ctx, undefined); }
 	})();
 }
 
-/** Arranca un flujo nuevo, o retoma el que ya tiene ese issue. */
+/** Arranca un flujo nuevo, o retoma el que ya tiene ese issue. Un pedido en texto o del chat no crea el issue acá: arranca con un estado provisorio y
+ * `disambiguation` lo crea al terminar. */
 export async function begin(session: FlowSession, ctx: ExtensionContext, request: FlowRequest): Promise<void> {
 	const signal = (session.controller = new AbortController()).signal, git = { runner: session.runner, signal }, gh = git;
 	const snapshot = await readGit(ctx.cwd, signal);
@@ -63,21 +66,32 @@ export async function begin(session: FlowSession, ctx: ExtensionContext, request
 	const base = await fetchBase(git, root);
 	const configFile = await readFlowFile(git, root, base);
 	const config = configFile === null ? defaultFlowConfig() : parseFlowConfig(configFile);
-	const issue = "issue" in request ? await readIssue(gh, root, repo, request.issue) : await createIssue(gh, root, repo, request.text);
-	ctx.ui.notify(`Flujo #${issue.number} · ${issue.title}`, "info");
-	const now = session.now();
-	const state = await updateFlowState(commonDir, issue.number, undefined, () => ({
-		version: 1, id: randomUUID(), revision: 0, repo, issue, base: { commit: base }, configFile, mainRoot: snapshot.mainRoot, commonDir,
-		worktree: flowWorktreePath(snapshot.mainRoot, issue.number), branch: flowBranch(issue.number, issue.title), prepared: false,
-		status: "running", step: config.steps[0]!.id, stage: "pending", attempts: 0, baseline: [], gates: [], indications: [], skipped: [],
+	const now = session.now(), id = randomUUID();
+	const common = {
+		version: 1 as const, id, revision: 0, repo, base: { commit: base }, configFile, mainRoot: snapshot.mainRoot, commonDir, prepared: false,
+		status: "running" as const, step: config.steps[0]!.id, stage: "pending" as const, attempts: 0, baseline: [], gates: [], indications: [], skipped: [],
 		owner: session.owner(ctx), createdAt: now, updatedAt: now,
-	}));
+	};
+	let state: FlowState;
+	if ("issue" in request) {
+		const issue = await readIssue(gh, root, repo, request.issue);
+		ctx.ui.notify(`Flujo #${issue.number} · ${issue.title}`, "info");
+		state = await updateFlowState(commonDir, issue.number, undefined, () => ({ ...common, issue, worktree: flowWorktreePath(snapshot.mainRoot, issue.number), branch: flowBranch(issue.number, issue.title) }));
+	} else {
+		// Todavía no hay issue: el pedido queda en el estado provisorio, con el texto tal cual.
+		const draft = issueDraft(request.text, request.title);
+		ctx.ui.notify(`Flujo nuevo · ${draft.title}\nEl issue se crea al terminar disambiguation.`, "info");
+		state = await updateFlowState(commonDir, id, undefined, () => ({
+			...common, issue: { number: 0, title: draft.title, body: draft.request, url: "" }, worktree: "", branch: "",
+			intake: { source: request.chat ? "chat" as const : "text" as const, request: draft.request, comments: [] },
+		}));
+	}
 	// Un flujo nuevo es lo que pidió la persona: el primer step que hace algo no le pregunta.
 	await resume(session, ctx, state, root, true);
 }
 
 /** Retomar con /omi-flow una pausa que salió de la pregunta de un step es el sí a esa pregunta. */
-const pausedAtQuestion = (state: FlowState) => state.reason === PAUSED_BY_PERSON || state.reason === CLOSED_QUESTION || state.reason?.endsWith(NO_SCREEN) === true;
+const pausedAtQuestion = (state: FlowState) => state.reason === PAUSED_BY_PERSON || state.reason === CLOSED_QUESTION || state.reason === CLOSED_ASK || state.reason?.endsWith(NO_SCREEN) === true;
 
 /** Retoma un flujo: lo prepara si hace falta, lo toma para este proceso, ata la sesión y lo avanza. Sólo lo llama un
  * /omi-flow de la persona. requested: ese /omi-flow es el sí al step donde sigue; por defecto, sólo si la pausa salió de su
@@ -96,7 +110,8 @@ export async function resume(session: FlowSession, ctx: ExtensionContext, state:
 	const foreign = session.foreignOwner(state, ctx);
 	if (foreign) throw new Error(`El flujo #${state.issue.number} corre en ${foreign}. Seguilo ahí, o cerralo y volvé a /omi-flow #${state.issue.number}.`);
 	session.state = state;
-	if (!state.prepared) {
+	// Sin issue todavía no hay worktree: lo prepara `advance` cuando `disambiguation` crea el issue.
+	if (!state.prepared && !isDraft(state)) {
 		try { await prepare(session, ctx, carryFrom); }
 		catch (error) {
 			await session.save((s) => { s.status = "paused"; s.reason = message(error).slice(0, 4000); delete s.owner; });
@@ -126,15 +141,29 @@ async function advance(session: FlowSession, ctx: ExtensionContext, signal: Abor
 		const state = session.current();
 		if (state.status === "done") { await finish(session, ctx); return; }
 		if (state.status !== "running") return;
-		const config = session.config(), step = stepOf(config, state.step), run = stepRun(step);
+		const config = session.config(), step = stepOf(config, state.step), run = stepRun(step, state);
 		if (run.kind === "skip") {
 			await session.save((s) => { s.skipped.push({ step: step.id, reason: run.reason }); moveOn(s, config); });
-			ctx.ui.notify(`Flujo #${state.issue.number} · ${step.id} salteado: ${run.reason}.`, "info");
+			ctx.ui.notify(`Flujo ${issueTag(state.issue.number)} · ${step.id} salteado: ${run.reason}.`, "info");
 			continue;
 		}
-		if (run.kind === "pass") { await session.save((s) => moveOn(s, config)); continue; }
+		// `disambiguation` no tiene perilla y `triage` con `auto: true` no pregunta: no se llevan el sí del arranque. Con `auto: false`, `triage` se lo lleva, pero igual
+		// pregunta por su resultado: esa pregunta no se contesta de antemano.
+		if (step.id === "disambiguation") {
+			if (!await disambiguation(session, ctx, signal)) return;
+			await withWorktree(session, ctx, signal);
+			await session.save((s) => moveOn(s, config));
+			continue;
+		}
+		if (step.id === "triage") {
+			const answered = requested;
+			if (!step.settings.auto) requested = false;
+			if (!await triage(session, ctx, step, signal, answered)) return;
+			await session.save((s) => moveOn(s, config));
+			continue;
+		}
 		// El sí de la persona a un step con `auto: false` es su Sí, o el /omi-flow que lo pidió. Vale para el primer step
-		// que hace algo, y se guarda: reintentar un fallo de ese step no vuelve a preguntar. Los que siguen preguntan.
+		// que pediría confirmación (los de arriba no cuentan), y se guarda: reintentar un fallo de ese step no vuelve a preguntar. Los que siguen preguntan.
 		const ask = !step.settings.auto && !requested && state.approved !== step.id;
 		if (!step.settings.auto && !ask && state.approved !== step.id) await session.save((s) => { s.approved = step.id; });
 		const answered = requested;
@@ -143,6 +172,14 @@ async function advance(session: FlowSession, ctx: ExtensionContext, signal: Abor
 		if (step.id === "merge") { if (!await mergePullRequest(session, ctx, step, ask, signal)) return; }
 		else if (!await pullRequest(session, ctx, step, ask, signal, answered)) return;
 	}
+}
+
+/** Con el issue recién creado (el pedido era un texto o el chat) recién ahora hay worktree: se prepara, con lo que el repo principal tenía sin commitear, y la
+ * sesión se ata a él. Con un issue que ya existía, `resume` ya lo hizo. */
+async function withWorktree(session: FlowSession, ctx: ExtensionContext, signal: AbortSignal): Promise<void> {
+	if (session.current().prepared || isDraft(session.current())) return;
+	await prepare(session, ctx, (await readGit(ctx.cwd, signal))?.root);
+	session.bind(ctx, session.current());
 }
 
 /** El flujo terminó con el PR mergeado o cerrado: su worktree ya no espera nada. */

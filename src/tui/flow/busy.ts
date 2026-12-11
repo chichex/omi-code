@@ -4,11 +4,12 @@
 // Esc (pausa el flujo) y c (una indicación). El chat de arriba se sigue viendo.
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, type Component, type TUI } from "@earendil-works/pi-tui";
+import { issueTag } from "../../flow/state.ts";
 import { terminalSafe } from "../../flow/terminal.ts";
 import { FlowStatus } from "./status.ts";
 
 /** Lo que corre. implementing: el turno es del Implementador; si no, OMI corre `work` por su cuenta. since: desde cuándo
- * (Date.now), aunque el panel se haya bajado por una pregunta en el medio. */
+ * (Date.now), aunque el panel se haya bajado por una pregunta en el medio. issue 0: el flujo todavía no tiene issue. */
 export interface BusyView { issue: number; step: string; implementing: boolean; work?: string; attempt?: string; since: number }
 export interface BusyKeys { pause(ctx: ExtensionContext): void; comment(ctx: ExtensionContext): void }
 
@@ -25,8 +26,8 @@ export function clock(ms: number): string {
 export function busyLines(theme: Theme, view: BusyView, elapsed: number, now: number, width: number): string[] {
 	const frame = FRAMES[Math.floor(now / FRAME_MS) % FRAMES.length]!, time = clock(elapsed);
 	const lines = view.implementing
-		? [`${frame} Implementador trabajando · Flow #${view.issue}${view.attempt ? ` · ${view.attempt}` : ""} · ${time}`]
-		: [`${frame} Analizando · Flow #${view.issue} · ${view.step}${view.work ? "" : ` · ${time}`}`, ...(view.work ? [`  ${terminalSafe(view.work).replace(/\s+/g, " ")} · ${time}`] : [])];
+		? [`${frame} Implementador trabajando · Flow ${issueTag(view.issue)}${view.attempt ? ` · ${view.attempt}` : ""} · ${time}`]
+		: [`${frame} Analizando · Flow ${issueTag(view.issue)} · ${view.step}${view.work ? "" : ` · ${time}`}`, ...(view.work ? [`  ${terminalSafe(view.work).replace(/\s+/g, " ")} · ${time}`] : [])];
 	return [theme.fg("accent", lines[0]!), ...lines.slice(1).map((line) => theme.fg("text", line)), theme.fg("dim", "  Esc pausa · c comenta")]
 		.map((line) => truncateToWidth(line, Math.max(0, width), "…"));
 }
@@ -34,7 +35,7 @@ export function busyLines(theme: Theme, view: BusyView, elapsed: number, now: nu
 /** Lo que ve rex (OSC 7501) mientras el panel está arriba: lo mismo que el panel, en una línea (#153). */
 export function busyStatus(view: BusyView): string {
 	const work = view.work ? terminalSafe(view.work).replace(/\s+/g, " ").trim() : "";
-	return `Flow #${view.issue} · ${view.implementing ? `Implementador${view.attempt ? ` · ${view.attempt}` : ""}` : work || view.step}`;
+	return `Flow ${issueTag(view.issue)} · ${view.implementing ? `Implementador${view.attempt ? ` · ${view.attempt}` : ""}` : work || view.step}`;
 }
 
 /** gone: el panel salió de la pila de diálogos de Pi. closing: ya se pidió bajarlo. */

@@ -7,6 +7,7 @@
 // sigue en la que estaba sin repetir lo ya publicado: antes de publicar, OMI busca su marcador en GitHub.
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { DEFAULTS, type FlowStep } from "../../flow/config.ts";
+import { intakeMaterial } from "../../flow/disambiguation.ts";
 import { numbered, opensRound, PERSON, redact, safePath } from "../../flow/findings.ts";
 import { assertBranch, headOf, pushBranch, readCommitDiff, remoteHead } from "../../flow/git.ts";
 import { editBody, issueComments, lineComments, postComment, replyInThread, resolveThread, unreachable, viewer, type RemoteComment } from "../../flow/github-comments.ts";
@@ -237,7 +238,7 @@ async function verify(run: Run, round: Round, found: Finding[], people: readonly
 	const items = `${found.length === 1 ? "el hallazgo" : `los ${found.length} hallazgos`} de los lentes${send.length ? ` y ${send.length === 1 ? "el comentario" : `los ${send.length} comentarios`} de personas` : ""}`;
 	const { diff, shown } = verifierDiff(parts);
 	const result = await withVerifier(run, profile, { label: `verificando ${items}`, detail: `verifico ${items} del PR #${state.pr?.number ?? "?"} (ronda ${round.number} de ${run.max}).` },
-		(model) => callVerifier(ctx, { model, system: verifierSystem(), user: verifierUser({ issue: state.issue, indications: state.indications, base: state.base.commit, commit: round.commit, findings: found, comments: send, diff, shown, total: parts.length }), tools, known: new Set(found.map((finding) => finding.id)) }, signal, session.lens));
+		(model) => callVerifier(ctx, { model, system: verifierSystem(), user: verifierUser({ issue: state.issue, material: intakeMaterial(state), indications: state.indications, base: state.base.commit, commit: round.commit, findings: found, comments: send, diff, shown, total: parts.length }), tools, known: new Set(found.map((finding) => finding.id)) }, signal, session.lens));
 	if (!result.ok) {
 		ctx.ui.notify(`Flujo #${state.issue.number} · el verificador no dio resultado: ${result.reason}. La ronda sigue con los hallazgos sin verificar${send.length ? " y los comentarios sin clasificar: entran todos" : ""}.`, "warning");
 		return { ...same, unverified: result.reason.slice(0, 500) };
@@ -260,10 +261,10 @@ async function review(run: Run, round: Round): Promise<boolean> {
 	const models = run.lenses.map((lens) => ({ lens, model: lensModel(ctx, profile, lens) }));
 	// Los lentes y el verificador leen el repo en el commit revisado, con un tope de llamadas por lente y por parte.
 	const tools = readKit({ runner: session.runner, worktree: state.worktree, commit: round.commit });
-	const people = await peopleComments(git, state.mainRoot, state.repo, { pr: pr.number, ...(round.number === 1 ? { issue: { number: state.issue.number, since: state.createdAt } } : {}), handled: state.handled ?? [] });
+	const people = await peopleComments(git, state.mainRoot, state.repo, { pr: pr.number, ...(round.number === 1 ? { issue: { number: state.issue.number, since: state.createdAt, ...(state.intake ? { request: state.intake.request } : {}) } } : {}), handled: state.handled ?? [] });
 	const calls = models.flatMap(({ lens, model }) => parts.map((part, index) => ({ lens, model, part, index })));
 	const results = await pooled(calls, LENS_CALLS_AT_ONCE, async ({ lens, model, part, index }) => ({
-		lens, index, result: await callLens(ctx, { lens, model, system: lensSystem(lens), user: lensUser({ issue: state.issue, indications: state.indications, base: state.base.commit, commit: round.commit, part, index, total: all.length }), tools }, signal, session.lens),
+		lens, index, result: await callLens(ctx, { lens, model, system: lensSystem(lens), user: lensUser({ issue: state.issue, material: intakeMaterial(state), indications: state.indications, base: state.base.commit, commit: round.commit, part, index, total: all.length }), tools }, signal, session.lens),
 	}));
 	// Sin un solo resultado no hubo revisión: seguir a merge sería mergear algo que ningún lente leyó.
 	if (!results.some(({ result }) => result.ok)) {
@@ -362,11 +363,13 @@ export async function answer(run: Run, round: Round): Promise<void> {
 		if (!comment) continue;
 		const thread = comment.thread ?? comment.id, marker = REPLY_MARKER(comment.key);
 		if (!finding.replied) {
-			const body = replyBody(finding, roundOf(session.current(), round.number).fix?.sha), target = comment.kind === "issue" ? state.issue.number : pr;
+			// Una edición del pedido se responde en el issue, como un comentario suyo.
+			const onIssue = comment.kind === "issue" || comment.kind === "edit";
+			const body = replyBody(finding, roundOf(session.current(), round.number).fix?.sha), target = onIssue ? state.issue.number : pr;
 			const already = published(await (comment.kind === "line" ? listed("line", () => lineComments(git, root, repo, pr)) : listed(`issue:${target}`, () => issueComments(git, root, repo, target))), marker, me);
 			try {
 				if (!already && comment.kind === "line") await replyInThread(git, root, repo, pr, thread, body);
-				else if (!already) await postComment(git, root, repo, { kind: comment.kind === "issue" ? "issue" : "pr", number: target }, body);
+				else if (!already) await postComment(git, root, repo, { kind: onIssue ? "issue" : "pr", number: target }, body);
 			} catch (error) {
 				// Un comentario borrado o una conversación bloqueada: no hay a quién responder, y reintentar trabaría el flujo acá.
 				if (!unreachable(error)) throw error;

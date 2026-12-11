@@ -52,8 +52,8 @@ Una instalación nueva trae estas integraciones **en la distribución de OMI**, 
 | Integración | Qué trae | Autenticación |
 |---|---|---|
 | Subagentes | Tool `subagent` con `scout`, `planner`, `reviewer` y `worker`; background, espera explícita y panel `SUBAGENTES` | El modelo y razonamiento elegidos en la sesión |
-| Perfiles | Tabla de perfiles de modelos en OMI › `p`: el Orquestador es el modelo del chat, el Implementador, cada lente de `pr` (`pr · <lente>`) y su verificador (`pr · verificador`), los de [OMI Flow](#omi-flow) | Los modelos que ya tengas configurados |
-| OMI Flow | `/omi-flow #N` o `/omi-flow <pedido>`: worktree del issue, Implementador sin bash, PR con los gates en verde, revisado por los lentes de `pr`, y merge con el CI en verde. Nada arranca solo | `gh` instalado y autenticado |
+| Perfiles | Tabla de perfiles de modelos en OMI › `p`: el Orquestador es el modelo del chat, la Exploración, el Implementador, cada lente de `pr` (`pr · <lente>`) y su verificador (`pr · verificador`), los de [OMI Flow](#omi-flow) | Los modelos que ya tengas configurados |
+| OMI Flow | `/omi-flow #N`, `/omi-flow <pedido>` o `/omi-flow` sobre el chat: pregunta sólo lo que no está claro, decide si hace falta un plan, worktree del issue, Implementador sin bash, PR con los gates en verde, revisado por los lentes de `pr`, y merge con el CI en verde. Nada arranca solo | `gh` instalado y autenticado |
 | Preguntas | Tool `omi_ask`: el agente pregunta en tandas de 1 a 4, con una recomendada, alternativas y respuesta libre. Una respuesta no autoriza nada | No requiere |
 | Codemode | Tool `codemode` de Pi activa junto a `read`, `bash`, `edit` y `write`; los subagentes la dejan afuera | No requiere |
 | Claude Bridge | Catálogo `claude-bridge/...` con `pi-claude-bridge@0.13.0` (parcheado) incluido; requiere ejecutable externo | Claude Code con `claude auth login` o `CLAUDE_CODE_OAUTH_TOKEN` |
@@ -177,7 +177,7 @@ Como Pi, reporta a la terminal si está trabajando, esperando una decisión o qu
   Esta vista no edita, agrega al stage, comitea ni cambia de branch.
 - **5 · OMI:** proyecto vinculado, servicios y ambientes con versión y estado informados por OMI.
   Usa el vínculo local y la sesión de `omi login`; **r** actualiza. Sin vínculo se indica `omi init`, sin inventar servicios.
-  **p** abre **Perfiles**: el Orquestador de tu perfil es el modelo del chat; el Implementador, los lentes de `pr` (una fila `pr · <lente>` por lente) y su verificador (`pr · verificador`), los de OMI Flow.
+  **p** abre **Perfiles**: el Orquestador de tu perfil es el modelo del chat; la Exploración, el Implementador, los lentes de `pr` (una fila `pr · <lente>` por lente) y su verificador (`pr · verificador`), los de OMI Flow.
   Es el punto de consulta de infraestructura, separado de GitHub. Las operaciones de variables, recursos, registry, visibilidad, jobs, versiones, logs y deploys
   siguen disponibles mediante las herramientas en Chat, con sus confirmaciones habituales; el panel no las ejecuta automáticamente.
 - **Ubicación del repo:** la lateral y `/omi-workspace` muestran branch, cambios locales, divergencia cuando existe upstream, tipo de checkout y ruta activa.
@@ -215,9 +215,9 @@ Como Pi, reporta a la terminal si está trabajando, esperando una decisión o qu
 - **Modelo:** fila dedicada en el pie con nombre destacado, proveedor, razonamiento y atajo según el ancho disponible.
   El modelo de la sesión es el **Orquestador** de su perfil de modelos. `/model`, su atajo configurado (por defecto Ctrl L), Ctrl P,
   `/omi-model` o esa fila abren la **tabla de perfiles**: una columna por perfil, con modelo y effort en cada celda.
-  Muestra las filas de lo que OMI Flow ya corre (#133): el **Orquestador**, el **Implementador**, un lente de `pr` por fila (`pr · consistency`, `pr · quality`,
-  `pr · breaking_changes`, `pr · best_practices` y `pr · security`) y el **verificador** de las rondas (`pr · verificador`). El Implementador toma lo que tenías en «Implementar» y cada lente de `pr`, lo de «Review local»;
-  el verificador empieza vacío. Lo elegido en las otras filas viejas queda guardado para los steps que lleguen después. Una fila vacía usa el modelo del Orquestador.
+  Muestra las filas de lo que OMI Flow ya corre (#133): el **Orquestador**, la **Exploración** (la llamada de `disambiguation` que lee el repo), el **Implementador**, un lente de `pr` por fila (`pr · consistency`, `pr · quality`,
+  `pr · breaking_changes`, `pr · best_practices` y `pr · security`) y el **verificador** de las rondas (`pr · verificador`). La Exploración toma lo que tenías en «Explorar», el Implementador lo de «Implementar» y cada lente de `pr`, lo de «Review local»;
+  el verificador empieza vacío. «Clasificar» ya no existe (el triage lo hace el Orquestador): si tenías algo ahí, se borra al leer el perfil. Lo elegido en las otras filas viejas queda guardado para los steps que lleguen después. Una fila vacía usa el modelo del Orquestador.
   Ctrl S guarda y Esc descarta. Ejemplo: Enter sobre la celda de «Rápido», elegir `anthropic/claude-sonnet-5-5`, Ctrl S: el chat pasa a ese modelo (con un turno en curso, al terminarlo).
   **Enter** sobre una celda abre el selector de modelos de OMI para elegirla.
   Abre en el proveedor del modelo de la celda (o en todos si está vacía); **Tab / Shift+Tab** recorren los proveedores configurados y la vista de todos.
@@ -297,17 +297,29 @@ si cambia su contrato, conserva la vista base y avisa. No parchea archivos de `n
 ### OMI Flow
 
 El flujo de desarrollo de OMI ([#133](https://github.com/chichex/omi-code/issues/133)). El chat es libre: nada arranca solo y el agente no tiene una tool
-para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual. Se construye por fases; hoy corre del pedido al merge.
+para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual. Se construye por fases; hoy corre del pedido al merge, y `plan` y `ship` todavía no existen.
 
 | Comando | Qué hace |
 |---|---|
 | `/omi-flow #42` | Toma el issue 42. Si ya tiene un flujo, lo retoma. Enter en Issues hace lo mismo. También vale el link del issue |
-| `/omi-flow arreglá el login` | Crea el issue con ese texto y arranca |
-| `/omi-flow` | Retoma el flujo pausado de la sesión |
+| `/omi-flow arreglá el login` | Toma ese texto como pedido y arranca. El issue se crea recién al terminar `disambiguation` |
+| `/omi-flow` | Retoma el flujo pausado de la sesión; sin uno, toma el chat de la sesión (tus mensajes y las respuestas del modelo) como pedido |
 | `/omi-flow status` | En qué step está y qué espera |
-| `/omi-flow stop` | Pausa el flujo y vuelve al repo principal. Se retoma con `/omi-flow #N`; no borra nada |
+| `/omi-flow stop` | Pausa el flujo y vuelve al repo principal. Se retoma con `/omi-flow #N`; no borra nada (un pedido que todavía no tenía issue se descarta) |
 
-- **Worktree.** Sale de `origin/main` después de un `fetch`, en `<repo>-worktrees/omi-<N>` con la rama `omi/<N>-<slug>`. Si el repo principal tiene
+- **`disambiguation`.** Corre siempre y no tiene perilla. Toma el pedido (el texto, el issue con sus comentarios, o el chat). Una **exploración** aislada, con el modelo
+  de la fila Exploración de Perfiles, lee el repo en la base fijada con `read`, `grep` y `ls` y dice qué partes toca. Otra llamada aislada, con el modelo del Orquestador,
+  devuelve lo que hay que suponer: cada **inferencia** es del tipo `what` (qué) o `how` (cómo), con su confianza (0 a 100) y las opciones que evaluó, la recomendada primero.
+  OMI pregunta, de a una y con «Escribir otra respuesta», las que están **bajo el umbral** de `settings.confidence` (`what` o `how`, según el tipo); Esc pausa. Las que están en
+  el umbral o arriba las decide con la recomendada y las anota. Con `what: 90` y `how: 60`, una `what` de 75 % pregunta y una `how` de 75 % se decide. Un pedido sin nada
+  bajo el umbral no pregunta. Al terminar crea el issue (si el pedido no era uno; el pedido va arriba, tal cual) o actualiza su sección de OMI. Los comentarios del issue
+  cuentan como parte del pedido si son de personas con permiso de escritura (no los de OMI ni los de apps). Retomar no vuelve a preguntar lo que ya se contestó.
+- **`triage`.** Una llamada aislada con el modelo del Orquestador decide «con plan» o «sin plan», con el motivo. Va a la sección de OMI del issue y al estado. Con
+  `auto: false` muestra el resultado y pregunta («¿Sigo sin plan?»); **No** pausa. `plan` todavía no existe: con «con plan» se saltea y queda anotado.
+- **La sección de OMI del issue.** Va al final del cuerpo, entre marcadores, con cada inferencia y lo que contestó la persona o decidió OMI, y el triage. Se reescribe entera cada
+  vez; el pedido de arriba no se toca. Si alguien edita el pedido por fuera de la sección, cuenta como un comentario suyo (con su permiso) en la primera ronda de `pr`. Todo lo
+  que se publica sale con los secretos tapados y sin nada activo. Los steps que siguen reciben el pedido, los comentarios y las inferencias resueltas.
+- **Worktree.** Se crea con el issue (con un pedido en texto, al terminar `disambiguation`) y sale de `origin/main` después de un `fetch`, en `<repo>-worktrees/omi-<N>` con la rama `omi/<N>-<slug>`. Si el repo principal tiene
   cambios sin commitear, los lleva al worktree y avisa. Mientras dura el flujo, `read`, `edit`, `write`, `grep`, `find`, `ls` y `bash` trabajan ahí y las
   tools de archivos rechazan rutas de afuera, también las absolutas. Al terminar, la sesión vuelve al repo principal y, si el PR se mergeó o se cerró,
   borra el worktree; la rama queda. Si el worktree tiene cambios que no son del flujo, no lo borra y avisa con la ruta. Sin `merge`, el worktree queda.
@@ -341,7 +353,7 @@ para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual
   conflictos, permisos) pausan con el motivo. Un merge hecho en GitHub cuenta, y un PR cerrado sin merge termina el flujo. Antes de tocar GitHub mira el
   PR: un corte no mergea dos veces. El flujo termina con el merge.
 - **Perillas.** Con `"auto": false`, OMI pregunta antes del step: **Sí** o **No**, que pausa; antes de `implementation` suma **Sí, con una indicación** (para el step), y antes de abrir y de mergear el PR no. **Esc** pausa en cualquier pregunta. No pregunta si
-  ya tiene tu sí: el `/omi-flow` que arranca el flujo es el sí al primer step, y el que retoma un step pausado en su pregunta es el sí a esa pregunta.
+  ya tiene tu sí: el `/omi-flow` que arranca el flujo es el sí al primer step que pediría confirmación (no `disambiguation`, que no tiene perilla, ni `triage` con `auto: true`), y el que retoma un step pausado en su pregunta es el sí a esa pregunta.
   El sí queda guardado. Con `auto_review: false`, `pr` pregunta antes de cada revisión (**Sí** o **No**, que sigue a `merge` sin revisar; para pausar ahí, **Esc**); con
   `auto_fix: false`, antes de cada corrección (**Sí**, **Sí, con una indicación** o **No**, que pausa). Todo fallo pausa con el motivo; `/omi-flow` reintenta ese step. Con el flujo
   pausado el chat es libre, sobre el worktree.

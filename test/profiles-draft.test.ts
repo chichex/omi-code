@@ -18,12 +18,12 @@ test("borrador de perfiles: el primero queda predeterminado y los siguientes no 
 
 test("borrador de perfiles: asignar y vaciar celdas, con el orquestador como fila propia", () => {
 	const base = addProfile(empty, "Rápido");
-	const filled = setCell(setCell(base, "Rápido", "orchestrator", sonnet), "Rápido", "classify", haiku);
-	assert.deepEqual(filled.profiles[0], { name: "Rápido", orchestrator: sonnet, models: { classify: haiku } });
+	const filled = setCell(setCell(base, "Rápido", "orchestrator", sonnet), "Rápido", "plan", haiku);
+	assert.deepEqual(filled.profiles[0], { name: "Rápido", orchestrator: sonnet, models: { plan: haiku } });
 	assert.deepEqual(parseProfileCatalog(filled), filled, "lo que arma el borrador es un catálogo válido");
-	const cleared = setCell(setCell(filled, "Rápido", "orchestrator", undefined), "Rápido", "classify", undefined);
+	const cleared = setCell(setCell(filled, "Rápido", "orchestrator", undefined), "Rápido", "plan", undefined);
 	assert.deepEqual(cleared.profiles[0], { name: "Rápido", models: {} }, "vaciar no deja claves colgando");
-	assert.deepEqual(filled.profiles[0]!.models, { classify: haiku }, "vaciar no muta el borrador anterior");
+	assert.deepEqual(filled.profiles[0]!.models, { plan: haiku }, "vaciar no muta el borrador anterior");
 	assert.deepEqual(setCell(filled, "No existe", "plan", haiku), filled, "un perfil que no está no cambia nada");
 });
 

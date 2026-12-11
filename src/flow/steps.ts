@@ -3,17 +3,17 @@
 import type { FlowConfig, FlowStep } from "./config.ts";
 import type { FlowState } from "./state.ts";
 
-/** pass: corre sin hacer nada todavía; agent: lo hace un agente en la sesión; host: lo hace OMI. */
-export type StepRun = { kind: "pass" } | { kind: "agent" } | { kind: "host" } | { kind: "skip"; reason: string };
-const LATER: Record<string, number> = { triage: 4, plan: 5, ship: 6 };
+/** agent: lo hace un agente en la sesión; host: lo hace OMI. */
+export type StepRun = { kind: "agent" } | { kind: "host" } | { kind: "skip"; reason: string };
+const LATER: Record<string, number> = { plan: 5, ship: 6 };
 
-export function stepRun(step: FlowStep): StepRun {
+/** `state`: el triage ya decidió y `plan` (que llega en la Fase 5) lo dice al saltearse. */
+export function stepRun(step: FlowStep, state?: Pick<FlowState, "triage">): StepRun {
 	if (step.kind !== "omi") return { kind: "skip", reason: "los steps propios llegan en la Fase 6 de OMI Flow" };
-	// La Fase 4 la convierte en preguntas bajo el umbral; hasta entonces, el pedido pasa tal cual.
-	if (step.id === "disambiguation") return { kind: "pass" };
 	if (step.id === "implementation") return { kind: "agent" };
-	if (step.id === "pr" || step.id === "merge") return { kind: "host" };
-	return { kind: "skip", reason: `${step.id} llega en la Fase ${LATER[step.id] ?? "siguiente"} de OMI Flow` };
+	if (step.id === "disambiguation" || step.id === "triage" || step.id === "pr" || step.id === "merge") return { kind: "host" };
+	const triage = step.id === "plan" ? state?.triage : undefined;
+	return { kind: "skip", reason: `${step.id} llega en la Fase ${LATER[step.id] ?? "siguiente"} de OMI Flow${triage ? ` (el triage dijo ${triage.plan ? "con plan" : "sin plan"}: ${triage.reason})` : ""}`.slice(0, 500) };
 }
 
 export function stepOf(config: FlowConfig, id: string): FlowStep {

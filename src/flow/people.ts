@@ -3,9 +3,11 @@
 // lee también los del issue que llegaron después de arrancar el flujo: los de antes son la discusión del pedido. Los de OMI llevan
 // su marcador en la primera línea y nunca cuentan, y tampoco los que no piden nada, como «LGTM» o «👍». Los demás se clasifican antes
 // de entrar en la ronda (#151): uno que sólo informa («Corregido en abc1234») no es un hallazgo, y el que clasifica es un modelo.
+import { createHash } from "node:crypto";
 import { canWrite, issueComments, lineComments, reviewBodies, type RemoteComment } from "./github-comments.ts";
-import type { GitHub } from "./github.ts";
+import { lastEditedBy, readIssue, type GitHub } from "./github.ts";
 import { redact } from "./findings.ts";
+import { sameRequest, splitIssueBody } from "./issue-section.ts";
 import { isOmiBody } from "./review-comment.ts";
 import type { CommentClass, Finding, FlowState } from "./state.ts";
 
@@ -81,20 +83,63 @@ export function commentUrl(repo: string, numbers: { pr: number; issue: number },
 		case "line": return `${base}/pull/${numbers.pr}#discussion_r${person.id}`;
 		case "review": return `${base}/pull/${numbers.pr}#pullrequestreview-${person.id}`;
 		case "issue": return `${base}/issues/${numbers.issue}#issuecomment-${person.id}`;
+		// Una edición del pedido no tiene un comentario propio: el link es el del issue.
+		case "edit": return `${base}/issues/${numbers.issue}`;
 	}
 }
 
-/** `issue`: el issue del flujo y desde cuándo cuentan sus comentarios (cuando arrancó el flujo), sólo en la primera ronda.
+/** Un comentario cuenta si no lo vio ya una ronda (`seen`), no es de una app ni de OMI (su marcador está en la primera línea) y pide algo: uno que se ve entero y
+ * está vacío o sólo aplaude no cuenta. Uno cortado no se juzga por lo que queda: entra. */
+function candidateOf(kind: Person["kind"], comment: RemoteComment, seen: ReadonlySet<string>, extra: Pick<Person, "path" | "line" | "thread" | "parent" | "parentCut"> = {}): Person | undefined {
+	const key = `${kind}:${comment.id}`;
+	if (seen.has(key) || comment.bot || !comment.author || isOmiBody(comment.body)) return undefined;
+	if (!comment.cut && (!comment.body.trim() || asksNothing(comment.body))) return undefined;
+	return { key, kind, id: comment.id, author: comment.author, text: comment.body.trim(), ...(comment.cut ? { cut: comment.cut } : {}), ...extra };
+}
+/** De los candidatos, los de autores con permiso de escritura; se pregunta una vez por autor. */
+async function withWrite(g: GitHub, root: string, repo: string, candidates: readonly Person[]): Promise<Person[]> {
+	const allowed = new Map<string, boolean>(), people: Person[] = [];
+	for (const person of candidates) {
+		if (!allowed.has(person.author)) allowed.set(person.author, await canWrite(g, root, repo, person.author));
+		if (allowed.get(person.author)) people.push(person);
+	}
+	return people;
+}
+
+/** Los comentarios del issue que cuentan como parte del pedido en `disambiguation`: los de personas con permiso de escritura, con la misma regla que en
+ * `pr`. Los de OMI y los de apps no cuentan. */
+export async function issueRequestComments(g: GitHub, root: string, repo: string, issue: number): Promise<Person[]> {
+	const none = new Set<string>();
+	return withWrite(g, root, repo, (await issueComments(g, root, repo, issue)).flatMap((comment) => candidateOf("issue", comment, none) ?? []));
+}
+
+/** Lo que cambió entre dos versiones de un pedido, para decirlo como un comentario: lo que apareció entre el principio y el final que no cambiaron, y lo que salió. */
+function editText(before: string, after: string): string {
+	const max = Math.min(before.length, after.length);
+	let start = 0, end = 0;
+	while (start < max && before[start] === after[start]) start++;
+	while (end < max - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
+	const added = after.slice(start, after.length - end).trim(), removed = before.slice(start, before.length - end).trim();
+	return added ? `Editó el pedido del issue y ahora dice: ${added}${removed ? `\n(antes decía: ${removed})` : ""}` : `Editó el pedido del issue y sacó: ${removed || "un cambio de formato"}`;
+}
+/** Si alguien editó el pedido del issue por fuera de la sección de OMI después de `disambiguation` (el pedido de ahora no es el que guardó el estado, `saved`), eso
+ * cuenta como un comentario suyo: de `lastEditedBy` (GraphQL), que después pasa por el permiso como cualquier autor. Sin saber quién lo editó, no cuenta. */
+export async function issueEdit(g: GitHub, root: string, repo: string, issue: number, saved: string): Promise<Person | undefined> {
+	const now = splitIssueBody((await readIssue(g, root, repo, issue)).body).request;
+	if (sameRequest(now, saved)) return undefined;
+	const author = await lastEditedBy(g, root, repo, issue);
+	return author ? { key: `edit:${createHash("sha256").update(now.trimEnd()).digest("hex").slice(0, 12)}`, kind: "edit", id: 1, author, text: editText(saved, now) } : undefined;
+}
+
+/** `issue`: el issue del flujo y desde cuándo cuentan sus comentarios (cuando arrancó el flujo), sólo en la primera ronda. Con `request` (el pedido que
+ * guardó el estado), cuenta también una edición del pedido por fuera de la sección de OMI.
  * `handled`: las `key` que ya entraron en una ronda o que el verificador clasificó como que no piden nada. Lo que devuelve todavía no
  * está clasificado (menos lo que `asksNothing` ya deja afuera). */
-export async function peopleComments(g: GitHub, root: string, repo: string, scope: { pr: number; issue?: { number: number; since: string }; handled: readonly string[] }): Promise<Person[]> {
+export async function peopleComments(g: GitHub, root: string, repo: string, scope: { pr: number; issue?: { number: number; since: string; request?: string }; handled: readonly string[] }): Promise<Person[]> {
 	const seen = new Set(scope.handled), candidates: Person[] = [];
 	const take = (kind: Person["kind"], comment: RemoteComment, extra: Pick<Person, "path" | "line" | "thread" | "parent" | "parentCut"> = {}) => {
-		const key = `${kind}:${comment.id}`;
-		if (seen.has(key) || comment.bot || !comment.author || isOmiBody(comment.body)) return;
-		// Uno cortado no se juzga por lo que queda: «LGTM» seguido de relleno y de un pedido no pide nada, o vacío, sólo si se lo ve entero. Entra.
-		if (!comment.cut && (!comment.body.trim() || asksNothing(comment.body))) return;
-		candidates.push({ key, kind, id: comment.id, author: comment.author, text: comment.body.trim(), ...(comment.cut ? { cut: comment.cut } : {}), ...extra });
+		const person = candidateOf(kind, comment, seen, extra);
+		if (person) candidates.push(person);
 	};
 	for (const comment of await issueComments(g, root, repo, scope.pr)) take("pr", comment);
 	// Una respuesta en un hilo se entiende con lo que responde, también si lo escribió una app: el comentario raíz es el de `thread`.
@@ -108,12 +153,8 @@ export async function peopleComments(g: GitHub, root: string, repo: string, scop
 	if (scope.issue) {
 		const since = Date.parse(scope.issue.since);
 		for (const comment of await issueComments(g, root, repo, scope.issue.number)) if (comment.at && Date.parse(comment.at) >= since) take("issue", comment);
+		const edit = scope.issue.request === undefined ? undefined : await issueEdit(g, root, repo, scope.issue.number, scope.issue.request);
+		if (edit && !seen.has(edit.key)) candidates.push(edit);
 	}
-	// El permiso se pregunta una vez por autor.
-	const allowed = new Map<string, boolean>(), people: Person[] = [];
-	for (const person of candidates) {
-		if (!allowed.has(person.author)) allowed.set(person.author, await canWrite(g, root, repo, person.author));
-		if (allowed.get(person.author)) people.push(person);
-	}
-	return people;
+	return withWrite(g, root, repo, candidates);
 }

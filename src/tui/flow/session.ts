@@ -10,7 +10,7 @@ import { processRunner, type Runner } from "../../core/exec.ts";
 import { CI_POLICY, type CiPolicy } from "../../flow/ci-wait.ts";
 import { defaultFlowConfig, parseFlowConfig, type FlowConfig } from "../../flow/config.ts";
 import type { GateDeps } from "../../flow/gates.ts";
-import { processAlive, readFlowState, updateFlowState, type FlowState } from "../../flow/state.ts";
+import { isDraft, issueTag, keyOf, processAlive, promoteFlowState, readFlowState, updateFlowState, type FlowState } from "../../flow/state.ts";
 import { stepOf } from "../../flow/steps.ts";
 import { terminalSafe } from "../../flow/terminal.ts";
 import type { LocalProfiles } from "../../profiles/store.ts";
@@ -24,7 +24,9 @@ import type { FlowWorkspaceLink } from "./workspace.ts";
 
 export const FLOW_ANCHOR = "omi-flow";
 export const FLOW_LOADOUT = "omi-flow-loadout";
-const AnchorSchema = Type.Object({ issue: Type.Integer({ minimum: 1 }), commonDir: Type.String(), released: Type.Optional(Type.Literal(true)) });
+/** A qué flujo está atada la sesión: su issue o, mientras no tiene (`disambiguation` de un pedido en texto o del chat), el id de su estado provisorio. */
+const AnchorSchema = Type.Object({ issue: Type.Optional(Type.Integer({ minimum: 1 })), draft: Type.Optional(Type.String()), commonDir: Type.String(), released: Type.Optional(Type.Literal(true)) });
+const anchorOf = (state: FlowState) => isDraft(state) ? { draft: state.id, commonDir: state.commonDir } : { issue: state.issue.number, commonDir: state.commonDir };
 
 /** runner, now, gates, ci y lens (plazo y reintentos de un lente de `pr`): puertos que sólo los tests reemplazan. */
 export interface FlowDeps { runner?: Runner; now?: () => string; gates?: Pick<GateDeps, "run" | "turn">; ci?: CiPolicy; lens?: LensPolicy; profiles: Pick<LocalProfiles, "readCatalog"> }
@@ -95,7 +97,7 @@ export class FlowSession {
 	save(change: (state: FlowState) => void): Promise<FlowState> {
 		const result = this.writes.then(async () => {
 			const known = this.current(), epoch = this.epoch;
-			const saved = await updateFlowState(known.commonDir, known.issue.number, known.revision, (current) => {
+			const saved = await updateFlowState(known.commonDir, keyOf(known), known.revision, (current) => {
 				if (!current) throw new Error("El estado del flujo desapareció");
 				const next = structuredClone(current);
 				change(next);
@@ -108,11 +110,27 @@ export class FlowSession {
 		return result;
 	}
 
+	/** El flujo provisorio pasa a su issue: `change` le pone el issue, su worktree y su rama, y el estado se guarda como `<N>.json` (revisión 0) y se borra el
+	 * provisorio. La sesión sigue con el estado nuevo; atarla a su worktree (`bind`) es de quien lo prepara. */
+	promote(change: (state: FlowState) => void): Promise<FlowState> {
+		const result = this.writes.then(async () => {
+			const draft = this.current(), epoch = this.epoch, next = structuredClone(draft);
+			change(next);
+			next.revision = 0; next.updatedAt = this.now();
+			const saved = await promoteFlowState(draft.commonDir, draft, next);
+			if (epoch === this.epoch) { this.state = saved; this.show(); }
+			return saved;
+		});
+		this.writes = result.catch(() => {});
+		return result;
+	}
+
 	/** Ata la sesión al flujo: desde acá las tools y bash trabajan en su worktree. */
 	bind(ctx: ExtensionContext, state: FlowState, record = true): void {
 		this.state = state; this.context = ctx;
-		this.link.set(this.sessionId(ctx), state.status === "done" ? undefined : state.worktree);
-		if (record && this.alive) this.pi.appendEntry(FLOW_ANCHOR, { issue: state.issue.number, commonDir: state.commonDir });
+		// Sin issue todavía no hay worktree: la sesión sigue en el repo principal.
+		this.link.set(this.sessionId(ctx), state.status === "done" || isDraft(state) ? undefined : state.worktree);
+		if (record && this.alive) this.pi.appendEntry(FLOW_ANCHOR, anchorOf(state));
 		this.show(ctx);
 	}
 	/** Suelta el flujo: la sesión vuelve al repo principal, con sus tools y su modelo. */
@@ -121,7 +139,7 @@ export class FlowSession {
 		this.controller.abort();
 		await this.leaveImplementer(ctx);
 		this.link.set(this.sessionId(ctx), undefined);
-		if (state && this.alive) this.pi.appendEntry(FLOW_ANCHOR, { issue: state.issue.number, commonDir: state.commonDir, released: true });
+		if (state && this.alive) this.pi.appendEntry(FLOW_ANCHOR, { ...anchorOf(state), released: true });
 		this.state = undefined; this.epoch++;
 		this.show(ctx);
 	}
@@ -137,14 +155,15 @@ export class FlowSession {
 		const anchor: unknown = entry?.type === "custom" ? entry.data : undefined;
 		if (!Value.Check(AnchorSchema, anchor) || anchor.released) { this.show(ctx); return; }
 		try {
-			const state = await readFlowState(anchor.commonDir, anchor.issue);
+			const key = anchor.draft ?? anchor.issue;
+			const state = key === undefined ? undefined : await readFlowState(anchor.commonDir, key);
 			if (!state || state.status === "done") { this.show(ctx); return; }
 			const foreign = this.foreignOwner(state, ctx);
-			if (foreign) { ctx.ui.notify(`El flujo #${state.issue.number} corre en ${foreign}: esta sesión no se ata a él.`, "warning"); this.show(ctx); return; }
+			if (foreign) { ctx.ui.notify(`El flujo ${issueTag(state.issue.number)} corre en ${foreign}: esta sesión no se ata a él.`, "warning"); this.show(ctx); return; }
 			this.bind(ctx, state, false);
 			if (state.status === "running") await this.pause(ctx, source === "tree" ? "La conversación cambió de rama con el flujo corriendo" : "OMI se cerró con el flujo corriendo");
 		} catch (error) {
-			ctx.ui.notify(`No se pudo retomar el flujo #${anchor.issue}: ${error instanceof Error ? error.message : "error"}`, "warning");
+			ctx.ui.notify(`No se pudo retomar el flujo ${issueTag(anchor.issue ?? 0)}: ${error instanceof Error ? error.message : "error"}`, "warning");
 		}
 	}
 
@@ -155,7 +174,7 @@ export class FlowSession {
 		if (!this.state) return;
 		await this.save((s) => { if (s.status !== "done") { s.status = "paused"; s.reason = reason.slice(0, 4000); delete s.owner; } });
 		// Pudo terminar justo antes: entonces no quedó pausado.
-		if (this.alive && this.current().status === "paused") ctx.ui.notify(`Flujo #${this.current().issue.number} pausado: ${terminalSafe(reason)}\nSeguí con /omi-flow · /omi-flow stop vuelve al repo principal.`, "warning");
+		if (this.alive && this.current().status === "paused") ctx.ui.notify(`Flujo ${issueTag(this.current().issue.number)} pausado: ${terminalSafe(reason)}\nSeguí con /omi-flow · /omi-flow stop vuelve al repo principal.`, "warning");
 	}
 
 	/** El turno pasa al Implementador: sus tools (o las que se le pasen), su modelo y nada más. */
@@ -225,7 +244,7 @@ export class FlowSession {
 	 * mientras no aparezca otra cosa: sin ella, un setup de minutos se veía como un flujo trabado. undefined: terminó. */
 	working(ctx: ExtensionContext, what: string | undefined, line?: string, key = what): void {
 		this.work = what; this.workKey = what === undefined ? undefined : key;
-		if (what && line && this.alive && this.state) ctx.ui.notify(`Flujo #${this.state.issue.number} · ${terminalSafe(line)}`, "info");
+		if (what && line && this.alive && this.state) ctx.ui.notify(`Flujo ${issueTag(this.state.issue.number)} · ${terminalSafe(line)}`, "info");
 		this.show(ctx);
 	}
 
@@ -234,12 +253,13 @@ export class FlowSession {
 		if (!this.alive || !ctx) return;
 		const s = this.state;
 		const label = s && (s.status === "paused" ? "pausado" : s.status === "done" ? "terminado" : this.implementing ? "Implementador" : this.work ?? "OMI");
-		ctx.ui.setStatus("omi-flow", s ? `Flow #${s.issue.number} · ${s.step} · ${label}` : undefined);
+		ctx.ui.setStatus("omi-flow", s ? `Flow ${issueTag(s.issue.number)} · ${s.step} · ${label}` : undefined);
 		const activity = s?.status === "running" ? (this.implementing ? "Implementador" : this.workKey ?? s.step) : "";
 		if (activity !== this.activity) { this.activity = activity; this.since = Date.now(); }
 		this.panel?.sync(ctx, this.busy(), s?.status === "running");
 		const busy = this.panel?.showing ? { busy: true as const } : {};
-		const event: FlowEvent = { flow: s && s.status !== "done" ? { issue: s.issue.number, worktree: s.worktree, branch: s.branch, ...(this.work && s.status === "running" ? { work: this.work } : {}), ...busy } : undefined };
+		// Sin issue todavía no hay worktree que mostrarle al workspace.
+		const event: FlowEvent = { flow: s && s.status !== "done" && !isDraft(s) ? { issue: s.issue.number, worktree: s.worktree, branch: s.branch, ...(this.work && s.status === "running" ? { work: this.work } : {}), ...busy } : undefined };
 		this.pi.events?.emit(FLOW_EVENT, event);
 	}
 

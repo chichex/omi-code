@@ -10,6 +10,7 @@ import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-w
 import type { Component, ProgramStatus } from "@earendil-works/pi-tui";
 import { processRunner, type Runner } from "../../src/core/exec.ts";
 import { CI_POLICY, type CiPolicy } from "../../src/flow/ci-wait.ts";
+import { INTAKE_CALLS } from "../../src/flow/disambiguation.ts";
 import { readFlowState } from "../../src/flow/state.ts";
 import type { ProfileCatalog } from "../../src/profiles/catalog.ts";
 import { flowExtension } from "../../src/tui/flow/extension.ts";
@@ -62,6 +63,11 @@ export interface FlowWorld {
 	permissions: Map<string, string>;
 	/** Lo que contesta cada lente (texto, un Error, o HANG); sin esto, el lente falla. `lensCalls` las anota todas. */
 	lens?: (call: LensCall) => string | Error | typeof HANG | ToolUse | Cut | Promise<string | Error | typeof HANG | ToolUse | Cut>; lensCalls: LensCall[];
+	/** Lo mismo para las llamadas de `disambiguation` y `triage` (Fase 4): `call.lens` es `exploración`, `inferencias` o `triage`. Sin esto, un pedido claro: una
+	 * exploración sin nada, ninguna inferencia y «sin plan». `intakeCalls` las anota todas, aparte de las de los lentes. */
+	intake?: FlowWorld["lens"]; intakeCalls: LensCall[];
+	/** Quién editó por última vez el cuerpo de cada issue (GraphQL). Lo que OMI edita queda a nombre de `me`. */
+	editors: Map<number, string>;
 	/** Corre después de publicar un comentario; si devuelve un texto, `gh` falla con él, como un corte entre publicar y guardar. */
 	afterPost?: (comment: GhComment) => string | void; onCall?: (args: string[]) => void | Promise<void>;
 	/** Corre antes de cada comando de `git` (menos `get-url`); una promesa que no se cumple deja a Git colgado, sin mirar la señal. */
@@ -72,19 +78,27 @@ export interface FlowWorld {
 	headOf?: (sha: string) => string;
 }
 
-/** Un `streamSimple` falso: contesta lo que diga `world.lens`. */
+/** Lo que contesta un pedido claro a cada llamada de `disambiguation` y `triage`. */
+const CLEAR_REQUEST: Record<string, string> = {
+	[INTAKE_CALLS.explore]: "No hay nada que explorar en este repo de prueba: el pedido toca value.txt.",
+	[INTAKE_CALLS.infer]: JSON.stringify({ inferences: [] }),
+	[INTAKE_CALLS.triage]: JSON.stringify({ plan: false, reason: "es un cambio chico y acotado" }),
+};
+
+/** Un `streamSimple` falso: contesta lo que diga `world.lens` (o `world.intake`, para las llamadas de `disambiguation` y `triage`). */
 function lensStream(world: FlowWorld, model: unknown, context: { systemPrompt?: string; messages: LensCall["messages"]; tools?: unknown }, options: unknown): ReturnType<typeof createAssistantMessageEventStream> {
 	const stream = createAssistantMessageEventStream();
 	const system = context.systemPrompt ?? "", content = context.messages[0]?.content, user = typeof content === "string" ? content : JSON.stringify(content);
-	const who = /lente «([a-z_]+)»|verificador «([a-z_]+)»/.exec(system), lens = who?.[1] ?? who?.[2] ?? "?", attempt = world.lensCalls.filter((call) => call.lens === lens).length + 1;
+	const intake = new RegExp(`^OMI Flow · (${Object.values(INTAKE_CALLS).join("|")})\\b`).exec(system)?.[1], calls = intake ? world.intakeCalls : world.lensCalls;
+	const who = /lente «([a-z_]+)»|verificador «([a-z_]+)»/.exec(system), lens = intake ?? who?.[1] ?? who?.[2] ?? "?", attempt = calls.filter((call) => call.lens === lens).length + 1;
 	const call: LensCall = { lens, system, user, attempt, model, tools: context.tools, options, messages: [...context.messages] };
-	world.lensCalls.push(call);
+	calls.push(call);
 	const message = (parts: AssistantMessage["content"], stopReason: AssistantMessage["stopReason"] = "stop", error?: string): AssistantMessage => ({
 		role: "assistant", content: parts, api: "openai-completions", provider: "fake", model: "orquestador", stopReason, ...(error ? { errorMessage: error } : {}), timestamp: Date.now(),
 		usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
 	});
 	void (async () => {
-		const reply = world.lens ? await world.lens(call) : new Error("sin lente falso");
+		const reply = intake ? await (world.intake ?? (() => CLEAR_REQUEST[intake]!))(call) : world.lens ? await world.lens(call) : new Error("sin lente falso");
 		if (reply === HANG) return;
 		if (reply instanceof Error) stream.push({ type: "error", reason: "error", error: message([{ type: "text", text: "" }], "error", reply.message) });
 		else if (typeof reply === "string") stream.push({ type: "done", reason: "stop", message: message([{ type: "text", text: reply }]) });
@@ -107,7 +121,7 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 	for (const [path, content] of Object.entries(options.dirty ?? {})) await writeFile(join(root, path), content);
 	const world: FlowWorld = {
 		issues: new Map([[42, { title: "Que value valga 2", body: "El valor tiene que ser 2." }]]), pulls: [], calls: [], checks: () => [check("tests", "SUCCESS")],
-		comments: [], me: "omi-user", permissions: new Map([["omi-user", "admin"]]), lensCalls: [], catalog: { version: 1, defaultProfile: null, profiles: [] }, models: new Map(),
+		comments: [], me: "omi-user", permissions: new Map([["omi-user", "admin"]]), lensCalls: [], intakeCalls: [], editors: new Map(), catalog: { version: 1, defaultProfile: null, profiles: [] }, models: new Map(),
 	};
 	const lens: LensPolicy = { timeoutMs: 2000, attempts: 3, delayMs: 0, ...options.lens };
 	// Reloj falso: esperar el CI no tarda nada y el plazo se mide igual.
@@ -125,6 +139,13 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 		const fail = (stderr: string) => ({ code: 1, stdout: "", stderr });
 		if (args[0] === "repo" && args[1] === "view") return out({ nameWithOwner: REPO, hasIssuesEnabled: true, isFork: false, defaultBranchRef: { name: "main" } });
 		if (args[0] === "issue" && args[1] === "view") { const issue = issueJson(Number(args[2])); return issue ? out(issue) : { code: 1, stdout: "", stderr: "no existe" }; }
+		// Editar el cuerpo de un issue (la sección de OMI): queda a nombre de quien usa `gh`.
+		if (args[0] === "issue" && args[1] === "edit") {
+			const issue = world.issues.get(Number(args[2]));
+			if (!issue) return { code: 1, stdout: "", stderr: "no existe" };
+			issue.body = opts?.input ?? ""; world.editors.set(Number(args[2]), world.me);
+			return { code: 0, stdout: "", stderr: "" };
+		}
 		if (args[0] === "issue" && args[1] === "create") {
 			const number = Math.max(...world.issues.keys()) + 1;
 			world.issues.set(number, { title: args[args.indexOf("--title") + 1]!, body: opts?.input ?? "" });
@@ -198,6 +219,11 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 		if (args[0] === "api" && path === "graphql") {
 			const field = (name: string) => args.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1) ?? "";
 			const query = field("query");
+			// Quién editó por última vez el cuerpo del issue.
+			if (query.includes("editor{login}")) {
+				const login = world.editors.get(Number(field("number")));
+				return out({ data: { repository: { issue: { lastEditedAt: login ? "2026-12-09T12:30:00Z" : null, editor: login ? { login } : null } } } });
+			}
 			if (query.includes("resolveReviewThread")) {
 				const root = world.comments.find((c) => `T${c.id}` === field("thread"));
 				if (!root) return fail("gh: Could not resolve to a node (HTTP 200)");
@@ -225,17 +251,18 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 	};
 	const io = testIo({ homeDir: home, cwd: root });
 	const ctx = {
-		cwd: root, hasUI: true, mode: "tui", model: options.model, thinkingLevel: "off",
+		cwd: root, hasUI: true, mode: "tui", model: options.model ?? MODEL, thinkingLevel: "off",
 		sessionManager: { getSessionId: () => "s1", getBranch: () => session.entries, getEntries: () => session.entries, getSessionFile: () => join(home, "s1.jsonl") },
 		ui: {
 			notify: (message: string, type?: string) => { notes.push({ message, type }); },
 			select: (title: string, options: string[]) => prompt("select", title, async () => { selects.push({ title, options }); return session.answers.shift(); }),
 			input: (title: string) => prompt("input", title, async () => await session.inputs.shift()), setStatus: (_key: string, text?: string) => { statuses.push(text); },
 			// Como Pi: el componente va en lugar del editor hasta que llama a done; dispose al cerrarse.
-			custom: (factory: (tui: unknown, theme: unknown, keys: unknown, done: () => void) => Component & { dispose?(): void }) => prompt("custom", undefined, () => new Promise<void>((resolve) => {
+			// `done(value)`: lo que devuelve el componente al cerrarse, como las preguntas de OMI (askQuestions).
+			custom: (factory: (tui: unknown, theme: unknown, keys: unknown, done: (value?: unknown) => void) => Component & { dispose?(): void }) => prompt("custom", undefined, () => new Promise<unknown>((resolve) => {
 				const panel: Panel = { open: true, component: undefined as unknown as Component, press: (data) => panel.component.handleInput?.(data), text: () => panel.component.render(120).join("\n") };
-				const done = () => { if (!panel.open) return; panel.open = false; panel.component?.dispose?.(); resolve(); };
-				panel.component = factory({ requestRender: () => {}, terminal }, { fg: (_color: string, value: string) => value, bold: (value: string) => value }, {}, done);
+				const done = (value?: unknown) => { if (!panel.open) return; panel.open = false; panel.component?.dispose?.(); resolve(value); };
+				panel.component = factory({ requestRender: () => {}, terminal }, { fg: (_color: string, value: string) => value, bold: (value: string) => value, bg: (_color: string, value: string) => value, style: (value: string) => value }, {}, done);
 				panels.push(panel);
 			})),
 		},
@@ -247,9 +274,9 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 }
 /** La terminal que recibe el panel en su `tui` (#153). reports: lo que le llegó a rex por OSC 7501, en orden. programStatus: lo
  * último, como lo guarda ProcessTerminal. */
-export interface FakeTerminal { reports: ProgramStatus[]; programStatus: ProgramStatus | undefined; setProgramStatus(status: ProgramStatus): void }
+export interface FakeTerminal { rows: number; columns: number; reports: ProgramStatus[]; programStatus: ProgramStatus | undefined; setProgramStatus(status: ProgramStatus): void }
 export function fakeTerminal(): FakeTerminal {
-	return { reports: [], programStatus: undefined, setProgramStatus(status) { this.programStatus = status.state === "clear" ? undefined : status; this.reports.push(status); } };
+	return { rows: 24, columns: 120, reports: [], programStatus: undefined, setProgramStatus(status) { this.programStatus = status.state === "clear" ? undefined : status; this.reports.push(status); } };
 }
 /** El panel del flujo como lo ve Pi: press le manda una tecla; text, lo que dibuja. */
 export interface Panel { open: boolean; component: Component & { dispose?(): void }; press: (data: string) => void; text: () => string }
