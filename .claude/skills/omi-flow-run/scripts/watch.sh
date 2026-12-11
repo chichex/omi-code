@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Espera a que el flujo #N de OMI Flow necesite algo: una decisión, una pausa, el final o que se abra su PR (para disparar el
-# Claude Review: con `pr.auto` en true no hay pregunta que lo anuncie). Después imprime el estado y la pantalla.
+# Espera a que el flujo #N de OMI Flow necesite algo: una decisión, una pausa, el final o que se abra su PR (con `pr.auto` en true no hay
+# pregunta que lo anuncie; Claude Review corre solo, como un lente de `pr`: no hay nada que disparar). Después imprime el estado y la pantalla.
 #
 # Uso: watch.sh BLOCK N [MINUTOS]
 #   BLOCK    el block de rex de la pestaña donde corre OMI (block:…)
@@ -25,7 +25,7 @@ while [ "$(date +%s)" -lt "$end" ]; do
 		paused) why="el flujo se pausó"; break ;;
 		done) why="el flujo terminó"; break ;;
 	esac
-	if [ -z "$opened" ] && now=$(pr) && [ -n "$now" ]; then why="se abrió el PR #$now: dispará el Claude Review"; break; fi
+	if [ -z "$opened" ] && now=$(pr) && [ -n "$now" ]; then why="se abrió el PR #$now"; break; fi
 	if ! screen=$(rex capture -b "$block" --trim 2>/dev/null); then why="la pestaña de rex no responde"; break; fi
 	# El pie de OMI dice «Esperando decisión» mientras hay una pregunta abierta: de OMI, del Implementador (omi_ask) o el campo de
 	# una indicación.

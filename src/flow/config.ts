@@ -136,6 +136,8 @@ function lensesOf(raw: unknown, step: { id: string; kind: FlowKind }, c: Context
 		for (const key of Object.keys(value)) if (key !== "id" && key !== "path") c.problems.push(`${where}: ${key} no va en un lente`);
 		const lens = identity(value, isOmiLens, "lente", { ...c, where });
 		if (!lens) return;
+		// Un lente de workflow (#174) corre en las rondas de `pr`; en otro step llega con los lentes propios, en la Fase 6.
+		if (lens.kind === "workflow" && !(step.kind === "omi" && step.id === "pr")) c.problems.push(`${where}: el lente ${lens.id} es un workflow y por ahora sólo vale en pr`);
 		if (lenses.some((l) => l.id === lens.id)) c.problems.push(`${where}: el lente «${lens.id}» está repetido`);
 		lenses.push(lens);
 	});
@@ -180,7 +182,6 @@ function orderProblems(steps: readonly FlowStep[]): string[] {
 	const pr = at("pr");
 	steps.forEach((step, index) => {
 		if (pr >= 0 && index < pr && step.kind === "workflow") problems.push(`${step.id}: un workflow no corre antes de pr: el código todavía no está en GitHub`);
-		if (pr >= 0 && index < pr) for (const lens of step.lenses) if (lens.kind === "workflow") problems.push(`${step.id}: el lente ${lens.id} es un workflow y el código todavía no está en GitHub`);
 	});
 	return problems;
 }

@@ -21,7 +21,7 @@ import { ASK_NO_SCREEN, CLOSED_ASK, CLOSED_QUESTION, confirm, NO_SCREEN, PAUSED_
 import { disambiguation, triage } from "./intake.ts";
 import { FLOW_MESSAGE, implementationKickoff, statusText } from "./prompts.ts";
 import { lateComments } from "./late.ts";
-import { omiLenses, reviewRounds } from "./review.ts";
+import { hasLenses, reviewRounds } from "./review.ts";
 import type { FlowSession } from "./session.ts";
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -255,8 +255,8 @@ async function pullRequest(session: FlowSession, ctx: ExtensionContext, step: Fl
 	// El sí de un /omi-flow que retoma vale para la pregunta donde se pausó: si el PR todavía no estaba, era la de abrirlo.
 	const inRounds = requested && session.current().pr !== undefined, opening = session.current().pr === undefined;
 	if (opening && !await openPullRequest(session, ctx, step, ask, signal)) return false;
-	// Sin lentes de OMI, abrir el PR cierra el step (en el mismo guardado: no hay un estado a medias).
-	if (opening && !omiLenses(step).length) return true;
+	// Sin lentes (de OMI ni de workflow), abrir el PR cierra el step (en el mismo guardado: no hay un estado a medias).
+	if (opening && !hasLenses(step)) return true;
 	return reviewRounds(session, ctx, step, signal, inRounds);
 }
 
@@ -278,7 +278,7 @@ async function openPullRequest(session: FlowSession, ctx: ExtensionContext, step
 	if (pr?.state !== "MERGED" && await remoteHead(git, state.worktree, state.branch) !== head) await pushBranch(git, state.worktree, head, state.branch);
 	if (!pr) pr = await createDraftPullRequest(git, state.worktree, state.repo, { branch: state.branch, title: commit.message, body: pullRequestBody(state) });
 	const opened = pr;
-	state = await session.save((s) => { s.pr = { number: opened.number, url: opened.url }; if (!omiLenses(step).length) moveOn(s, session.config(s)); });
+	state = await session.save((s) => { s.pr = { number: opened.number, url: opened.url }; if (!hasLenses(step)) moveOn(s, session.config(s)); });
 	session.working(ctx, undefined);
 	ctx.ui.notify(`Flujo #${state.issue.number} · PR draft #${opened.number}: ${opened.url}`, "info");
 	return true;

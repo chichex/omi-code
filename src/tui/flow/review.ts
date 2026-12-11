@@ -19,6 +19,7 @@ import { hasMarker, REPLY_MARKER, replyBody, ROUND_MARKER, roundComment } from "
 import type { Discarded, Finding, FlowState, Round, Unasked } from "../../flow/state.ts";
 import { moveOn } from "../../flow/steps.ts";
 import { applyVerdict, MAX_VERIFIED, VERIFIER } from "../../flow/verifier.ts";
+import { runWorkflowLens, workflowLenses, type WorkflowLens } from "../../flow/workflow-lens.ts";
 import { shorten } from "../../flow/words.ts";
 import type { ModelProfile } from "../../profiles/catalog.ts";
 import { resolveSessionProfile, sessionProfileName } from "../../profiles/session.ts";
@@ -30,7 +31,8 @@ import { readKit, type ToolKit } from "./lens-tools.ts";
 import { correctionKickoff, FLOW_MESSAGE, IMPLEMENTER_TOOLS } from "./prompts.ts";
 import type { FlowSession } from "./session.ts";
 
-export interface Run { session: FlowSession; ctx: ExtensionContext; signal: AbortSignal; step: FlowStep; max: number; lenses: string[] }
+/** `lenses`: los lentes de OMI (los que llaman a un modelo). `workflows`: los de workflow (#174), aparte: no usan modelo ni fila de perfil y corren en GitHub Actions. */
+export interface Run { session: FlowSession; ctx: ExtensionContext; signal: AbortSignal; step: FlowStep; max: number; lenses: string[]; workflows: WorkflowLens[] }
 export const roundsOf = (state: FlowState): Round[] => state.rounds ?? [];
 export function roundOf(state: FlowState, number: number): Round {
 	const round = state.rounds?.find((item) => item.number === number);
@@ -48,8 +50,12 @@ export const ownComment = (comments: readonly RemoteComment[], marker: string, m
 export const ownedBy = (comment: RemoteComment | undefined, me: string | undefined): comment is RemoteComment => comment !== undefined && me !== undefined && comment.author === me;
 const published = (comments: readonly RemoteComment[], marker: string, me: string | undefined) => ownComment(comments, marker, me) !== undefined;
 const finish = (run: Run) => run.session.save((s) => moveOn(s, run.session.config(s)));
-/** Los lentes de OMI de `pr`; los propios (`path`) llegan en la Fase 6. */
+/** Los lentes de OMI de `pr`; los propios `.sh` y `.md` llegan en la Fase 6 (los de workflow, ver `workflowLenses`, ya corren). */
 export const omiLenses = (step: FlowStep): string[] => step.lenses.filter((lens) => lens.kind === "omi").map((lens) => lens.id);
+/** `pr` revisa si tiene algún lente que corra: de OMI o de workflow. Sin ninguno, el step termina sin rondas. */
+export const hasLenses = (step: FlowStep): boolean => omiLenses(step).length + workflowLenses(step).length > 0;
+/** Los ids de todos los lentes de una ronda, los de OMI primero. */
+export const lensNames = (run: Pick<Run, "lenses" | "workflows">): string[] => [...run.lenses, ...run.workflows.map((lens) => lens.id)];
 export const maxRounds = (step: FlowStep) => step.settings.max_rounds ?? DEFAULTS.max_rounds;
 /** Lecturas del PR antes de decir que su HEAD no es el revisado: justo después de un push, GitHub puede mostrar todavía el anterior. */
 const HEAD_READS = 3;
@@ -65,12 +71,11 @@ async function pooled<T, R>(items: readonly T[], limit: number, work: (item: T) 
 	return results;
 }
 
-/** `pr` después de abrir el PR: las rondas. Sin lentes de OMI, el step termina enseguida. true: el step terminó y el flujo sigue;
+/** `pr` después de abrir el PR: las rondas. Sin lentes de OMI ni de workflow, el step termina enseguida. true: el step terminó y el flujo sigue;
  * false: quedó pausado o el turno pasó al Implementador. `requested`: el /omi-flow que retomó es el sí a la primera pregunta. */
 export async function reviewRounds(session: FlowSession, ctx: ExtensionContext, step: FlowStep, signal: AbortSignal, requested: boolean): Promise<boolean> {
-	const lenses = omiLenses(step);
-	if (!lenses.length) { await session.save((s) => moveOn(s, session.config(s))); return true; }
-	const run: Run = { session, ctx, signal, step, max: maxRounds(step), lenses };
+	if (!hasLenses(step)) { await session.save((s) => moveOn(s, session.config(s))); return true; }
+	const run: Run = { session, ctx, signal, step, max: maxRounds(step), lenses: omiLenses(step), workflows: workflowLenses(step) };
 	let yes = requested, fresh = false;
 	for (;;) {
 		signal.throwIfAborted();
@@ -124,7 +129,7 @@ async function begin(run: Run, yes: boolean): Promise<"go" | "end" | "stop"> {
 		return "stop";
 	}
 	if (!run.step.settings.auto_review && !yes) {
-		const answered = await ask(session, ctx, "pr", `Revisión · issue #${state.issue.number} · ronda ${number} de ${run.max}\nPR #${pr.number} · ${commit.sha.slice(0, 7)}\nLentes: ${run.lenses.join(", ")}\n¿Reviso el PR?`, { optional: true }, signal);
+		const answered = await ask(session, ctx, "pr", `Revisión · issue #${state.issue.number} · ronda ${number} de ${run.max}\nPR #${pr.number} · ${commit.sha.slice(0, 7)}\nLentes: ${lensNames(run).join(", ")}\n¿Reviso el PR?`, { optional: true }, signal);
 		if (answered === "stop") return "stop";
 		if (answered === "skip") {
 			await session.save((s) => { (s.rounds ??= []).push({ number, commit: commit.sha, stage: "done", findings: [], missing: [], skipped: true }); moveOn(s, session.config(s)); });
@@ -253,9 +258,10 @@ async function verify(run: Run, round: Round, found: Finding[], people: readonly
  * hallazgo, queda en `handled` y la ronda lo cuenta. false: ningún lente dio resultado y el flujo quedó pausado. */
 async function review(run: Run, round: Round): Promise<boolean> {
 	const { session, ctx, signal } = run, state = session.current(), pr = state.pr!, git = gitOf(run);
-	session.working(ctx, `revisando el PR con ${run.lenses.length} ${run.lenses.length === 1 ? "lente" : "lentes"}`, `reviso el PR #${pr.number} (ronda ${round.number} de ${run.max}) con ${run.lenses.join(", ")}.`);
-	// Cada parte es una llamada por lente: un diff enorme no se revisa entero, y la ronda dice cuánto quedó afuera.
-	const all = lensParts(await readCommitDiff(git, state.worktree, state.base.commit, round.commit)), parts = all.slice(0, LENS_MAX_PARTS), unread = all.length - parts.length;
+	const names = lensNames(run);
+	session.working(ctx, `revisando el PR con ${names.length} ${names.length === 1 ? "lente" : "lentes"}`, `reviso el PR #${pr.number} (ronda ${round.number} de ${run.max}) con ${names.join(", ")}.`);
+	// Cada parte es una llamada por lente de OMI: un diff enorme no se revisa entero, y la ronda dice cuánto quedó afuera. Un lente de workflow ve el diff entero en GitHub.
+	const all = lensParts(await readCommitDiff(git, state.worktree, state.base.commit, round.commit)), parts = all.slice(0, LENS_MAX_PARTS), unread = run.lenses.length ? all.length - parts.length : 0;
 	// El modelo de un lente que no está frena la revisión antes de gastar una sola llamada; el del verificador, no: lo resuelve `verify`.
 	const { profile } = resolveSessionProfile(await session.profiles.readCatalog(), sessionProfileName(ctx));
 	const models = run.lenses.map((lens) => ({ lens, model: lensModel(ctx, profile, lens) }));
@@ -263,22 +269,29 @@ async function review(run: Run, round: Round): Promise<boolean> {
 	const tools = readKit({ runner: session.runner, worktree: state.worktree, commit: round.commit });
 	const people = await peopleComments(git, state.mainRoot, state.repo, { pr: pr.number, ...(round.number === 1 ? { issue: { number: state.issue.number, since: state.createdAt, ...(state.intake ? { request: state.intake.request } : {}) } } : {}), handled: state.handled ?? [] });
 	const calls = models.flatMap(({ lens, model }) => parts.map((part, index) => ({ lens, model, part, index })));
+	// Los lentes de workflow se disparan junto con los de OMI y la ronda espera al último. Un lente de workflow nunca tira por un fallo suyo: sin resultado, queda anotado.
+	const waiting = Promise.all(run.workflows.map((lens) => runWorkflowLens({ runner: session.runner, signal, root: state.mainRoot, repo: state.repo, lens, flow: state.issue.number, round: round.number, pr: pr.number, sha: round.commit, base: state.base.commit, clock: session.ci })));
+	// Si los lentes de OMI cortan la ronda (un corte del flujo), el que espera no queda como un rechazo sin atender.
+	waiting.catch(() => {});
 	const results = await pooled(calls, LENS_CALLS_AT_ONCE, async ({ lens, model, part, index }) => ({
 		lens, index, result: await callLens(ctx, { lens, model, system: lensSystem(lens), user: lensUser({ issue: state.issue, material: intakeMaterial(state), indications: state.indications, base: state.base.commit, commit: round.commit, part, index, total: all.length }), tools }, signal, session.lens),
 	}));
-	// Sin un solo resultado no hubo revisión: seguir a merge sería mergear algo que ningún lente leyó.
-	if (!results.some(({ result }) => result.ok)) {
+	const flows = await waiting;
+	// Sin un solo resultado (de un lente de OMI o de workflow) no hubo revisión: seguir a merge sería mergear algo que ningún lente leyó.
+	if (!results.some(({ result }) => result.ok) && !flows.some((result) => result.ok)) {
 		session.working(ctx, undefined);
-		const why = [...new Set(results.flatMap(({ result }) => result.ok ? [] : [result.reason]))].slice(0, 3).join("; ");
+		const why = [...new Set([...results.flatMap(({ result }) => result.ok ? [] : [result.reason]), ...flows.flatMap((result, index) => result.ok ? [] : [`${run.workflows[index]!.id}: ${result.reason}`])])].slice(0, 3).join("; ");
 		await session.pause(ctx, `Ningún lente pudo revisar el PR #${pr.number} en la ronda ${round.number}: ${why}. Sin revisión no sigue a merge; /omi-flow la reintenta.`);
 		return false;
 	}
 	// El estado tiene un tope de tamaño: una ronda guarda los más graves de los lentes (lo que pasa del tope, la ronda lo dice) y los primeros comentarios.
-	const ranked = numbered(results.flatMap(({ result }) => result.ok ? result.findings : [])), sent = ranked.slice(0, MAX_VERIFIED), left = ranked.length - sent.length;
+	const ranked = numbered([...results.flatMap(({ result }) => result.ok ? result.findings : []), ...flows.flatMap((result) => result.ok ? result.findings : [])]), sent = ranked.slice(0, MAX_VERIFIED), left = ranked.length - sent.length;
+	const notes = flows.flatMap((result, index) => result.ok ? result.notes.map((text) => ({ lens: run.workflows[index]!.id, text: text.slice(0, 500) })) : []);
 	const missing = [
 		...(left ? [{ lens: "todos", reason: `${left} ${left === 1 ? "hallazgo" : "hallazgos"} de los lentes, los menos graves, ${left === 1 ? "queda afuera" : "quedan afuera"} de la ronda: pasa el tope de ${MAX_VERIFIED}` }] : []),
 		...(unread ? [{ lens: "todos", reason: `${unread} de ${all.length} partes del diff sin revisar: pasa el tope de ${LENS_MAX_PARTS} partes por lente` }] : []),
 		...results.flatMap(({ lens, index, result }) => result.ok ? [] : [{ lens, reason: `${all.length > 1 ? `parte ${index + 1} de ${all.length}: ` : ""}${result.reason}`.slice(0, 500) }]),
+		...flows.flatMap((result, index) => result.ok ? [] : [{ lens: run.workflows[index]!.id, reason: result.reason.slice(0, 500) }]),
 	];
 	if (unread) ctx.ui.notify(`Flujo #${state.issue.number} · el diff del PR tiene ${all.length} partes y cada lente revisa hasta ${LENS_MAX_PARTS}: ${unread} quedan sin revisar, y la ronda lo dice.`, "warning");
 	const asked = people.slice(0, LOT), checked = await verify(run, round, sent, asked, all, profile, tools), lensFindings = checked.findings;
@@ -286,6 +299,7 @@ async function review(run: Run, round: Round): Promise<boolean> {
 	await session.save((s) => {
 		const open = roundOf(s, round.number), unasked = unaskedOf(s, quiet, checked.classes);
 		open.findings = [...lensFindings, ...enter.map((person, index) => asFinding(person, `h${lensFindings.length + index + 1}`))]; open.missing = missing.slice(0, 50); open.stage = "found";
+		if (notes.length) open.notes = notes.slice(0, 20);
 		// Hasta LOT (50) comentarios en la lectura de una ronda, sin lista previa: nunca pasan del tope de `unasked` del estado.
 		if (unasked.length) open.unasked = unasked;
 		if (checked.discarded.length) open.discarded = checked.discarded;

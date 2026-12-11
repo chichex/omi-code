@@ -83,7 +83,7 @@ const listed = (findings: readonly Finding[], budget: number): string[] => fit(f
  * personas, lo que quedó anotado, lo que el verificador descartó, los comentarios que no piden nada (uno por línea) y los lentes sin resultado. Si el verificador no dio resultado, lo dice.
  * Con la última revisión no se corrige nada: lo que se mergea es lo que se revisó. */
 export function roundComment(round: Round, max: number): string {
-	// Cada lista tiene su parte de GITHUB_TEXT_LIMIT: 32 000 + 11 000 + 8 000 + 3 000 + 5 000, más los títulos.
+	// Cada lista tiene su parte de GITHUB_TEXT_LIMIT: 32 000 + 11 000 + 8 000 + 3 000 + 5 000 + 1 000 (las notas de los lentes de workflow), más los títulos: el margen hasta el tope de GitHub lo cubre.
 	const opening = round.findings.filter(opensRound), noted = round.findings.filter((finding) => !opensRound(finding)), last = round.number >= max, dropped = round.discarded ?? [], unasked = round.unasked ?? [];
 	const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 	return [
@@ -99,6 +99,7 @@ export function roundComment(round: Round, max: number): string {
 		...(dropped.length ? ["**Descartados por el verificador** (no abren ronda):", ...discardedList(dropped), ""] : []),
 		...(unasked.length ? [`${unaskedLine(unasked.length)} Si alguno sí pedía algo, repetilo en un comentario nuevo y entra.`, ...unaskedList(unasked, 3_000), ""] : []),
 		...(round.missing.length ? ["**Lentes sin resultado** (no frenan la revisión):", ...fit(round.missing.map((miss) => `- ${code(miss.lens)}: ${publishable(miss.reason, 300)}`), 5_000, moreInState), ""] : []),
+		...(round.notes?.length ? ["**Notas de los lentes de workflow** (el resultado vale):", ...fit(round.notes.map((note) => `- ${code(note.lens)}: ${publishable(note.text, 300)}`), 1_000, moreInState), ""] : []),
 		"<sub>Revisión de OMI Flow, con los lentes de `pr`.</sub>",
 	].join("\n");
 }

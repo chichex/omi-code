@@ -1,15 +1,16 @@
 // Claude Review (.github/workflows/claude-review.yml): el workflow a pedido que revisa un PR con Claude. Los scripts
-// arman el diff fijo, corren al reviewer sin tools y publican un artefacto que el modelo no puede falsear.
+// arman el diff fijo, corren al reviewer (que lee el repo del PR, y nada más, con Read, Grep y Glob) y publican un artefacto
+// que el modelo no puede falsear. OMI Flow lo dispara como un lente de `pr` (#174).
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { test, type TestContext } from "node:test";
+import { mkdir, mkdtemp, readFile, readlink, realpath, rm, symlink, writeFile, lstat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
-import { runReadonlyGhaReview } from "../scripts/review-runner.ts";
-import { inspectReviewSubject, prepareReviewMaterial } from "../scripts/review-workflow.ts";
+import { READ_TOOLS, runReadonlyGhaReview } from "../scripts/review-runner.ts";
+import { inspectReviewSubject, prepareReviewMaterial, sanitizeCheckout } from "../scripts/review-workflow.ts";
 import { buildReviewArtifact, ModelReviewSchema, parseReviewDispatchInputs } from "../scripts/review/contract.ts";
 import { MAX_REVIEW_MATERIAL_BYTES } from "../scripts/review/material.ts";
 import { SEVERITY_CRITERIA } from "../src/flow/severity.ts";
@@ -21,8 +22,10 @@ const finding = (id = "F1") => ({ id, severity: "high", message: "Falta manejar 
 
 test("inputs nuevos se exigen juntos sin quitar pr manual legacy ni tolerar inyección", () => {
 	assert.deepEqual(parseReviewDispatchInputs({ pr: "42" }), { kind: "legacy", pr: 42 });
-	assert.deepEqual(parseReviewDispatchInputs({ pr: "42", expected_head_sha: head, correlation_id: correlationId }), { kind: "strong", pr: 42, headSha: head, correlationId });
-	for (const input of [{ pr: "42", expected_head_sha: head }, { pr: "42", correlation_id: correlationId }, { pr: "$(run)" }, { pr: "0" }, { pr: "42", expected_head_sha: "main", correlation_id: correlationId }, { pr: "42", expected_head_sha: head, correlation_id: "bad\nname" }]) assert.throws(() => parseReviewDispatchInputs(input));
+	assert.deepEqual(parseReviewDispatchInputs({ pr: "42", sha: head, correlation_id: correlationId }), { kind: "strong", pr: 42, headSha: head, correlationId });
+	for (const input of [{ pr: "42", sha: head }, { pr: "42", correlation_id: correlationId }, { pr: "$(run)" }, { pr: "0" }, { pr: "42", sha: "main", correlation_id: correlationId }, { pr: "42", sha: head, correlation_id: "bad\nname" },
+		// El input se llama `sha`: el nombre viejo ya no vale.
+		{ pr: "42", expected_head_sha: head, correlation_id: correlationId }]) assert.throws(() => parseReviewDispatchInputs(input));
 });
 
 test("producer construye metadata host y no acepta identidad/completitud declaradas por modelo", () => {
@@ -43,17 +46,20 @@ test("success con hallazgos nunca pass; duplicado idéntico se deduplica, confli
 
 test("workflow conserva legacy y agrega ruta fuerte con productor trusted y tools desactivadas", async () => {
 	const workflow = await readFile(new URL("../.github/workflows/claude-review.yml", import.meta.url), "utf8");
-	for (const required of ["expected_head_sha:", "correlation_id:", "run-name:", "omi-review-v1", "scripts/review-workflow.ts", "actions/upload-artifact@", "persist-credentials: false"]) assert.ok(workflow.includes(required), required);
+	for (const required of ["correlation_id:", "run-name:", "omi-review-v1", "scripts/review-workflow.ts", "actions/upload-artifact@", "persist-credentials: false", "ref: ${{ inputs.sha }}"]) assert.ok(workflow.includes(required), required);
+	assert.match(workflow, /\n {6}sha:\n {8}description:/, "el input se llama sha, como el contrato"); assert.ok(!workflow.includes("expected_head_sha"));
 	assert.match(workflow, /pr:\s*\n\s*description:/); assert.match(workflow, /gh pr comment/);
 	const runner = await readFile(new URL("../scripts/review-runner.ts", import.meta.url), "utf8");
-	for (const guard of ["tools: []", "settingSources: []", "strictMcpConfig: true", "mcpServers: {}", "ModelReviewSchema", "structured_output"]) assert.ok(runner.includes(guard), guard);
+	for (const guard of ["tools: [...READ_TOOLS]", "settingSources: []", "strictMcpConfig: true", "mcpServers: {}", "ModelReviewSchema", "structured_output", "canUseTool"]) assert.ok(runner.includes(guard), guard);
+	// Sin Bash, sin red y sin escritura: el reviewer sólo lee.
+	assert.deepEqual([...READ_TOOLS], ["Read", "Grep", "Glob"]);
 });
 
-test("runner SDK fuerte observa opciones sin tools/settings/MCP y nunca pone credenciales en prompt", async () => {
+test("runner SDK fuerte observa opciones con Read/Grep/Glob y sin settings/MCP, y nunca pone credenciales en prompt", async () => {
 	let captured: Options | undefined; let prompt = "";
 	const query = (input: { prompt: string; options: Options }) => { captured = input.options; prompt = input.prompt; return (async function* () { yield { type: "system", subtype: "init", tools: ["StructuredOutput"] }; yield { type: "result", subtype: "success", is_error: false, stop_reason: "end_turn", structured_output: { verdict: "pass", findings: [] }, usage: { input_tokens: 5, output_tokens: 2 } }; })(); };
 	const result = await runReadonlyGhaReview({ material: "Diff completo fixture", cwd: "/trusted", model: "claude-opus-5-5", effort: "xhigh", signal: AbortSignal.timeout(1000), env: { PATH: "/bin", HOME: "/isolated", CLAUDE_CODE_OAUTH_TOKEN: "fixture-oauth", GH_TOKEN: "fixture-gh", ANTHROPIC_API_KEY: "fixture-other" }, query });
-	assert.equal(result.conclusion, "success"); assert.ok(captured); assert.deepEqual(captured.tools, []); assert.deepEqual(captured.settingSources, []); assert.deepEqual(captured.mcpServers, {}); assert.equal(captured.strictMcpConfig, true);
+	assert.equal(result.conclusion, "success"); assert.ok(captured); assert.deepEqual(captured.tools, ["Read", "Grep", "Glob"]); assert.deepEqual(captured.allowedTools, ["Read", "Grep", "Glob"]); assert.equal(captured.cwd, "/trusted", "cwd es lo que el llamador dice que es el checkout del PR"); assert.deepEqual(captured.settingSources, []); assert.deepEqual(captured.mcpServers, {}); assert.equal(captured.strictMcpConfig, true);
 	assert.deepEqual(captured.skills, []); assert.deepEqual(captured.plugins, []); assert.equal(captured.persistSession, false);
 	assert.equal(captured.env?.CLAUDE_CODE_OAUTH_TOKEN, "fixture-oauth"); assert.equal(captured.env?.GH_TOKEN, undefined); assert.equal(captured.env?.ANTHROPIC_API_KEY, undefined);
 	assert.ok(!prompt.includes("fixture-oauth") && !prompt.includes("fixture-gh") && !String(captured.systemPrompt).includes("fixture-oauth"));
@@ -139,4 +145,84 @@ test("el tope del material de review es 300000 bytes y el runner lo comparte", a
 	let calls = 0; const query = () => { calls++; return (async function* () {})(); };
 	await runReadonlyGhaReview({ material: "x".repeat(MAX_REVIEW_MATERIAL_BYTES + 1), cwd: "/trusted", model: "claude-opus-5-5", effort: "xhigh", signal: AbortSignal.timeout(1000), env: {}, query }); assert.equal(calls, 0);
 	await runReadonlyGhaReview({ material: "x".repeat(150000), cwd: "/trusted", model: "claude-opus-5-5", effort: "xhigh", signal: AbortSignal.timeout(1000), env: {}, query }); assert.equal(calls, 1, "130 KB ya no se rechaza");
+});
+
+// #174: el reviewer de la ruta correlacionada lee el repo del PR (Read, Grep y Glob) y nada más.
+/** Un checkout de prueba (`.omi-review-pr`) con lo que el reviewer puede y no puede ver, y un `secret.txt` afuera, al lado. */
+async function checkoutFixture(t: TestContext) {
+	const root = await realpath(await mkdtemp(join(tmpdir(), "omi-review-readonly-"))); t.after(() => rm(root, { recursive: true, force: true }));
+	const checkout = join(root, ".omi-review-pr");
+	for (const directory of ["src", "config", ".git"]) await mkdir(join(checkout, directory), { recursive: true });
+	for (const [path, content] of Object.entries({ "src/app.ts": "export const a = 1;\n", ".env": "TOKEN=fixture\n", ".env.example": "TOKEN=\n", "config/id_rsa": "fixture-key", "src/.npmrc": "fixture", ".git/config": "[core]\n", ".git/.npmrc": "fixture", "../secret.txt": "afuera\n" })) await writeFile(join(checkout, path), content);
+	await symlink(join(root, "secret.txt"), join(checkout, "link-out.txt")); await symlink("src/app.ts", join(checkout, "link-in.ts"));
+	return { root, checkout };
+}
+/** Las opciones con las que el runner lanza al SDK para ese checkout. */
+async function sdkOptions(cwd: string): Promise<Options> {
+	let captured: Options | undefined;
+	const query = (input: { prompt: string; options: Options }) => { captured = input.options; return (async function* () { yield { type: "result", subtype: "success", is_error: false, stop_reason: "end_turn", structured_output: { verdict: "pass", findings: [] } }; })(); };
+	await runReadonlyGhaReview({ material: "Diff completo fixture", cwd, model: "claude-opus-5-5", effort: "xhigh", signal: AbortSignal.timeout(1000), env: {}, query });
+	assert.ok(captured); return captured;
+}
+
+test("el reviewer lee con Read, Grep y Glob sólo dentro del checkout del PR: canUseTool y el hook rechazan rutas de afuera, symlinks que salen, archivos sensibles, .git y cualquier otra tool", async (t) => {
+	const { root, checkout } = await checkoutFixture(t), options = await sdkOptions(checkout), signal = AbortSignal.timeout(1000);
+	const decide = (name: string, input: Record<string, unknown>) => options.canUseTool!(name, input, { signal, toolUseID: "tool1", requestId: "request1" });
+	const hook = (name: string, input: unknown) => options.hooks!.PreToolUse![0]!.hooks[0]!({ hook_event_name: "PreToolUse", tool_name: name, tool_input: input, tool_use_id: "tool1" } as never, "tool1", { signal });
+	assert.equal(options.cwd, checkout, "cwd es el checkout del PR: Grep y Glob sin path buscan ahí"); assert.deepEqual(options.settingSources, [], "el PR no aporta su CLAUDE.md ni sus settings");
+	assert.equal(options.hooks!.PreToolUse![0]!.onFailure, "block", "un hook que falla bloquea la tool");
+	const allowed: [string, Record<string, unknown>][] = [
+		["Read", { file_path: join(checkout, "src/app.ts") }], ["Read", { file_path: "src/app.ts" }], ["Read", { file_path: join(checkout, ".env.example") }], ["Read", { file_path: join(checkout, "link-in.ts") }],
+		["Grep", { pattern: "export" }], ["Grep", { pattern: "export", path: "src", glob: "*.ts" }], ["Grep", { pattern: "a", path: checkout }], ["Glob", { pattern: "**/*.ts" }], ["Glob", { pattern: "*.ts", path: join(checkout, "src") }],
+		["StructuredOutput", { verdict: "pass", findings: [] }],
+	];
+	const denied: [string, Record<string, unknown>][] = [
+		// Afuera del checkout: arriba, absoluta, y un symlink que sale (se resuelve con realpath antes de comparar).
+		["Read", { file_path: join(root, "secret.txt") }], ["Read", { file_path: "../secret.txt" }], ["Read", { file_path: "/etc/hostname" }], ["Read", { file_path: join(checkout, "link-out.txt") }], ["Read", { file_path: "~/secret.txt" }],
+		// Sensibles, .git y lo que no se puede resolver.
+		["Read", { file_path: join(checkout, ".env") }], ["Read", { file_path: ".env" }], ["Read", { file_path: join(checkout, "config/id_rsa") }], ["Read", { file_path: join(checkout, "src/.npmrc") }], ["Read", { file_path: join(checkout, ".git/config") }],
+		["Read", { file_path: join(checkout, "no-existe.ts") }], ["Read", {}], ["Read", { file_path: 5 }], ["Read", { file_path: "" }],
+		["Grep", { pattern: "x", path: root }], ["Grep", { pattern: "x", path: "/" }], ["Grep", { pattern: "x", path: join(checkout, ".git") }], ["Grep", { pattern: "x", path: join(checkout, "link-out.txt") }], ["Grep", { pattern: "x", glob: "../*" }], ["Grep", { pattern: "x", path: 7 }],
+		["Glob", { pattern: "../*" }], ["Glob", { pattern: "/etc/*" }], ["Glob", { pattern: "~/*" }], ["Glob", { pattern: "{..,a}/*" }], ["Glob", { pattern: "*", path: root }], ["Glob", {}],
+		// Cualquier otra tool, y una salida estructurada que no cumple el schema.
+		["Bash", { command: "cat .env" }], ["Write", { file_path: join(checkout, "x") }], ["Edit", {}], ["WebFetch", { url: "https://example.com" }], ["mcp__github__get_file", {}], ["StructuredOutput", { fake: true }],
+	];
+	for (const [name, input] of allowed) {
+		assert.equal((await decide(name, input))?.behavior, "allow", `${name} ${JSON.stringify(input)}`);
+		assert.deepEqual(await hook(name, input), { continue: true }, `hook ${name} ${JSON.stringify(input)}`);
+	}
+	for (const [name, input] of denied) {
+		assert.equal((await decide(name, input))?.behavior, "deny", `${name} ${JSON.stringify(input)}`);
+		const out = await hook(name, input) as { hookSpecificOutput?: { hookEventName?: string; permissionDecision?: string } };
+		assert.deepEqual([out.hookSpecificOutput?.hookEventName, out.hookSpecificOutput?.permissionDecision], ["PreToolUse", "deny"], `hook ${name} ${JSON.stringify(input)}`);
+	}
+	// Un checkout que no se puede resolver no deja leer nada.
+	const lost = await sdkOptions(join(root, "no-existe"));
+	assert.equal((await lost.canUseTool!("Read", { file_path: join(checkout, "src/app.ts") }, { signal, toolUseID: "tool1", requestId: "request1" }))?.behavior, "deny");
+});
+
+test("el runner deja que el reviewer use Read, Grep y Glob, pero una tool declarada o usada fuera de esa lista no acredita", async () => {
+	const conclusion = async (declared: string[], used: string[]) => {
+		const query = () => (async function* () {
+			yield { type: "system", subtype: "init", tools: [...declared, "StructuredOutput"] };
+			for (const name of used) yield { type: "assistant", message: { content: [{ type: "tool_use", name, input: {} }] } };
+			yield { type: "result", subtype: "success", is_error: false, stop_reason: "end_turn", structured_output: { verdict: "pass", findings: [] } };
+		})();
+		return (await runReadonlyGhaReview({ material: "fixture", cwd: "/trusted", model: "claude-opus-5-5", effort: "xhigh", signal: AbortSignal.timeout(1000), env: {}, query })).conclusion;
+	};
+	assert.equal(await conclusion(["Read", "Grep", "Glob"], ["Read", "Grep", "Glob", "StructuredOutput"]), "success");
+	for (const [declared, used] of [[["Read"], ["Bash"]], [["Read", "Bash"], []], [["Read"], ["Write"]], [["Read"], ["WebFetch"]]] as const) assert.equal(await conclusion([...declared], [...used]), "failure", `${declared} / ${used}`);
+});
+
+test("antes de correr al reviewer el workflow saca del checkout los archivos sensibles y los symlinks que salen de él, y no toca .git ni lo de afuera", async (t) => {
+	const { root, checkout } = await checkoutFixture(t);
+	// Un symlink a nada, uno a un archivo sensible, uno a .git y uno a una carpeta de afuera.
+	await symlink(join(root, "nada"), join(checkout, "roto")); await symlink(".env", join(checkout, "link-env")); await symlink(".git/config", join(checkout, "to-git")); await symlink(root, join(checkout, "dir-out"));
+	const exists = (path: string) => lstat(join(checkout, path)).then(() => true, () => false);
+	assert.equal(await sanitizeCheckout(checkout), 8);
+	for (const gone of [".env", "config/id_rsa", "src/.npmrc", "link-out.txt", "roto", "link-env", "to-git", "dir-out"]) assert.equal(await exists(gone), false, gone);
+	for (const kept of ["src/app.ts", ".env.example", "link-in.ts", ".git/config", ".git/.npmrc"]) assert.equal(await exists(kept), true, kept);
+	assert.equal(await readlink(join(checkout, "link-in.ts")), "src/app.ts", "un symlink que queda adentro se conserva");
+	assert.equal(await readFile(join(root, "secret.txt"), "utf8"), "afuera\n", "lo de afuera no se toca");
+	assert.equal(await sanitizeCheckout(checkout), 0, "la segunda pasada no encuentra nada");
 });

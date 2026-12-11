@@ -201,7 +201,8 @@ _OMI escribe esta sección y la reescribe entera en cada step. El pedido, arriba
 ## Rondas de `pr`
 
 Después de abrir o reusar el PR draft, `pr` corre rondas con los lentes de OMI que declara el step (`consistency`, `quality`,
-`breaking_changes`, `best_practices` y `security` en el default). **Una ronda es revisar y corregir**, hasta `max_rounds`. **La
+`breaking_changes`, `best_practices` y `security` en el default) y con sus lentes de workflow (el `.omi/flow.json` de este repo suma
+`claude_review`, ver *Lentes de workflow* abajo). **Una ronda es revisar y corregir**, hasta `max_rounds`. **La
 última revisión sólo anota**, así lo que se mergea es lo que se revisó:
 
 | `max_rounds` | Qué pasa |
@@ -209,8 +210,9 @@ Después de abrir o reusar el PR draft, `pr` corre rondas con los lentes de OMI 
 | 1 | revisa una vez y anota; sigue a `merge` |
 | 2 | revisar → corregir → revisar y anotar → `merge` |
 
-Si una revisión no deja nada que corregir, `pr` termina ahí. Sin lentes de OMI en `pr` no hay rondas, ni lecturas de comentarios: el
-step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
+Si una revisión no deja nada que corregir, `pr` termina ahí. Sin lentes en `pr`, ni de OMI ni de workflow, no hay rondas, ni lecturas de comentarios: el
+step es el de la Fase 2. Un `pr` sólo con lentes de workflow abre rondas igual. Los lentes propios `.sh` y `.md` (`path`) llegan en la Fase 6; los de workflow
+(un `path` en `.github/workflows/`) ya corren, pero sólo en `pr`: en otro step, `.omi/flow.json` no es válido.
 
 1. **Revisión.** Cada lente es una llamada aislada al modelo, con tools de sólo lectura del repo (ver abajo), con plazo de 10 min por
    intento (cubre las vueltas con tools) y hasta 3 intentos (error del
@@ -221,8 +223,32 @@ step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
    una clave), un lockfile o un archivo generado (`package-lock.json`, `*.min.js`, `*.map`…) va sin su contenido; el código que
    maneja credenciales (`credentials.ts`) sí se revisa. Un hallazgo fuera de formato se descarta sin tirar los demás. Usa el modelo de la fila `pr · <lente>` de Perfiles; si
    está vacía, el del Orquestador. Un modelo que no está o no tiene autenticación pausa el flujo antes de gastar una llamada. Un lente
-   que sigue sin resultado queda anotado en el comentario de la ronda y no frena; si **ninguno** dio resultado, no hubo revisión: el
+   que sigue sin resultado queda anotado en el comentario de la ronda y no frena; si **ninguno** (de OMI ni de workflow) dio resultado, no hubo revisión: el
    flujo pausa con el motivo y `/omi-flow` la reintenta.
+
+   **Lentes de workflow (#174, Fase 4b).** Un lente con `path` en `.github/workflows/` (`{ "id": "claude_review", "path": ".github/workflows/claude-review.yml" }`)
+   es un workflow de GitHub Actions que revisa el PR y deja un artefacto `omi-review-v1`. Corre **en cada ronda, junto con los lentes de OMI** (la ronda espera al
+   último), sin fila de Perfiles ni modelo de OMI, y no publica nada en el PR: lo publica OMI en el comentario de la ronda.
+
+   1. **Dispara** el workflow en la rama default (`workflow_dispatch` pide una rama, no un SHA):
+      `gh workflow run <path> --ref main -f pr=<N> -f sha=<HEAD revisado> -f correlation_id=<único>`. La correlación es única por flujo, ronda y lente. Ej.:
+      `omi-flow-174-r1-claude_review-3fa9c01b`. Si OMI se cierra y se retoma a mitad de la espera, la ronda se corre entera de nuevo, con otra correlación; el run viejo se ignora.
+   2. **Encuentra el run** por su `run-name` («omi-review-v1 PR #N `<correlación>`») entre los `workflow_dispatch` creados después del disparo. Tiene 2 min para aparecer;
+      ninguno, o más de uno, deja el lente sin resultado.
+   3. **Lo espera** hasta 25 minutos desde el disparo (el job tiene `timeout-minutes: 20`), mirando cada 20 s. Si vence, OMI deja de esperar y **no cancela** el run; un
+      artefacto que deje después se ignora. Un run que no termina en `success` deja el lente sin resultado, con la conclusión: «el run terminó en failure».
+   4. **Baja y valida el artefacto**: `contract` en `omi-review-v1`; el `pr`, el `headSha`, la `correlationId`, el repo y el run esperados; y `state` en `complete`. Cualquier otra
+      cosa lo deja sin resultado, con el motivo. Si el `workflowSha` no es la base fijada del flujo (el workflow sale de la rama default, que pudo avanzar), el comentario de la
+      ronda lo dice en una nota, pero el resultado vale.
+   5. **Pasa los hallazgos al formato de OMI**, con el lente como fuente (`claude_review`): la misma severidad, `message` es el texto y `path` y `line` dicen dónde. Se
+      suman a los de los lentes de OMI **antes del verificador**, que los junta, revisa y descarta como los demás, y abren ronda igual: con 0 hallazgos de OMI y 1 de Claude
+      Review, la ronda abre y el Implementador lo corrige. El comentario de la ronda y el cuerpo del PR los muestran como los de cualquier lente, con el tapado de secretos y `markdown.ts`.
+
+   El workflow `claude-review.yml` en este modo (con `sha` y `correlation_id`) revisa el diff fijo y **lee el repo del PR** con `Read`, `Grep` y `Glob`, sin `Bash`, sin red y sin MCP,
+   con `cwd` en el checkout del PR (`.omi-review-pr`) y sin sus settings (`settingSources: []`: ni `CLAUDE.md` ni `.claude/settings.json`). Las tools quedan limitadas a ese checkout:
+   `canUseTool` (y un hook `PreToolUse`) rechaza una ruta de afuera (se resuelve con `realpath`, así que un symlink que sale tampoco pasa), un archivo sensible (`.env`, claves,
+   credenciales), `.git/` y cualquier otra tool. Antes de correr, el workflow saca del checkout los archivos sensibles y los symlinks que apuntan afuera, y el checkout no guarda
+   credenciales (`persist-credentials: false`). El modo de siempre (`gh workflow run claude-review.yml -f pr=N`) no cambia: publica sus comentarios como antes.
 
    **Indicaciones de la persona (#158).** El pedido de cada lente, y el del verificador, no es sólo el issue: después de él trae lo que la
    persona indicó, en una sección «Indicaciones de la persona (mandan sobre el issue si lo contradicen)». Entran **todas las que ya se
@@ -365,7 +391,7 @@ step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
    Es mejor una respuesta de más que un pedido perdido.
 5. **Un comentario por ronda** en el PR, con marcador: los hallazgos ya verificados (con los lentes que los vieron y el motivo de un
    cambio de severidad), lo que quedó anotado, lo que descartó el verificador con su motivo, los comentarios que no piden nada (uno por
-   línea), si la ronda va sin verificar y los lentes sin resultado. Antes de publicar, OMI busca su marcador en sus propios comentarios (los de quien usa `gh`): un corte no lo duplica, y
+   línea), si la ronda va sin verificar, los lentes sin resultado y las notas de los lentes de workflow. Antes de publicar, OMI busca su marcador en sus propios comentarios (los de quien usa `gh`): un corte no lo duplica, y
    el marcador en el comentario de otro no le impide publicar. GitHub no acepta más de 65 536 caracteres: lo que no
    entra en el comentario o en el cuerpo del PR dice cuántos hallazgos faltan.
 6. **Corrección.** La hace el Implementador, con sus tools de siempre (sin bash) sobre el mismo worktree. Recibe, como datos, los
@@ -484,7 +510,7 @@ es idempotente (un corte entre guardar `<N>.json` y borrar el provisorio no pisa
 `disambiguation` (de dónde vino, el texto tal cual, los comentarios del issue que cuentan, la exploración y las inferencias con su respuesta), los archivos que el repo principal
 traía sin commitear al arrancar un pedido sin issue, el triage, el issue, la base fijada,
 el worktree, el step, los gates de base, el commit, las indicaciones, el PR, las rondas de `pr` (el commit revisado, los hallazgos, lo que
-se hizo con cada uno, los lentes que lo vieron, lo que descartó el verificador, los comentarios que no pedían nada, los lentes sin resultado y lo ya publicado), los comentarios procesados, la clase de los que `merge` clasificó y todavía no entraron en una ronda, y el commit del merge. Un flujo que corre en otro OMI vivo no se toma
+se hizo con cada uno, los lentes que lo vieron, lo que descartó el verificador, los comentarios que no pedían nada, los lentes sin resultado, las notas de los lentes de workflow y lo ya publicado), los comentarios procesados, la clase de los que `merge` clasificó y todavía no entraron en una ronda, y el commit del merge. Un flujo que corre en otro OMI vivo no se toma
 desde esta sesión.
 
 ## Perfiles
@@ -492,7 +518,7 @@ desde esta sesión.
 La tabla de Perfiles (OMI › **p**) muestra el **Orquestador**, que es el modelo del chat, la **Exploración** (clave `explorer`, la llamada de `disambiguation` que lee el repo; vacía, usa el
 Orquestador), el **Implementador**, una fila por cada
 lente de `pr`: `pr · consistency`, `pr · quality`, `pr · breaking_changes`, `pr · best_practices` y `pr · security` (clave
-`pr.<lente>`), y la del verificador, `pr · verificador` (clave `pr.verificador`). Lo elegido en otras filas queda guardado para los
+`pr.<lente>`), y la del verificador, `pr · verificador` (clave `pr.verificador`). Un lente de workflow (`claude_review`) no usa modelo de OMI y no tiene fila. Lo elegido en otras filas queda guardado para los
 steps que las usen. El Implementador toma el modelo mientras trabaja
 y lo devuelve al cerrar o pausar el step; mientras tanto, el Orquestador no lo pisa. Un lente, o el verificador, con la fila vacía usa
 el modelo del Orquestador.

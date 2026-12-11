@@ -11,6 +11,12 @@
 #
 #   gh workflow run claude-review.yml --repo chichex/<repo> -f pr=271 -f model=claude-sonnet-5-5 -f effort=high
 #
+# OMI Flow también lo dispara solo, como un lente de `pr` (#174): en cada ronda corre
+#   gh workflow run claude-review.yml -f pr=<N> -f sha=<HEAD revisado> -f correlation_id=<única>
+# y, con `sha` y `correlation_id`, corre el job `review_contract` (omi-review-v1): revisa el diff fijo, lee el
+# repo del PR sólo dentro de su checkout y deja un artefacto JSON que OMI valida. No publica nada en el PR: lo
+# publica OMI en el comentario de la ronda. El modo de siempre (sin `sha`) no cambia.
+#
 # Requiere el secret CLAUDE_CODE_OAUTH_TOKEN (Settings → Secrets → Actions).
 # Se genera con `claude setup-token` desde la suscripción Pro/Max; consume sus
 # rate limits. Para facturar por token en vez de la cuota, usá un secret
@@ -28,12 +34,12 @@ on:
         description: "Número del PR a revisar (ej: 271)"
         required: true
         type: string
-      expected_head_sha:
+      sha:
         description: "HEAD exacto del PR; junto con correlation_id activa omi-review-v1"
         required: false
         type: string
       correlation_id:
-        description: "Correlación única del harness; requerida junto con expected_head_sha"
+        description: "Correlación única de quien dispara (OMI Flow); requerida junto con sha"
         required: false
         type: string
       model:
@@ -75,7 +81,7 @@ jobs:
         id: inputs
         env:
           PR: ${{ inputs.pr }}
-          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          REVIEW_SHA: ${{ inputs.sha }}
           CORRELATION_ID: ${{ inputs.correlation_id }}
           REVIEW_MODEL: ${{ inputs.model }}
           REVIEW_EFFORT: ${{ inputs.effort }}
@@ -83,10 +89,10 @@ jobs:
           [[ "$PR" =~ ^[1-9][0-9]*$ ]] || { echo '::error::PR inválido'; exit 1; }
           case "$REVIEW_MODEL" in claude-opus-5-5|claude-sonnet-5-5|claude-fable-5-1|claude-haiku-4-5) ;; *) exit 1;; esac
           case "$REVIEW_EFFORT" in low|medium|high|xhigh|max) ;; *) exit 1;; esac
-          if [ -z "$EXPECTED_HEAD_SHA" ] && [ -z "$CORRELATION_ID" ]; then
+          if [ -z "$REVIEW_SHA" ] && [ -z "$CORRELATION_ID" ]; then
             echo 'strong=false' >> "$GITHUB_OUTPUT"
           else
-            [[ "$EXPECTED_HEAD_SHA" =~ ^[a-f0-9]{40}([a-f0-9]{24})?$ ]] || { echo '::error::SHA inválido/incompleto'; exit 1; }
+            [[ "$REVIEW_SHA" =~ ^[a-f0-9]{40}([a-f0-9]{24})?$ ]] || { echo '::error::SHA inválido/incompleto'; exit 1; }
             [[ "$CORRELATION_ID" =~ ^[A-Za-z0-9][A-Za-z0-9_.:-]{15,127}$ ]] || { echo '::error::Correlación inválida/incompleta'; exit 1; }
             echo 'strong=true' >> "$GITHUB_OUTPUT"
           fi
@@ -273,7 +279,7 @@ jobs:
       pull-requests: read
     env:
       PR: ${{ inputs.pr }}
-      EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+      REVIEW_SHA: ${{ inputs.sha }}
       CORRELATION_ID: ${{ inputs.correlation_id }}
       REVIEW_MODEL: ${{ inputs.model }}
       REVIEW_EFFORT: ${{ inputs.effort }}
@@ -301,7 +307,7 @@ jobs:
         run: node scripts/review-workflow.ts inspect
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.expected_head_sha }}
+          ref: ${{ inputs.sha }}
           path: .omi-review-pr
           fetch-depth: 0
           persist-credentials: false
@@ -310,9 +316,12 @@ jobs:
       - name: Preparar diff íntegro con head/base/merge-base fijos
         id: prepare
         run: node scripts/review-workflow.ts prepare
-      # La ruta fuerte usa el SDK 0.3.321 fijado en package-lock: arrays vacíos reales,
-      # no flags vacíos interpretados por el parser del Action legacy. No tools ni MCP/config del PR.
-      - name: Reviewer aislado · sólo material preparado
+      # La ruta fuerte usa el SDK 0.3.321 fijado en package-lock, no el Action legacy. El reviewer
+      # lee el repo del PR con Read, Grep y Glob, y nada más: sin Bash, sin red, sin MCP ni settings del
+      # PR (`settingSources: []`). Antes de correr, el script saca del checkout `.omi-review-pr` los
+      # archivos sensibles y los symlinks que salen de él; el checkout no guarda credenciales
+      # (`persist-credentials: false`) y `canUseTool` rechaza cualquier ruta de afuera, sensible o .git.
+      - name: Reviewer aislado · diff fijo y lectura del checkout del PR
         if: steps.prepare.outputs.complete == 'true'
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
