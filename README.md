@@ -156,7 +156,7 @@ Por instalación se admite un intento cada 24 horas, y por categoría uno cada 7
 lateral personalizable con bloques rectangulares sobre negro, toda la sesión agrupada y pie con actividad y una fila propia para el modelo. El fondo por defecto es negro; una selección de tema
 explícita sigue controlando los colores del runtime. La conversación, las tools, sus confirmaciones, el streaming,
 el historial y la edición siguen usando el renderer de Pi; no hay un segundo proceso de chat ni una UI web.
-Como Pi, reporta a la terminal si está trabajando, esperando una decisión o quieto (OSC 7501): en rex y en las terminales que lo soportan se ve cuándo OMI trabaja.
+Como Pi, reporta a la terminal si está trabajando, esperando una decisión o quieto (OSC 7501): en rex y en las terminales que lo soportan se ve cuándo OMI trabaja. Con [OMI Flow](#omi-flow) también cuando trabaja por su cuenta (setup, gates, push, espera del CI): mientras el panel del flujo está arriba, la pestaña figura como trabajando, con «Flow #N · lo que corre».
 
 - **1 · Chat:** conversación y editor. Tus mensajes llevan un encabezado **▌ Vos** y, con la paleta por defecto, un fondo verde oscuro y texto claro.
   Las respuestas y herramientas conservan su presentación. La etiqueta es sólo visual: no modifica lo enviado al modelo ni lo guardado en el historial.
