@@ -314,7 +314,8 @@ no duplica nada.
   vio la pregunta.
 - Con el `.omi/flow.json` de este repo:
   - `/omi-flow #143` implementa sin preguntar. Si el setup falla o lo pausás con **Esc**, retomarlo tampoco pregunta.
-  - Después pregunta «¿Abro el PR draft?» y «¿Mergeo el PR?».
+  - Abre el PR y revisa cada ronda sin preguntar (`auto` y `auto_review` de `pr`). Pregunta «¿Lo corrijo?» si una ronda abre y
+    «¿Mergeo el PR?»: ahí entran las indicaciones de la persona, y el merge no se deshace fácil.
   - Si pausaste en «¿Mergeo el PR?», `/omi-flow` mergea sin volver a preguntar: pausar, revisar y retomar es decir «ya lo revisé».
   - Si falló leer el PR antes de preguntar «¿Mergeo el PR?», `/omi-flow` reintenta y pregunta.
 - Todo fallo pausa con el motivo; `/omi-flow` reintenta ese step.
@@ -343,7 +344,7 @@ El de este repo:
     { "id": "implementation",
       "settings": { "auto": false, "setup": ["npm ci"], "gates": ["npm run typecheck", "npm test"], "max_attempts": 3 } },
     { "id": "pr",
-      "settings": { "auto": false, "auto_review": false, "auto_fix": false, "max_rounds": 2 },
+      "settings": { "auto": true, "auto_review": true, "auto_fix": false, "max_rounds": 2 },
       "lenses": [{ "id": "consistency" }, { "id": "quality" }, { "id": "breaking_changes" }, { "id": "best_practices" }, { "id": "security" }] },
     { "id": "merge", "settings": { "auto": false, "method": "squash" } }
   ]

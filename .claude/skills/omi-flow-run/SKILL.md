@@ -36,8 +36,8 @@ rex window new omi-flow-N -c /home/chiche/workspace/omi-code --interactive --jso
 
 ## 3. Vigilar
 
-Corré `scripts/watch.sh BLOCK N` en background. Avisa cuando el flujo pide una decisión, se pausa o termina, y deja el
-estado y la pantalla. No mires la pantalla a cada rato: sólo gasta contexto. Después de contestar, volvé a correr `watch.sh`.
+Corré `scripts/watch.sh BLOCK N` en background. Avisa cuando el flujo pide una decisión, se pausa, termina o abre su PR, y deja
+el estado y la pantalla. No mires la pantalla a cada rato: sólo gasta contexto. Después de contestar, volvé a correr `watch.sh`.
 
 Mientras vigilás, anotá en una bitácora lo que veas raro de OMI, con su evidencia: qué pasó, dónde se ve (estado, pantalla, PR) y
 qué esperabas. Es la materia prima del paso 7.
@@ -46,7 +46,8 @@ qué esperabas. Es la materia prima del paso 7.
 
 | Parada | Quién decide | Qué hacer |
 |---|---|---|
-| «¿Abro el PR draft?» | Vos | Mirá el commit (`git log`/`git diff --stat` en el worktree) y contestá **Sí**. Cuando aparezca el PR, dispará el Claude Review (paso 5). |
+| «Se abrió el PR #N» (aviso de `watch.sh`) | Vos | Dispará el Claude Review (paso 5) y volvé a correr `watch.sh`. |
+| «¿Abro el PR draft?» | Vos | Mirá el commit (`git log`/`git diff --stat` en el worktree) y contestá **Sí**. |
 | «¿Reviso el PR?» | Vos | **Sí**. La ronda 1 conviene siempre; la última sólo anota, así que tampoco cuesta nada. |
 | «¿Lo corrijo?» | La persona | Consultala (paso 6). En la ronda 1, esperá antes a que termine el Claude Review. |
 | «¿Mergeo el PR?» | La persona | Consultala, con las rondas, lo corregido y el CI. |
@@ -55,6 +56,10 @@ qué esperabas. Es la materia prima del paso 7.
 | Pausa por un error pasajero, después de un sí | Vos, una vez | Ver abajo. Si vuelve a fallar, es de la persona. |
 | Cualquier otra pausa | La persona | Leé el motivo (`flow-state.py N`) y explicá qué pasó y qué proponés. No retomes sin su sí. |
 | Terminado | Vos | Seguí con el paso 8. |
+
+En este repo, `pr` tiene `auto` y `auto_review` en `true`: «¿Abro el PR draft?» y «¿Reviso el PR?» no aparecen. El PR se abre
+solo, y el aviso de `watch.sh` («se abrió el PR #N») es la señal para disparar el Claude Review. Un repo con esas perillas en
+`false` pregunta, y las filas de arriba dicen qué contestar.
 
 **Una pausa por un error pasajero la retomás vos, una sola vez**, si se cumplen las tres cosas:
 - **El error es pasajero.** El motivo dice HTTP 500, 502, 503 o 504, `timeout`, `connection reset` o `secondary rate limit`.
@@ -82,8 +87,9 @@ saltea la revisión. **Esc** pausa siempre. Una pestaña con una versión anteri
 
 El Claude Review lee el repo entero; los lentes de OMI sólo ven el diff. Juntos encuentran más que cada uno por separado.
 
-- **Disparalo una vez, cuando se abre el PR:** `gh workflow run claude-review.yml --repo chichex/omi-code -f pr=<PR>`. Anotá el
-  run (`gh run list --workflow claude-review.yml --limit 1`) y esperalo en background (`gh run watch <run> --exit-status`).
+- **Disparalo una vez, cuando se abre el PR** (`watch.sh` lo avisa):
+  `gh workflow run claude-review.yml --repo chichex/omi-code -f pr=<PR>`. Anotá el run
+  (`gh run list --workflow claude-review.yml --limit 1`) y esperalo en background (`gh run watch <run> --exit-status`).
 - **Sus hallazgos entran por el Implementador.** En «¿Lo corrijo?» de la ronda 1, contestá **Sí, con una indicación** con lo
   accionable del Claude Review, en una línea. Ejemplo: «Además de los hallazgos de los lentes, corregí lo que encontró Claude
   Review en el PR #149: (1) … (2) …». Así el commit lo hace el flujo y `merge` puede mergear.

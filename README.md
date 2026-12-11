@@ -359,7 +359,7 @@ para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual
     { "id": "implementation",
       "settings": { "auto": false, "setup": ["npm ci"], "gates": ["npm run typecheck", "npm test"], "max_attempts": 3 } },
     { "id": "pr",
-      "settings": { "auto": false, "auto_review": false, "auto_fix": false, "max_rounds": 2 },
+      "settings": { "auto": true, "auto_review": true, "auto_fix": false, "max_rounds": 2 },
       "lenses": [{ "id": "consistency" }, { "id": "quality" }, { "id": "breaking_changes" }, { "id": "best_practices" }, { "id": "security" }] },
     { "id": "merge", "settings": { "auto": false, "method": "squash" } }
   ]
