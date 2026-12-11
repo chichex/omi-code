@@ -707,7 +707,9 @@ test("flow_fase3: sin lentes en pr no hay rondas ni lecturas de comentarios: el 
 test("flow_fase3: el .omi/flow.json de este repo corre en pr los lentes del default: abre el PR, revisa y corrige sin preguntar, y merge mergea sin preguntar", async () => {
 	const config = parseFlowConfig(JSON.parse(await readFile(new URL("../.omi/flow.json", import.meta.url), "utf8")));
 	const pr = config.steps.find((step) => step.id === "pr")!;
-	assert.deepEqual(pr.lenses.map((lens) => lens.id), defaultFlowConfig().steps.find((step) => step.id === "pr")!.lenses.map((lens) => lens.id));
+	assert.deepEqual(pr.lenses.filter((lens) => lens.kind === "omi").map((lens) => lens.id), defaultFlowConfig().steps.find((step) => step.id === "pr")!.lenses.map((lens) => lens.id));
+	// Y Claude Review, que corre en cada ronda como un lente de workflow (#174).
+	assert.deepEqual(pr.lenses.filter((lens) => lens.kind === "workflow"), [{ id: "claude_review", kind: "workflow", path: ".github/workflows/claude-review.yml" }]);
 	assert.deepEqual([pr.settings.auto, pr.settings.auto_review, pr.settings.auto_fix, pr.settings.max_rounds], [true, true, true, 2]);
 	assert.equal(config.steps.find((step) => step.id === "merge")!.settings.auto, true);
 });

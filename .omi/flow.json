@@ -11,7 +11,8 @@
 
     { "id": "pr",
       "settings": { "auto": true, "auto_review": true, "auto_fix": true, "max_rounds": 2 },
-      "lenses": [{ "id": "consistency" }, { "id": "quality" }, { "id": "breaking_changes" }, { "id": "best_practices" }, { "id": "security" }] },
+      "lenses": [{ "id": "consistency" }, { "id": "quality" }, { "id": "breaking_changes" }, { "id": "best_practices" }, { "id": "security" },
+                  { "id": "claude_review", "path": ".github/workflows/claude-review.yml" }] },
 
     { "id": "merge",
       "settings": { "auto": true, "method": "squash" } }

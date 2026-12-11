@@ -7,7 +7,8 @@ import { markHandled, peopleComments, rememberClasses, sortByClass, type Person 
 import { pullRequestBody } from "../../flow/pr-body.ts";
 import { ROUND_MARKER, roundComment } from "../../flow/review-comment.ts";
 import type { Round } from "../../flow/state.ts";
-import { answer, asFinding, classifyComments, gitOf, LOT, maxRounds, omiLenses, ownComment, ownedBy, roundOf, roundsOf, unaskedOf, type Run } from "./review.ts";
+import { workflowLenses } from "../../flow/workflow-lens.ts";
+import { answer, asFinding, classifyComments, gitOf, hasLenses, LOT, maxRounds, omiLenses, ownComment, ownedBy, roundOf, roundsOf, unaskedOf, type Run } from "./review.ts";
 import type { FlowSession } from "./session.ts";
 
 /** El tope de hallazgos por ronda del estado (`findings` del schema de la ronda). */
@@ -50,8 +51,8 @@ async function showQuiet(run: Run, round: Round): Promise<boolean> {
  * última ronda no tiene lugar para un pedido o la lista de lo que no pide nada no tiene lugar para otro. Nada de eso se marca como leído. */
 export async function lateComments(session: FlowSession, ctx: ExtensionContext, signal: AbortSignal): Promise<Late> {
 	const first = session.current(), step = session.config(first).steps.find((item) => item.id === "pr"), last = roundsOf(first).at(-1), pr = first.pr;
-	if (!step || !pr || !last || last.skipped || !omiLenses(step).length) return "merge";
-	const max = maxRounds(step), run: Run = { session, ctx, signal, step, max, lenses: omiLenses(step) }, another = roundsOf(first).length < max;
+	if (!step || !pr || !last || last.skipped || !hasLenses(step)) return "merge";
+	const max = maxRounds(step), run: Run = { session, ctx, signal, step, max, lenses: omiLenses(step), workflows: workflowLenses(step) }, another = roundsOf(first).length < max;
 	const entering: Person[] = [], listed: Person[] = [], seen = new Set<string>(), began = session.ci.now(), pauses: string[] = [];
 	let silent = 0, crowded = 0, tired = false;
 	reading: for (;;) {

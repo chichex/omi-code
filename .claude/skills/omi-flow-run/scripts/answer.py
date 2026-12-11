@@ -7,7 +7,7 @@ no contesta otra cosa.
 
 Uso:
   answer.py BLOCK --expect "¿Abro el PR draft?" --option "Sí"
-  answer.py BLOCK --expect "¿Lo corrijo?" --option "Sí, con una indicación" --text "Corregí además lo de Claude Review: …"
+  answer.py BLOCK --expect "¿Lo corrijo?" --option "Sí, con una indicación" --text "Usa un helper para validar: …"
 """
 import argparse
 import subprocess

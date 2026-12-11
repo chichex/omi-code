@@ -1,8 +1,8 @@
 // Adaptador del workflow fuerte. Se ejecuta desde el checkout confiable, nunca desde el árbol del PR.
 import { constants } from "node:fs";
-import { mkdir, open, writeFile, appendFile } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, realpath, rename, unlink, writeFile, appendFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
@@ -10,7 +10,7 @@ import { ReviewMetadataSchema, buildReviewArtifact, parseReviewDispatchInputs, t
 import { GitHubReadClient, gitRef } from "./review/github-read.ts";
 import { PullSchema, githubChecked } from "./review/github-schema.ts";
 import { runReadonlyGhaReview } from "./review-runner.ts";
-import { fixedReviewMaterial, readReviewGit as git, MAX_REVIEW_MATERIAL_BYTES } from "./review/material.ts";
+import { fixedReviewMaterial, readReviewGit as git, sensitive, MAX_REVIEW_MATERIAL_BYTES } from "./review/material.ts";
 export { MAX_REVIEW_MATERIAL_BYTES } from "./review/material.ts";
 const { baseSha: _base, diffBaseSha: _diff, materialHash: _hash, materialComplete: _complete, fileCount: _count, ...ContextFields } = ReviewMetadataSchema.properties;
 const ContextSchema = Type.Object(ContextFields, { additionalProperties: false });
@@ -31,6 +31,36 @@ export async function prepareReviewMaterial(options: { trustedRoot: string; prRo
  const { headBranch: _headBranch, baseBranch: _baseBranch, ...metadata } = inspection;
  return { metadata: { ...metadata, diffBaseSha: material.diffBaseSha, materialHash: material.materialHash, materialComplete: material.complete, fileCount: material.fileCount }, prompt: material.prompt };
 }
+/** Deja el checkout del PR sin lo que el reviewer no puede leer, antes de darle Read, Grep y Glob: los archivos sensibles (`sensitive`), los symlinks que apuntan afuera del
+ * checkout (o a un archivo sensible o a nada) y lo que no es un archivo ni una carpeta. No entra en `.git`. Devuelve cuántos sacó. Fallar acá corta el review: sin esto no se lo lanza. */
+export async function sanitizeCheckout(root: string): Promise<number> {
+ const base = await realpath(root); let removed = 0;
+ const portable = (path: string) => path.split(sep).join("/");
+ const walk = async (directory: string): Promise<void> => {
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+   if (directory === base && entry.name === ".git") continue;
+   const path = join(directory, entry.name);
+   if (entry.isDirectory()) { await walk(path); continue; }
+   let remove = sensitive(portable(relative(base, path)));
+   if (!remove && entry.isSymbolicLink()) {
+    try { const target = relative(base, await realpath(path)); remove = target === ".." || target.startsWith(`..${sep}`) || isAbsolute(target) || target.split(sep).includes(".git") || sensitive(portable(target)); } catch { remove = true; }
+   } else if (!remove && !entry.isFile()) remove = true;
+   if (remove) { await unlink(path); removed++; }
+  }
+ };
+ await walk(base);
+ return removed;
+}
+/** Dónde queda el `.git` del checkout del PR mientras corre el reviewer: al lado del checkout (el mismo disco, así mover es un rename) y fuera de lo que sus tools pueden ver. */
+export const hiddenGit = (prRoot: string): string => `${prRoot}-git`;
+/** Aparta `.git` del checkout del PR: Grep y Glob recorren todo el checkout, y un patrón que no lo nombra (`.g[i]t/**`) o una búsqueda sin filtro lo alcanzaría. Sin `.git` adentro no hay qué evitar. */
+export async function hideGit(prRoot: string): Promise<void> { await rename(join(prRoot, ".git"), hiddenGit(prRoot)); }
+/** Lo devuelve a su lugar (el paso que cierra el review lo necesita para comprobar el HEAD). Sin nada apartado, no hace nada; si no puede, tira: sin `.git` el cierre falla y el review no acredita. */
+export async function restoreGit(prRoot: string): Promise<void> {
+ const hidden = hiddenGit(prRoot);
+ if (!await lstat(hidden).then(() => true, () => false)) return;
+ await rename(hidden, join(prRoot, ".git"));
+}
 async function privateJson(path: string, value: unknown): Promise<void> {
  const file = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
  try { const entry = await file.stat(); if (!entry.isFile() || entry.nlink !== 1) fail("Archivo de review inseguro"); await file.chmod(0o600); await file.truncate(0); await file.writeFile(JSON.stringify(value)); await file.sync(); } finally { await file.close(); }
@@ -41,7 +71,7 @@ async function readJson(path: string): Promise<unknown> {
 }
 async function main(): Promise<void> {
  const env = process.env; const trustedRoot = process.cwd(); const prRoot = join(trustedRoot, ".omi-review-pr");
- const inputs = parseReviewDispatchInputs({ pr: env.PR ?? "", expected_head_sha: env.EXPECTED_HEAD_SHA ?? "", correlation_id: env.CORRELATION_ID ?? "", model: env.REVIEW_MODEL ?? "claude-opus-5-5", effort: env.REVIEW_EFFORT ?? "xhigh" });
+ const inputs = parseReviewDispatchInputs({ pr: env.PR ?? "", sha: env.REVIEW_SHA ?? "", correlation_id: env.CORRELATION_ID ?? "", model: env.REVIEW_MODEL ?? "claude-opus-5-5", effort: env.REVIEW_EFFORT ?? "xhigh" });
  if (inputs.kind !== "strong") fail("Este adaptador sólo produce evidencia fuerte; legacy usa su ruta manual");
  const directory = env.REVIEW_DIRECTORY; if (!directory || !isAbsolute(directory)) fail("Falta directorio privado de review");
  await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -64,9 +94,17 @@ async function main(): Promise<void> {
   try { const entry = await file.stat(); if (!entry.isFile() || entry.nlink !== 1 || entry.size > MAX_REVIEW_MATERIAL_BYTES) fail("Prompt inseguro o grande"); material = await file.readFile("utf8"); } finally { await file.close(); }
   if (createHash("sha256").update(material).digest("hex") !== metadata.materialHash) fail("Cambió el material preparado");
   const effort = env.REVIEW_EFFORT ?? "xhigh"; if (!["low", "medium", "high", "xhigh", "max"].includes(effort)) fail("Effort inválido");
-  const result = await runReadonlyGhaReview({ material, cwd: trustedRoot, model: env.REVIEW_MODEL ?? "claude-opus-5-5", effort: effort === "low" || effort === "medium" || effort === "high" || effort === "max" ? effort : "xhigh", env, signal });
+  // El reviewer lee el repo del PR y nada más: sin sensibles ni symlinks que salgan del checkout, y con el checkout como cwd.
+  await sanitizeCheckout(prRoot);
+  // Sin `.git` mientras corre el reviewer; vuelve en cuanto termina, y `finish` lo vuelve a intentar si este paso murió antes.
+  await hideGit(prRoot);
+  let result: Awaited<ReturnType<typeof runReadonlyGhaReview>>;
+  try { result = await runReadonlyGhaReview({ material, cwd: prRoot, model: env.REVIEW_MODEL ?? "claude-opus-5-5", effort: effort === "low" || effort === "medium" || effort === "high" || effort === "max" ? effort : "xhigh", env, signal }); }
+  finally { await restoreGit(prRoot); }
   await privateJson(resultPath, result); if (result.conclusion !== "success") process.exitCode = 1;
  } else if (mode === "finish") {
+  // Si el paso del reviewer murió con `.git` apartado (cancelado, timeout), vuelve acá; si no puede, `git rev-parse` de abajo falla y el review no acredita.
+  await restoreGit(prRoot).catch(() => {});
   const metadata = await readJson(metadataPath); if (!Value.Check(ReviewMetadataSchema, metadata)) fail("No se pudo confirmar metadata completa");
   let result: unknown; try { result = await readJson(resultPath); } catch { result = null; }
   const ResultSchema = Type.Object({ conclusion: Type.Enum(["success", "failure"]), structuredOutput: Type.String() });

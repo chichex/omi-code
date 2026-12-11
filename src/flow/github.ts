@@ -1,8 +1,9 @@
 // GitHub de OMI Flow, por `gh`: el repo del flujo, el issue (leerlo o crearlo con el pedido), el PR draft de la rama y su
-// merge (leer el PR con sus checks, pasarlo a listo y mergear el commit revisado). Los comentarios del PR van en github-comments.ts.
+// merge (leer el PR con sus checks, pasarlo a listo y mergear el commit revisado) y los workflows de un lente de `pr` (dispararlos, listar y leer sus runs, bajar su
+// artefacto). Los comentarios del PR van en github-comments.ts.
 // Lo que vuelve de GitHub es dato: se valida antes de usarlo y nunca se ejecuta.
 import type { Runner } from "../core/exec.ts";
-import { MERGE_METHODS, type MergeMethod } from "./config.ts";
+import { MERGE_METHODS, pathKind, type MergeMethod } from "./config.ts";
 import { SHA } from "./git.ts";
 import { shorten } from "./words.ts";
 import { terminalSafe } from "./terminal.ts";
@@ -186,4 +187,60 @@ export async function markReady(g: GitHub, root: string, repo: string, number: n
 export async function mergePull(g: GitHub, root: string, repo: string, number: number, sha: string, method: MergeMethod): Promise<void> {
 	if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !Number.isSafeInteger(number) || number < 1 || !SHA.test(sha) || !MERGE_METHODS.includes(method)) throw new Error("Merge inválido");
 	await gh(g, root, ["api", `repos/${repo}/pulls/${number}/merge`, "--method", "PUT", "--hostname", "github.com", "-f", `sha=${sha}`, "-f", `merge_method=${method}`]);
+}
+
+// Los workflows de un lente de `pr` (workflow-lens.ts): `gh` no devuelve el run que dispara, así que se lo busca después por su `run-name`.
+const REPO_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const WORKFLOWS_DIR = ".github/workflows/";
+const workflowFile = (workflow: string): string => {
+	if (pathKind(workflow) !== "workflow") throw new Error("Workflow inválido");
+	return workflow.slice(WORKFLOWS_DIR.length);
+};
+const checkedRepo = (repo: string): string => {
+	if (!REPO_NAME.test(repo)) throw new Error("Repo inválido");
+	return repo;
+};
+const runId = (id: number): string => {
+	if (!Number.isSafeInteger(id) || id < 1) throw new Error("Número de run inválido");
+	return String(id);
+};
+
+/** Un run de un workflow como lo cuenta `gh run list` o `gh run view`. `createdAt`: milisegundos desde la época. `conclusion` es "" mientras el run no terminó. */
+export interface WorkflowRun { id: number; title: string; createdAt: number; status: string; conclusion: string; attempt?: number }
+const RUN_FIELDS = "databaseId,displayTitle,createdAt,status,conclusion,attempt";
+function runOf(value: unknown): WorkflowRun {
+	const data = object(value), id = data.databaseId, title = data.displayTitle, created = typeof data.createdAt === "string" ? Date.parse(data.createdAt) : Number.NaN, attempt = data.attempt;
+	if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1 || typeof title !== "string" || Number.isNaN(created) || typeof data.status !== "string") throw new Error("Run de GitHub inválido");
+	return { id, title, createdAt: created, status: data.status, conclusion: typeof data.conclusion === "string" ? data.conclusion : "", ...(typeof attempt === "number" && Number.isSafeInteger(attempt) && attempt >= 1 ? { attempt } : {}) };
+}
+
+/** Dispara `workflow` (la ruta de un `.yml` de .github/workflows/) con `workflow_dispatch` en la rama `ref`, con esos inputs. `gh workflow run` acepta el nombre del archivo, el del workflow o su id, no la ruta:
+ * va el nombre del archivo, como en `listWorkflowRuns`. Ej.: `gh workflow run claude-review.yml --ref main -f pr=7 -f sha=… -f correlation_id=…`.
+ * `gh` no dice qué run creó: quien lo dispara lo busca con `listWorkflowRuns`. */
+export async function dispatchWorkflow(g: GitHub, root: string, repo: string, workflow: string, ref: string, inputs: Readonly<Record<string, string>>): Promise<void> {
+	const file = workflowFile(workflow);
+	if (!/^[A-Za-z0-9][A-Za-z0-9_./-]{0,254}$/.test(ref)) throw new Error("Rama inválida");
+	const fields = Object.entries(inputs).flatMap(([key, value]) => {
+		if (!/^[a-z][a-z0-9_]{0,63}$/.test(key) || value.includes("\0")) throw new Error("Input de workflow inválido");
+		return ["-f", `${key}=${value}`];
+	});
+	await gh(g, root, ["workflow", "run", file, "--repo", checkedRepo(repo), "--ref", ref, ...fields]);
+}
+
+/** Los últimos runs de `workflow` disparados a mano (`workflow_dispatch`), los más nuevos primero. */
+export async function listWorkflowRuns(g: GitHub, root: string, repo: string, workflow: string): Promise<WorkflowRun[]> {
+	const raw = json(await gh(g, root, ["run", "list", "--repo", checkedRepo(repo), "--workflow", workflowFile(workflow), "--event", "workflow_dispatch", "--limit", "100", "--json", RUN_FIELDS]));
+	if (!Array.isArray(raw) || raw.length > 100) throw new Error("Lista de runs inválida");
+	return raw.map(runOf);
+}
+
+/** Un run por su id: en qué estado está y, si terminó, cómo. */
+export async function readWorkflowRun(g: GitHub, root: string, repo: string, id: number): Promise<WorkflowRun> {
+	return runOf(json(await gh(g, root, ["run", "view", runId(id), "--repo", checkedRepo(repo), "--json", RUN_FIELDS])));
+}
+
+/** Baja el artefacto `name` del run a `directory` (que ya existe y está vacío): sus archivos quedan ahí, sin subcarpeta. Lo que trae es dato: lo valida quien lo lee. */
+export async function downloadArtifact(g: GitHub, root: string, repo: string, id: number, name: string, directory: string): Promise<void> {
+	if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(name)) throw new Error("Nombre de artefacto inválido");
+	await gh(g, root, ["run", "download", runId(id), "--repo", checkedRepo(repo), "--name", name, "--dir", directory]);
 }

@@ -22,14 +22,15 @@ export const ReviewMetadataSchema = Type.Object({ repo: Repo, pr: id, headSha: s
 	correlationId: Correlation, runId: id, runAttempt: id }, closed);
 export const GhaReviewArtifactSchema = Type.Object({ version: Type.Literal(1), contract: Type.Literal("omi-review-v1"), ...ReviewMetadataSchema.properties, state: Type.Enum(["complete", "incomplete", "error"]), verdict: Type.Enum(["pass", "findings", "unknown"]), findings: Type.Array(ReviewFindingSchema, { maxItems: 1000 }) }, closed);
 export type GhaReviewArtifact = Static<typeof GhaReviewArtifactSchema>;
-const InputsSchema = Type.Object({ pr: Type.String({ pattern: "^[1-9][0-9]*$", maxLength: 16 }), expected_head_sha: Type.Optional(Type.String({ maxLength: 64 })), correlation_id: Type.Optional(Type.String({ maxLength: 128 })),
+// `sha` es el nombre que le da el contrato de #133 al HEAD exacto del PR que OMI Flow pasa a este workflow (junto con `correlation_id`).
+const InputsSchema = Type.Object({ pr: Type.String({ pattern: "^[1-9][0-9]*$", maxLength: 16 }), sha: Type.Optional(Type.String({ maxLength: 64 })), correlation_id: Type.Optional(Type.String({ maxLength: 128 })),
 	model: Type.Optional(GhaReviewModelSchema), effort: Type.Optional(GhaReviewEffortSchema) }, closed);
 export function parseReviewDispatchInputs(input: unknown): { kind: "legacy"; pr: number } | { kind: "strong"; pr: number; headSha: string; correlationId: string } {
 	if (!Value.Check(InputsSchema, input)) throw new Error("Inputs de review inválidos");
 	const pr = Number(input.pr); if (!Number.isSafeInteger(pr) || pr < 1) throw new Error("PR inválido");
-	const head = input.expected_head_sha ?? "", correlationId = input.correlation_id ?? "";
+	const head = input.sha ?? "", correlationId = input.correlation_id ?? "";
 	if (!head && !correlationId) return { kind: "legacy", pr };
-	if (!Value.Check(sha, head) || !Value.Check(Correlation, correlationId)) throw new Error("expected_head_sha y correlation_id se requieren juntos y válidos");
+	if (!Value.Check(sha, head) || !Value.Check(Correlation, correlationId)) throw new Error("sha y correlation_id se requieren juntos y válidos");
 	return { kind: "strong", pr, headSha: head, correlationId };
 }
 export function uniqueReviewFindings(findings: Static<typeof ReviewFindingSchema>[]): { valid: boolean; findings: Static<typeof ReviewFindingSchema>[] } {

@@ -54,6 +54,11 @@ export const cutAt = (text: string): Cut => ({ cut: text });
 export const toolTexts = (call: LensCall): string[] => call.messages.filter((m) => m.role === "toolResult").map((m) => (m.content as { text: string }[]).map((part) => part.text).join("\n"));
 
 export interface Pull { number: number; head: string; title: string; body: string; state: "OPEN" | "MERGED" | "CLOSED"; isDraft?: boolean; merge?: string }
+/** Lo que recibió `gh workflow run` (#174): el workflow, la rama y los inputs (`-f clave=valor`). */
+export interface Dispatch { workflow: string; repo: string; ref: string; inputs: Record<string, string> }
+/** Un run de un workflow en GitHub. `conclusion` es lo que informa una vez `completed`. `waits`: cuántas lecturas (`gh run view`) lo ven todavía en curso antes de terminar; sin esto, no
+ * termina nunca. `hidden`: cuántas veces `gh run list` no lo muestra todavía. `artifact`: lo que baja `gh run download` con ese nombre (un objeto, o el texto tal cual). */
+export interface WorkflowRunFake { id: number; title: string; createdAt: string; status: "in_progress" | "completed"; conclusion: string; attempt: number; waits?: number; hidden?: number; artifact?: { name: string; review: unknown } }
 /** checks: el statusCheckRollup del HEAD en cada lectura del PR. refuse: el PUT del merge falla con ese stderr, como una
  * rama protegida. onMerge: corre después de que el PUT mergeó, antes de responder (un corte entre el merge y el guardado).
  * onCreate: corre antes de crear el PR. onNow: corre cada vez que la sesión pide la hora, que es adentro de cada guardado. */
@@ -79,6 +84,8 @@ export interface FlowWorld {
 	catalog: ProfileCatalog; models: Map<string, unknown>;
 	/** El HEAD que GitHub informa de un PR, dado el de la rama: así se simula que todavía no muestra un push. */
 	headOf?: (sha: string) => string;
+	/** Los lentes de workflow de `pr` (#174): cada disparo, los runs que hay y qué hace GitHub al recibir uno (`onDispatch` suma los runs que el test quiera; sin esto, no aparece ninguno). */
+	dispatches: Dispatch[]; runs: WorkflowRunFake[]; onDispatch?: (dispatch: Dispatch) => void | Promise<void>;
 }
 
 /** Lo que contesta un pedido claro a cada llamada de `disambiguation` y `triage`. */
@@ -125,6 +132,7 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 	const world: FlowWorld = {
 		issues: new Map([[42, { title: "Que value valga 2", body: "El valor tiene que ser 2." }]]), pulls: [], calls: [], checks: () => [check("tests", "SUCCESS")],
 		comments: [], me: "omi-user", permissions: new Map([["omi-user", "admin"]]), lensCalls: [], intakeCalls: [], editors: new Map(), catalog: { version: 1, defaultProfile: null, profiles: [] }, models: new Map(),
+		dispatches: [], runs: [],
 	};
 	const lens: LensPolicy = { timeoutMs: 2000, attempts: 3, delayMs: 0, ...options.lens };
 	// Reloj falso: esperar el CI no tarda nada y el plazo se mide igual.
@@ -238,6 +246,35 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 			return out({ data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } } });
 		}
 		if (args[0] === "pr" && args[1] === "edit") { const p = pull(Number(args[2])); if (!p) return fail("no existe"); p.body = opts?.input ?? ""; return { code: 0, stdout: "", stderr: "" }; }
+		// Los workflows de los lentes de `pr` (#174): disparar uno, listar y leer sus runs y bajar su artefacto.
+		const flag = (name: string) => args[args.indexOf(name) + 1] ?? "";
+		const runJson = (r: WorkflowRunFake) => ({ databaseId: r.id, displayTitle: r.title, createdAt: r.createdAt, status: r.status, conclusion: r.status === "completed" ? r.conclusion : "", attempt: r.attempt });
+		if (args[0] === "workflow" && args[1] === "run") {
+			// `gh workflow run` acepta el nombre del archivo, el del workflow o su id, no la ruta: con una ruta no encuentra nada, como el verdadero.
+			if (!/^[A-Za-z0-9_.-]+\.ya?ml$/.test(args[2] ?? "")) return fail(`could not find any workflows named ${args[2]}`);
+			const inputs: Record<string, string> = {};
+			args.forEach((arg, index) => { if (arg === "-f") { const [key, ...value] = (args[index + 1] ?? "").split("="); inputs[key!] = value.join("="); } });
+			const dispatch: Dispatch = { workflow: args[2]!, repo: flag("--repo"), ref: flag("--ref"), inputs };
+			world.dispatches.push(dispatch);
+			await world.onDispatch?.(dispatch);
+			return { code: 0, stdout: "", stderr: "" };
+		}
+		if (args[0] === "run" && args[1] === "list") {
+			const shown = world.runs.filter((r) => { if (r.hidden) { r.hidden--; return false; } return true; });
+			return out([...shown].reverse().map(runJson));
+		}
+		if (args[0] === "run" && args[1] === "view") {
+			const r = world.runs.find((item) => item.id === Number(args[2]));
+			if (!r) return fail("no existe");
+			if (r.status !== "completed" && r.waits !== undefined && r.waits-- <= 0) r.status = "completed";
+			return out(runJson(r));
+		}
+		if (args[0] === "run" && args[1] === "download") {
+			const r = world.runs.find((item) => item.id === Number(args[2]));
+			if (!r?.artifact || r.artifact.name !== flag("--name")) return fail("no artifact matches the name");
+			await writeFile(join(flag("--dir"), "review.json"), typeof r.artifact.review === "string" ? r.artifact.review : JSON.stringify(r.artifact.review));
+			return { code: 0, stdout: "", stderr: "" };
+		}
 		throw new Error(`gh no previsto: ${args.join(" ")}`);
 	} };
 	const link = new FlowWorkspaceLink();
@@ -354,6 +391,42 @@ export function drive(f: Fixture, loaded: Loaded = f) {
 			return "settled";
 		},
 		state,
+	};
+}
+
+/** Un hallazgo del artefacto omi-review-v1 de Claude Review; `id` y la ubicación se completan si faltan. */
+export interface ReviewFinding { id?: string; severity: string; message: string; path?: string | null; line?: number | null }
+/** Cómo termina un disparo de claude-review.yml (#174). */
+export interface ReviewReply {
+	findings?: ReviewFinding[];
+	/** Campos del artefacto que pisan los verdaderos: el HEAD, la correlación, `state`… */
+	artifact?: Record<string, unknown>;
+	/** El texto del artefacto tal cual, por ejemplo uno que no es un JSON. */
+	raw?: string;
+	/** Campos del run que pisan los verdaderos: `conclusion`, `waits`, `hidden`, `title`… */
+	run?: Partial<WorkflowRunFake>;
+	/** Cuántos runs aparecen por el disparo (2: la correlación repetida). Sin esto, uno. */
+	copies?: number;
+	/** Un run más con la misma correlación que GitHub muestra recién en la segunda lista de runs: después de que el primero ya apareció. */
+	lateCopy?: boolean;
+	/** El run no deja artefacto. */
+	noArtifact?: boolean;
+}
+let nextRun = 9000;
+/** GitHub corre claude-review.yml en cada disparo: deja un run con el `run-name` de omi-review-v1 («omi-review-v1 PR #N <correlación>») y su artefacto. `reply` dice cómo termina, o es
+ * una función del disparo (y de cuántos van) que lo dice; si devuelve undefined, no aparece ningún run. */
+export function claudeReview(f: Pick<Fixture, "world" | "bare" | "git">, reply: ReviewReply | ((dispatch: Dispatch, count: number) => ReviewReply | undefined) = {}): void {
+	f.world.onDispatch = (dispatch) => {
+		const given = typeof reply === "function" ? reply(dispatch, f.world.dispatches.length) : reply;
+		if (!given) return;
+		for (let copy = 0; copy < (given.copies ?? 1) + (given.lateCopy ? 1 : 0); copy++) {
+			const id = ++nextRun, main = f.git(f.bare, "rev-parse", "refs/heads/main"), correlation = dispatch.inputs.correlation_id ?? "";
+			const findings = (given.findings ?? []).map((item, index) => ({ id: `F${index + 1}`, path: null, line: null, ...item }));
+			const review = given.raw ?? { version: 1, contract: "omi-review-v1", repo: REPO, pr: Number(dispatch.inputs.pr), headSha: dispatch.inputs.sha, baseSha: main, diffBaseSha: main, workflowSha: main, materialHash: "f".repeat(64), materialComplete: true, fileCount: 1,
+				correlationId: correlation, runId: id, runAttempt: 1, state: "complete", verdict: findings.length ? "findings" : "pass", findings, ...given.artifact };
+			f.world.runs.push({ id, title: `omi-review-v1 PR #${dispatch.inputs.pr} ${correlation}`, createdAt: new Date().toISOString(), status: "completed", conclusion: "success", attempt: 1,
+				...(copy >= (given.copies ?? 1) ? { hidden: 1 } : {}), ...(given.noArtifact ? {} : { artifact: { name: `omi-review-v1-${correlation}-${id}-1`, review } }), ...given.run });
+		}
 	};
 }
 

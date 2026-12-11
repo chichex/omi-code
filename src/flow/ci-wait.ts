@@ -4,10 +4,12 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { Check } from "./github.ts";
 
 /** Cada cuánto se mira, hasta cuándo, cuánto se espera a que aparezca algún check y cuántas lecturas fallidas seguidas se
- * toleran (GitHub falla de a ratos; la siguiente corta). Los tests pasan un reloj falso; `now` es monotónico. */
-export interface CiPolicy { pollMs: number; limitMs: number; noChecksMs: number; tolerated: number; now: () => number; sleep: (milliseconds: number, signal: AbortSignal) => Promise<void> }
+ * toleran (GitHub falla de a ratos; la siguiente corta). Los tests pasan un reloj falso; `now` es monotónico.
+ * `workflowMs` y `workflowFindMs` son de los lentes de workflow de `pr` (#174, workflow-lens.ts), que miran el mismo reloj: hasta cuándo se espera cada run desde su disparo y cuánto
+ * de eso se le da para aparecer en la lista de runs. También acotan cada operación de GitHub de ese lente: una que no responde no deja la ronda esperando. */
+export interface CiPolicy { pollMs: number; limitMs: number; noChecksMs: number; tolerated: number; workflowMs: number; workflowFindMs: number; now: () => number; sleep: (milliseconds: number, signal: AbortSignal) => Promise<void> }
 export const CI_POLICY: CiPolicy = {
-	pollMs: 20_000, limitMs: 30 * 60_000, noChecksMs: 60_000, tolerated: 2,
+	pollMs: 20_000, limitMs: 30 * 60_000, noChecksMs: 60_000, tolerated: 2, workflowMs: 25 * 60_000, workflowFindMs: 2 * 60_000,
 	now: () => performance.now(), sleep: (milliseconds, signal) => sleep(milliseconds, undefined, { signal }),
 };
 
