@@ -704,11 +704,12 @@ test("flow_fase3: sin lentes en pr no hay rondas ni lecturas de comentarios: el 
 	assert.equal(f.world.lensCalls.length, 0);
 });
 
-test("flow_fase3: el .omi/flow.json de este repo corre en pr los lentes del default: abre el PR y revisa sin preguntar, y pregunta antes de cada corrección", async () => {
+test("flow_fase3: el .omi/flow.json de este repo corre en pr los lentes del default: abre el PR, revisa y corrige sin preguntar, y merge mergea sin preguntar", async () => {
 	const config = parseFlowConfig(JSON.parse(await readFile(new URL("../.omi/flow.json", import.meta.url), "utf8")));
 	const pr = config.steps.find((step) => step.id === "pr")!;
 	assert.deepEqual(pr.lenses.map((lens) => lens.id), defaultFlowConfig().steps.find((step) => step.id === "pr")!.lenses.map((lens) => lens.id));
-	assert.deepEqual([pr.settings.auto, pr.settings.auto_review, pr.settings.auto_fix, pr.settings.max_rounds], [true, true, false, 2]);
+	assert.deepEqual([pr.settings.auto, pr.settings.auto_review, pr.settings.auto_fix, pr.settings.max_rounds], [true, true, true, 2]);
+	assert.equal(config.steps.find((step) => step.id === "merge")!.settings.auto, true);
 });
 
 test("flow_fase3: el estado de las rondas sobrevive a cerrar OMI: /omi-flow #N sigue en la parte donde estaba", async (t) => {
