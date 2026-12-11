@@ -1,15 +1,19 @@
 // Los comentarios del PR y del issue de OMI Flow (#143), por `gh`. Lecturas: los generales, los de líneas del diff, el cuerpo de las
-// reviews y el permiso de cada autor. Escrituras: el comentario de la ronda, la respuesta a un comentario, cerrar un hilo y editar
+// reviews y el permiso de cada autor. Escrituras: el comentario de la ronda (y editarlo), la respuesta a un comentario, cerrar un hilo y editar
 // el cuerpo del PR. Lo que vuelve de GitHub es dato: se valida antes de usarlo y nunca se ejecuta.
 import { gh, json, object, type GitHub } from "./github.ts";
 import { terminalSafe } from "./terminal.ts";
 
-/** Un comentario de GitHub. `bot`: lo escribió una app, no una persona. `at`: cuándo se escribió, si GitHub lo dice. */
-export interface RemoteComment { id: number; author: string; bot: boolean; body: string; at?: string }
+/** Un comentario de GitHub. `bot`: lo escribió una app, no una persona. `at`: cuándo se escribió, si GitHub lo dice. `cut`: cuántos caracteres le faltan:
+ * el cuerpo pasaba `MAX_BODY` y `body` es sólo el principio; lo que falta podría ser lo que importa. */
+export interface RemoteComment { id: number; author: string; bot: boolean; body: string; at?: string; cut?: number }
 /** Un comentario en una línea del diff; `thread` es el comentario raíz de su hilo. */
 export interface LineComment extends RemoteComment { path: string; line?: number; thread: number }
 
 const MAX_ITEMS = 2000, MAX_BODY = 20000;
+/** Una racha de 100 espacios o más es relleno, no texto: va como uno solo, así no gasta el tope del cuerpo ni lo que ve quien lo lee. Ej.: «Corregido.»,
+ * 20 000 espacios y «pero falta el test» llega como «Corregido. pero falta el test», no como «Corregido.». */
+const PADDING = /\s{100,}/g;
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const id = (value: unknown, what: string): number => {
@@ -35,7 +39,8 @@ function remote(item: Record<string, unknown>): RemoteComment {
 	if (typeof body !== "string") throw new Error("Comentario de GitHub inválido");
 	const login = typeof user?.login === "string" ? user.login : "";
 	const at = [item.created_at, item.submitted_at].find((value): value is string => typeof value === "string" && !Number.isNaN(Date.parse(value)));
-	return { id: id(item.id, "Comentario"), author: login, bot: !user || user.type === "Bot" || login.endsWith("[bot]"), body: terminalSafe(body).slice(0, MAX_BODY), ...(at ? { at } : {}) };
+	const safe = terminalSafe(body).replace(PADDING, " ");
+	return { id: id(item.id, "Comentario"), author: login, bot: !user || user.type === "Bot" || login.endsWith("[bot]"), body: safe.slice(0, MAX_BODY), ...(safe.length > MAX_BODY ? { cut: safe.length - MAX_BODY } : {}), ...(at ? { at } : {}) };
 }
 
 /** Los comentarios generales de un PR o de un issue (en GitHub, los de un PR son los de su issue). */
@@ -90,6 +95,11 @@ export async function postComment(g: GitHub, root: string, repo: string, target:
 export async function replyInThread(g: GitHub, root: string, repo: string, pr: number, thread: number, body: string): Promise<void> {
 	check(repo, pr, thread);
 	await gh(g, root, ["api", `repos/${repo}/pulls/${pr}/comments/${thread}/replies`, "--method", "POST", "--hostname", "github.com", "--input", "-"], JSON.stringify({ body }));
+}
+/** El comentario general `comment` (su id de la API, el de `RemoteComment`), con el cuerpo reemplazado. */
+export async function editComment(g: GitHub, root: string, repo: string, comment: number, body: string): Promise<void> {
+	check(repo, comment);
+	await gh(g, root, ["api", `repos/${repo}/issues/comments/${comment}`, "--method", "PATCH", "--hostname", "github.com", "--input", "-"], JSON.stringify({ body }));
 }
 /** El cuerpo del PR, reemplazado. */
 export async function editBody(g: GitHub, root: string, repo: string, pr: number, body: string): Promise<void> {

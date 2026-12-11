@@ -19,6 +19,9 @@ export const hasMarker = (body: string, marker: string) => firstLine(body).trim(
 export const publishable = (value: string, max = 1500): string => prose(clipText(redact(value), max));
 
 const MAX_LISTED = 60;
+/** La última línea de una lista que no entró entera: cuántos faltan y dónde están todos. El estado local del flujo (`omi/flow/<issue>.json` en el
+ * directorio común de Git) guarda cada hallazgo, descartado y comentario de la ronda: lo que el comentario o el cuerpo del PR no listan no se pierde. */
+export const moreInState = (left: number): string => `- … y ${left} más, en el estado local del flujo`;
 /** GitHub rechaza un comentario o un cuerpo de más de 65 536 caracteres: lo que OMI publica queda debajo de esto. */
 export const GITHUB_TEXT_LIMIT = 60_000;
 /** Qué lentes vieron algo. Ej.: ["security"] → «`security`»; dos o más → «lo vieron `consistency`, `quality`». */
@@ -40,7 +43,7 @@ export function discardedLine(item: Discarded): string {
 export const DISCARDED_BUDGET = 8_000;
 /** Lo descartado como lista, en a lo sumo `budget` caracteres (nunca más que `DISCARDED_BUDGET`); si no entra todo, la última dice cuánto falta. */
 export const discardedList = (items: readonly Discarded[], budget = DISCARDED_BUDGET): string[] =>
-	fit(items.map(discardedLine), Math.min(budget, DISCARDED_BUDGET), (left) => `- … y ${left} más`, MAX_LISTED);
+	fit(items.map(discardedLine), Math.min(budget, DISCARDED_BUDGET), moreInState, MAX_LISTED);
 /** Hasta `max` líneas que entran en `budget` caracteres, contando el salto de cada una. Si no entran todas, la última dice
  * cuántas quedaron afuera: `more(n)`, que siempre entra. Ej.: 200 hallazgos largos → los que entran y «- … y 170 más». */
 export function fit(lines: readonly string[], budget: number, more: (left: number) => string, max = Number.POSITIVE_INFINITY): string[] {
@@ -63,7 +66,7 @@ const COMMENT_URL = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(
 export const unaskedItem = (item: Unasked): string =>
 	`- ${code(`@${item.author}`)} · ${COMMENT_URL.test(item.url) ? `[comentario](${item.url})` : "comentario"} · «${publishable(item.excerpt, 140)}» · **${item.class}**`;
 /** Los comentarios que no entraron, en a lo sumo `budget` caracteres; si no entran todos, la última dice cuántos faltan. */
-export const unaskedList = (items: readonly Unasked[], budget: number): string[] => fit(items.map(unaskedItem), budget, (left) => `- … y ${left} más`, MAX_LISTED);
+export const unaskedList = (items: readonly Unasked[], budget: number): string[] => fit(items.map(unaskedItem), budget, moreInState, MAX_LISTED);
 /** Qué pasó con lo que el verificador no dio resultado, según lo que se le mandó: los hallazgos de los lentes van como los dieron y los
  * comentarios de personas entran sin clasificar. Sin hallazgos en la ronda, se dice lo de los lentes. */
 export function unverifiedTail(round: Pick<Round, "findings">, short: boolean): string {
@@ -74,7 +77,7 @@ export function unverifiedTail(round: Pick<Round, "findings">, short: boolean): 
 	if (lens) return `${kept}.`;
 	return short ? `${entered}.` : "Los comentarios de personas entraron sin clasificar: ante la duda, entran todos.";
 }
-const listed = (findings: readonly Finding[], budget: number): string[] => fit(findings.map(findingLine), budget, (left) => `- … y ${left} más`, MAX_LISTED);
+const listed = (findings: readonly Finding[], budget: number): string[] => fit(findings.map(findingLine), budget, moreInState, MAX_LISTED);
 
 /** El comentario de una ronda: los hallazgos de todos los lentes (ya verificados: sin repetidos y con qué lentes los vieron) y de las
  * personas, lo que quedó anotado, lo que el verificador descartó, los comentarios que no piden nada (uno por línea) y los lentes sin resultado. Si el verificador no dio resultado, lo dice.
@@ -95,7 +98,7 @@ export function roundComment(round: Round, max: number): string {
 		...(noted.length ? ["**Anotados** (no abren ronda):", ...listed(noted, 11_000), ""] : []),
 		...(dropped.length ? ["**Descartados por el verificador** (no abren ronda):", ...discardedList(dropped), ""] : []),
 		...(unasked.length ? [`${unaskedLine(unasked.length)} Si alguno sí pedía algo, repetilo en un comentario nuevo y entra.`, ...unaskedList(unasked, 3_000), ""] : []),
-		...(round.missing.length ? ["**Lentes sin resultado** (no frenan la revisión):", ...fit(round.missing.map((miss) => `- ${code(miss.lens)}: ${publishable(miss.reason, 300)}`), 5_000, (left) => `- … y ${left} más`), ""] : []),
+		...(round.missing.length ? ["**Lentes sin resultado** (no frenan la revisión):", ...fit(round.missing.map((miss) => `- ${code(miss.lens)}: ${publishable(miss.reason, 300)}`), 5_000, moreInState), ""] : []),
 		"<sub>Revisión de OMI Flow, con los lentes de `pr`.</sub>",
 	].join("\n");
 }

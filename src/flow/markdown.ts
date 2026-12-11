@@ -9,10 +9,17 @@ const visible = (value: string) => value.replace(/\r\n?/g, "\n").replace(/[\p{Cc
 const LINKABLE = /:\/\/|www\.|@|#\d|\bgh-\d/i;
 const escaped = (value: string) => value.replace(/[\\`[\]]/g, "\\$&").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 export const text = (value: string) => visible(value).split(/(\s+)/).map((part, i) => i % 2 ? part.replace(/\n/g, "<br>") : LINKABLE.test(part) ? code(part) : escaped(part)).join("");
+/** El largo de la racha de backticks más larga de `value`, o 0. Se recorre de a una: pasar cada racha como argumento de `Math.max` tira un
+ * RangeError con unos 125 000 (un texto de cientos de miles de caracteres que alterna backticks y letras). Ej.: «a```b`» → 3. */
+export function longestTicks(value: string): number {
+	let longest = 0;
+	for (const run of value.matchAll(/`+/g)) if (run[0].length > longest) longest = run[0].length;
+	return longest;
+}
 // Código en línea con una cerca más larga que cualquier racha de backticks del contenido.
 export function code(value: string): string {
 	const content = visible(value).replace(/\n/g, " ↵ ");
-	const fence = "`".repeat(Math.max(0, ...[...content.matchAll(/`+/g)].map((m) => m[0].length)) + 1);
+	const fence = "`".repeat(longestTicks(content) + 1);
 	const pad = /^[` ]|[` ]$/.test(content) ? " " : "";
 	return `${fence}${pad}${content}${pad}${fence}`;
 }
@@ -40,7 +47,7 @@ export const cell = (value: string) => value.replace(/\|/g, "\\|");
 // Bloque cercado e indentado: ninguna línea empieza en la primera columna y la cerca es más larga que
 // cualquier racha de backticks del contenido.
 export function codeBlock(value: string): string[] {
-	const content = visible(value).split("\n");
-	const fence = "`".repeat(Math.max(3, ...content.flatMap((l) => [...l.matchAll(/`+/g)].map((m) => m[0].length + 1))));
+	const shown = visible(value), content = shown.split("\n");
+	const fence = "`".repeat(Math.max(3, longestTicks(shown) + 1));
 	return [fence, ...content, fence].map((l) => `  ${l}`.trimEnd() || "  ");
 }

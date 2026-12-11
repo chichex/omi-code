@@ -33,8 +33,8 @@ export const check = (name: string, conclusion?: string, startedAt = "2026-12-09
 export const MODEL = { provider: "fake", id: "orquestador", api: "openai-completions", reasoning: false, maxTokens: 4096, contextWindow: 100000 };
 /** Un comentario de GitHub. kind: general del PR (`pr`), del issue (`issue`), en una línea del diff (`line`, con `path`, `line` y, si
  * es una respuesta, `root`) o el cuerpo de una review (`review`). `number` es el del PR o del issue donde está. */
-/** `at`: cuándo se escribió; sin esto, GitHub lo informa como recién escrito. */
-export interface GhComment { id: number; kind: "issue" | "pr" | "line" | "review"; number: number; login: string; body: string; path?: string; line?: number; root?: number; resolved?: boolean; at?: string }
+/** `at`: cuándo se escribió; sin esto, GitHub lo informa como recién escrito. `bot`: lo escribió una app (`user.type` es `Bot`), como Claude Review. */
+export interface GhComment { id: number; kind: "issue" | "pr" | "line" | "review"; number: number; login: string; body: string; path?: string; line?: number; root?: number; resolved?: boolean; at?: string; bot?: true }
 /** Lo que recibe el lente falso (o el verificador, que es `verificador`) en cada llamada. `attempt` cuenta las llamadas de ese lente,
  * una por vuelta con tools. `messages`: la conversación hasta ahora (el pedido, lo que pidió y lo que le devolvieron las tools). */
 export interface LensCall { lens: string; system: string; user: string; attempt: number; model: unknown; tools: unknown; options: unknown; messages: { role: string; content: unknown; toolName?: string; isError?: boolean }[] }
@@ -64,6 +64,8 @@ export interface FlowWorld {
 	lens?: (call: LensCall) => string | Error | typeof HANG | ToolUse | Cut | Promise<string | Error | typeof HANG | ToolUse | Cut>; lensCalls: LensCall[];
 	/** Corre después de publicar un comentario; si devuelve un texto, `gh` falla con él, como un corte entre publicar y guardar. */
 	afterPost?: (comment: GhComment) => string | void; onCall?: (args: string[]) => void | Promise<void>;
+	/** Corre antes de cada comando de `git` (menos `get-url`); una promesa que no se cumple deja a Git colgado, sin mirar la señal. */
+	onGit?: (args: string[]) => void | Promise<void>;
 	/** Perfiles de modelos y los modelos que existen en esta máquina ("proveedor/id"). */
 	catalog: ProfileCatalog; models: Map<string, unknown>;
 	/** El HEAD que GitHub informa de un PR, dado el de la rama: así se simula que todavía no muestra un push. */
@@ -113,7 +115,7 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 	const ci: CiPolicy = { ...CI_POLICY, now: () => clock, sleep: async (milliseconds, signal) => { signal.throwIfAborted(); clock += milliseconds; await new Promise((resolve) => setImmediate(resolve)); }, ...options.ci };
 	const runner: Runner = { async run(command, args, opts) {
 		if (command === "git" && args.includes("get-url")) return { code: 0, stdout: `${URL}\n`, stderr: "" };
-		if (command !== "gh") return processRunner.run(command, args, opts);
+		if (command !== "gh") { if (command === "git") await world.onGit?.(args); return processRunner.run(command, args, opts); }
 		world.calls.push(args);
 		await world.onCall?.(args);
 		const out = (value: unknown) => ({ code: 0, stdout: JSON.stringify(value), stderr: "" });
@@ -158,7 +160,7 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 		}
 		// Comentarios (#143): leerlos, publicar, responder en un hilo, cerrarlo y editar el cuerpo del PR.
 		const path = args[1] ?? "", listing = args[0] === "api" && args.includes("--slurp");
-		const json = (c: GhComment) => ({ id: c.id, body: c.body, user: { login: c.login, type: "User" }, created_at: c.at ?? new Date().toISOString(), ...(c.kind === "line" ? { path: c.path, line: c.line ?? null, original_line: c.line ?? null, in_reply_to_id: c.root ?? null } : { state: "COMMENTED" }) });
+		const json = (c: GhComment) => ({ id: c.id, body: c.body, user: { login: c.login, type: c.bot ? "Bot" : "User" }, created_at: c.at ?? new Date().toISOString(), ...(c.kind === "line" ? { path: c.path, line: c.line ?? null, original_line: c.line ?? null, in_reply_to_id: c.root ?? null } : { state: "COMMENTED" }) });
 		const of = (kinds: GhComment["kind"][], number: string | undefined) => world.comments.filter((c) => kinds.includes(c.kind) && c.number === Number(number));
 		const add = (kind: GhComment["kind"], number: number, body: string, more: Partial<GhComment> = {}) => {
 			const comment: GhComment = { id: 5000 + world.comments.length, kind, number, login: world.me, body, ...more };
@@ -178,6 +180,14 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 		}
 		if (args[0] === "api" && path === "user") return out({ login: world.me, type: "User" });
 		if ((args[0] === "pr" || args[0] === "issue") && args[1] === "comment") return add(args[0] === "pr" ? "pr" : "issue", Number(args[2]), opts?.input ?? "");
+		// Editar un comentario general (el de una ronda, que OMI vuelve a mostrar con lo que se agregó).
+		const edited = /^repos\/test\/repo\/issues\/comments\/(\d+)$/.exec(path);
+		if (args[0] === "api" && edited && args[args.indexOf("--method") + 1] === "PATCH") {
+			const target = world.comments.find((c) => c.id === Number(edited[1]) && (c.kind === "pr" || c.kind === "issue"));
+			if (!target) return fail("gh: Not Found (HTTP 404)");
+			target.body = String((JSON.parse(opts?.input ?? "{}") as { body?: string }).body ?? "");
+			return out({ id: target.id, body: target.body });
+		}
 		const reply = /^repos\/test\/repo\/pulls\/(\d+)\/comments\/(\d+)\/replies$/.exec(path);
 		if (args[0] === "api" && reply) {
 			const parent = world.comments.find((c) => c.id === Number(reply[2]) && c.kind === "line");
@@ -203,7 +213,7 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 	} };
 	const link = new FlowWorkspaceLink();
 	const session: SessionDouble = { entries: [], answers: [], inputs: [] };
-	const notes: { message: string; type: string | undefined }[] = [], sent: { customType: string; content: string }[] = [], selects: { title: string; options: string[] }[] = [], flows: (FlowView | undefined)[] = [];
+	const notes: { message: string; type: string | undefined }[] = [], sent: { customType: string; content: string }[] = [], selects: { title: string; options: string[] }[] = [], flows: (FlowView | undefined)[] = [], statuses: (string | undefined)[] = [];
 	const panels: Panel[] = [], userMessages: { content: string; deliverAs: string | undefined }[] = [], prompts: string[] = [];
 	// Como withUIPrompt de Pi: cuenta los diálogos y sólo anota el de afuera (su ui_prompt_start). Lo descuenta en un .finally,
 	// así que un diálogo que se abre en el mismo tick en que otro se cierra queda anidado y no se anota.
@@ -219,7 +229,7 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 		ui: {
 			notify: (message: string, type?: string) => { notes.push({ message, type }); },
 			select: (title: string, options: string[]) => prompt("select", title, async () => { selects.push({ title, options }); return session.answers.shift(); }),
-			input: (title: string) => prompt("input", title, async () => await session.inputs.shift()), setStatus: () => {},
+			input: (title: string) => prompt("input", title, async () => await session.inputs.shift()), setStatus: (_key: string, text?: string) => { statuses.push(text); },
 			// Como Pi: el componente va en lugar del editor hasta que llama a done; dispose al cerrarse.
 			custom: (factory: (tui: unknown, theme: unknown, keys: unknown, done: () => void) => Component & { dispose?(): void }) => prompt("custom", undefined, () => new Promise<void>((resolve) => {
 				const panel: Panel = { open: true, component: undefined as unknown as Component, press: (data) => panel.component.handleInput?.(data), text: () => panel.component.render(120).join("\n") };
@@ -232,14 +242,14 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 		modelRegistry: { find: (provider: string, id: string) => world.models.get(`${provider}/${id}`), hasConfiguredAuth: () => true, streamSimple: (model: unknown, context: Parameters<typeof lensStream>[2], options: unknown) => lensStream(world, model, context, options) },
 		getContextUsage: () => undefined,
 	} as unknown as ExtensionContext;
-	return { home, bare, root, git, world, runner, link, session, notes, sent, selects, flows, panels, userMessages, prompts, io, ctx, ci, lens, ...await load({ io, runner, link, session, sent, flows, ci, userMessages, world, lens, now: () => { world.onNow?.(); return new Date().toISOString(); } }) };
+	return { home, bare, root, git, world, runner, link, session, notes, sent, selects, flows, statuses, panels, userMessages, prompts, io, ctx, ci, lens, ...await load({ io, runner, link, session, sent, flows, ci, userMessages, world, lens, now: () => { world.onNow?.(); return new Date().toISOString(); } }) };
 }
 /** El panel del flujo como lo ve Pi: press le manda una tecla; text, lo que dibuja. */
 export interface Panel { open: boolean; component: Component & { dispose?(): void }; press: (data: string) => void; text: () => string }
 interface SessionDouble { entries: { type: "custom"; customType: string; data: unknown; id: string }[]; answers: (string | undefined)[]; inputs: (string | undefined | Promise<string | undefined>)[] }
 interface Loaded { tools: Map<string, ToolDefinition>; commands: Map<string, (args: string, ctx: ExtensionContext) => Promise<void>>; handlers: Map<string, ((event: unknown, ctx: ExtensionContext) => unknown)[]>; active: () => string[] }
 /** flows: lo que el flujo le contó al workspace por FLOW_EVENT, en orden. */
-interface Base { lens: LensPolicy; home: string; bare: string; root: string; git: (cwd: string, ...args: string[]) => string; world: FlowWorld; runner: Runner; link: FlowWorkspaceLink; session: SessionDouble; notes: { message: string; type: string | undefined }[]; sent: { customType: string; content: string }[]; selects: { title: string; options: string[] }[]; flows: (FlowView | undefined)[]; panels: Panel[]; userMessages: { content: string; deliverAs: string | undefined }[]; prompts: string[]; io: ReturnType<typeof testIo>; ctx: ExtensionContext; ci: CiPolicy }
+interface Base { lens: LensPolicy; home: string; bare: string; root: string; git: (cwd: string, ...args: string[]) => string; world: FlowWorld; runner: Runner; link: FlowWorkspaceLink; session: SessionDouble; notes: { message: string; type: string | undefined }[]; sent: { customType: string; content: string }[]; selects: { title: string; options: string[] }[]; flows: (FlowView | undefined)[]; /** La línea de estado del pie (`setStatus`) cada vez que la sesión la cambió: la última es lo que la sesión sabe del flujo. */ statuses: (string | undefined)[]; panels: Panel[]; userMessages: { content: string; deliverAs: string | undefined }[]; prompts: string[]; io: ReturnType<typeof testIo>; ctx: ExtensionContext; ci: CiPolicy }
 export type Fixture = Base & Loaded;
 
 /** Carga la extensión en un Pi falso, como al abrir OMI: el mismo vínculo y la misma rama de la sesión. */
@@ -266,8 +276,27 @@ export async function load(f: Pick<Base, "io" | "runner" | "link" | "session" | 
 
 export function drive(f: Fixture, loaded: Loaded = f) {
 	const emit = (name: string, event: unknown) => emitLikePi(loaded.handlers.get(name) ?? [], name, event, f.ctx);
+	const state = (issue = 42) => readFlowState(join(f.root, ".git"), issue);
+	/** Lo que hace falta para diagnosticar un flujo que no llegó adonde se esperaba: su estado en disco, lo que la sesión muestra en el pie y los últimos avisos. */
+	const diagnose = async () => {
+		const saved = await state().catch((error: unknown) => `ilegible: ${String(error)}`);
+		return JSON.stringify({ estado: typeof saved === "string" || !saved ? saved : { status: saved.status, step: saved.step, stage: saved.stage, reason: saved.reason?.slice(0, 300), rondas: saved.rounds?.map((round) => [round.number, round.stage]), owner: saved.owner?.session }, pie: f.statuses.at(-1), avisos: f.notes.slice(-6).map((note) => `${note.type ?? "info"}: ${note.message.slice(0, 200)}`) }, null, 1);
+	};
 	return {
 		emit,
+		/** Espera a que el flujo esté en `want` en el disco. Pausado, espera también a que la sesión lo sepa (su pie dice «pausado», o ya no dice nada):
+		 * el estado se escribe antes de que la sesión lo guarde en memoria, y un /omi-flow en esa ventana contesta «ya está corriendo» y no retoma
+		 * nada: el flujo queda pausado y el test espera para siempre. Si la sesión sigue creyendo que corre después de 2 s, falla acá, con
+		 * `diagnose`, y no más adelante en un `done` que nunca llega. Una sesión cerrada (`session_shutdown`) ya no muestra nada: con ella se espera
+		 * el disco con `until`. */
+		async reached(want: string, ms = 30000) {
+			await until(async () => (await state())?.status === want, `el flujo ${want}`, ms, diagnose);
+			if (want !== "paused") return;
+			const end = Date.now() + 2000, knows = () => { const last = f.statuses.at(-1); return last === undefined || last.endsWith("pausado"); };
+			while (!knows() && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 5));
+			if (!knows()) throw new Error(`No pasó a tiempo: el flujo quedó pausado en el disco pero la sesión sigue creyendo que corre\n${await diagnose()}`);
+		},
+		diagnose,
 		command: (args: string) => loaded.commands.get("omi-flow")!(args, f.ctx),
 		/** Una llamada del modelo: pasa por tool_call como en Pi. */
 		async call(name: string, params: Record<string, unknown>) {
@@ -287,14 +316,15 @@ export function drive(f: Fixture, loaded: Loaded = f) {
 			await emit("agent_settled", { aborted });
 			return "settled";
 		},
-		state: (issue = 42) => readFlowState(join(f.root, ".git"), issue),
+		state,
 	};
 }
 
-export async function until(check: () => boolean | Promise<boolean>, what: string, ms = 30000): Promise<void> {
+/** Espera a que `check` se cumpla. Si no pasa a tiempo, el error dice qué se esperaba y, con `detail`, cómo estaba todo en ese momento. */
+export async function until(check: () => boolean | Promise<boolean>, what: string, ms = 30000, detail?: () => string | Promise<string>): Promise<void> {
 	const end = Date.now() + ms;
 	while (!(await check())) {
-		if (Date.now() > end) throw new Error(`No pasó a tiempo: ${what}`);
+		if (Date.now() > end) throw new Error(`No pasó a tiempo: ${what}${detail ? `\n${await detail()}` : ""}`);
 		await new Promise((resolve) => setTimeout(resolve, 20));
 	}
 }

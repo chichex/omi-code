@@ -19,7 +19,8 @@ import { terminalSafe } from "../../flow/terminal.ts";
 import { readGit } from "../workspace/data.ts";
 import { CLOSED_QUESTION, confirm, NO_SCREEN, PAUSED_BY_PERSON } from "./ask.ts";
 import { FLOW_MESSAGE, implementationKickoff, statusText } from "./prompts.ts";
-import { lateComments, omiLenses, reviewRounds } from "./review.ts";
+import { lateComments } from "./late.ts";
+import { omiLenses, reviewRounds } from "./review.ts";
 import type { FlowSession } from "./session.ts";
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -255,8 +256,10 @@ async function mergePullRequest(session: FlowSession, ctx: ExtensionContext, ste
 	let pull = await read();
 	const settled = await landed(session, ctx, pull, commit.sha);
 	if (settled !== undefined) return settled;
-	// Un comentario de una persona con escritura que ninguna ronda trató: si quedan rondas, vuelve a `pr`.
-	if (await lateComments(session, ctx, signal)) return true;
+	// Un comentario de una persona con escritura que ninguna ronda trató: si quedan rondas, vuelve a `pr`; ante un tope, el flujo pausa.
+	const late = await lateComments(session, ctx, signal);
+	if (late === "pr") return true;
+	if (late === "paused") return false;
 	if (state.stage !== "working") {
 		const limit = minutes(session.ci.limitMs);
 		if (ask && !await confirm(session, ctx, "merge", `Merge · issue #${state.issue.number}\nPR #${pr.number} · ${commit.sha.slice(0, 7)} ${terminalSafe(commit.message)}\n${pull.isDraft ? "Lo paso a listo, espero" : "Espero"} el CI (hasta ${limit} min) y lo mergeo con ${method}.\n¿Mergeo el PR?`, {}, signal)) return false;
@@ -283,7 +286,9 @@ async function mergePullRequest(session: FlowSession, ctx: ExtensionContext, ste
 		return false;
 	}
 	// Y de nuevo antes del PUT: pudo llegar mientras corría el CI.
-	if (await lateComments(session, ctx, signal)) return true;
+	const again = await lateComments(session, ctx, signal);
+	if (again === "pr") return true;
+	if (again === "paused") return false;
 	session.working(ctx, `mergeando el PR #${pr.number}`, `${ci.outcome === "none" ? "el PR no tiene checks" : "CI en verde"}: mergeo el PR #${pr.number} con ${method}, en ${commit.sha.slice(0, 7)}.`);
 	let refused: string | undefined;
 	try { await mergePull(gh, root, state.repo, pr.number, commit.sha, method); }
