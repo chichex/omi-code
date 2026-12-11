@@ -16,7 +16,8 @@ async function toMerge(f: Fixture, d: Driver): Promise<void> {
 	await d.call("omi_flow_done", { message: "fix: value vale 2", summary: "Cambia value.txt a 2." });
 	await d.settle();
 }
-const status = (d: Driver, want: string) => until(async () => (await d.state())?.status === want, `el flujo ${want}`);
+/** Hasta que el flujo está en `want` (pausado, con la sesión enterada) o, si no llega, un error con el estado, el pie y los últimos avisos. */
+const status = (d: Driver, want: string) => d.reached(want);
 /** done se guarda antes de soltar la sesión y borrar el worktree: esto espera el aviso del final. */
 const finished = (f: Fixture) => until(() => f.notes.some((n) => n.message.includes("La sesión volvió al repo principal")), "el cierre del flujo");
 const puts = (f: Fixture) => f.world.calls.filter((args) => args[0] === "api");
@@ -166,7 +167,8 @@ test("flow_fase2: un corte después del PUT y antes de guardar no mergea dos vec
 	f.world.onMerge = async () => { await first.emit("session_shutdown", {}); };
 	await toMerge(f, first);
 	await until(() => puts(f).length === 1, "el PUT");
-	await status(first, "paused");
+	// La sesión ya se cerró (no muestra más nada): alcanza con el disco, y `status` esperaría 2 s por una sesión que no va a hablar.
+	await until(async () => (await first.state())?.status === "paused", "el flujo paused", 30000, first.diagnose);
 	const cut = (await first.state())!;
 	assert.equal(cut.step, "merge"); assert.equal(cut.merge, undefined, "el corte llegó antes de guardar el merge");
 	const reopened = await load(f), second = drive(f, reopened);
