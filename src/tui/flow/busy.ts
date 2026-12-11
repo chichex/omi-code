@@ -5,6 +5,7 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, type Component, type TUI } from "@earendil-works/pi-tui";
 import { terminalSafe } from "../../flow/terminal.ts";
+import { FlowStatus } from "./status.ts";
 
 /** Lo que corre. implementing: el turno es del Implementador; si no, OMI corre `work` por su cuenta. since: desde cuándo
  * (Date.now), aunque el panel se haya bajado por una pregunta en el medio. */
@@ -30,6 +31,12 @@ export function busyLines(theme: Theme, view: BusyView, elapsed: number, now: nu
 		.map((line) => truncateToWidth(line, Math.max(0, width), "…"));
 }
 
+/** Lo que ve rex (OSC 7501) mientras el panel está arriba: lo mismo que el panel, en una línea (#153). */
+export function busyStatus(view: BusyView): string {
+	const work = view.work ? terminalSafe(view.work).replace(/\s+/g, " ").trim() : "";
+	return `Flow #${view.issue} · ${view.implementing ? `Implementador${view.attempt ? ` · ${view.attempt}` : ""}` : work || view.step}`;
+}
+
 /** gone: el panel salió de la pila de diálogos de Pi. closing: ya se pidió bajarlo. */
 interface Shown { ctx: ExtensionContext; done: () => void; gone: () => void; closing?: true; tui?: TUI; timer?: ReturnType<typeof setInterval> }
 
@@ -39,6 +46,8 @@ export class FlowBusy {
 	private view: BusyView | undefined;
 	private left: Promise<void> = Promise.resolve();
 	private readonly keys: BusyKeys;
+	/** Lo que ve la terminal (rex) de OMI: trabajando mientras el panel está arriba, aunque Pi no tenga un turno del modelo (#153). */
+	private readonly status = new FlowStatus();
 	constructor(keys: BusyKeys) { this.keys = keys; }
 
 	get showing(): boolean { return this.shown !== undefined; }
@@ -47,11 +56,13 @@ export class FlowBusy {
 	 * (`ui_prompt_start`), así que una abierta encima del panel no llega con su título al workspace ni a Herdr. */
 	closed(): Promise<void> { return this.left; }
 
-	/** view undefined: no corre nada que tome la pantalla (pausado, terminado, o OMI le pregunta algo a la persona). */
-	sync(ctx: ExtensionContext, view: BusyView | undefined): void {
+	/** view undefined: no corre nada que tome la pantalla (pausado, terminado, o OMI le pregunta algo a la persona). running: el flujo
+	 * sigue corriendo aunque el panel se baje (la pregunta o la pausa con Esc): la terminal (rex) sigue con OMI trabajando y la
+	 * pregunta se ve `blocked`. Si volviera a lo de Pi, al cerrarse la pregunta diría `done` hasta que el panel vuelva. */
+	sync(ctx: ExtensionContext, view: BusyView | undefined, running = false): void {
 		this.view = view;
-		if (!view) { this.close(); return; }
-		if (this.shown) { this.shown.ctx = ctx; this.shown.tui?.requestRender(); return; }
+		if (!view) { this.close(running); return; }
+		if (this.shown) { this.shown.ctx = ctx; this.status.update(busyStatus(view)); this.shown.tui?.requestRender(); return; }
 		// RPC, JSON y print no tienen editor que tapar.
 		if (!ctx.hasUI || ctx.mode !== "tui") return;
 		let gone!: () => void;
@@ -62,23 +73,27 @@ export class FlowBusy {
 			shown.done = () => done(); shown.tui = tui;
 			// Se bajó antes de llegar a armarse.
 			if (this.shown !== shown) queueMicrotask(done);
-			else { shown.timer = setInterval(() => tui.requestRender(), FRAME_MS); shown.timer.unref?.(); }
+			else {
+				shown.timer = setInterval(() => tui.requestRender(), FRAME_MS); shown.timer.unref?.();
+				if (this.view) this.status.engage(tui.terminal, busyStatus(this.view));
+			}
 			return this.panel(theme, shown);
 		}).catch(() => {}).finally(() => { this.forget(shown); gone(); });
 	}
 
-	close(): void {
+	close(running = false): void {
 		const shown = this.shown;
-		if (!shown) return;
+		if (!shown) { if (!running) this.status.release(); return; }
 		shown.closing = true;
-		this.forget(shown);
+		this.forget(shown, running);
 		shown.done();
 	}
 
-	private forget(shown: Shown): void {
+	private forget(shown: Shown, running = false): void {
 		if (shown.timer) clearInterval(shown.timer);
 		delete shown.timer;
-		if (this.shown === shown) this.shown = undefined;
+		// La terminal vuelve a lo de Pi sólo con el panel de ahora: el de antes, que Pi suelta tarde, no pisa al que lo reemplazó.
+		if (this.shown === shown) { this.shown = undefined; if (!running) this.status.release(); }
 	}
 
 	private panel(theme: Theme, shown: Shown): Component & { dispose(): void } {

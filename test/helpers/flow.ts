@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import type { Component } from "@earendil-works/pi-tui";
+import type { Component, ProgramStatus } from "@earendil-works/pi-tui";
 import { processRunner, type Runner } from "../../src/core/exec.ts";
 import { CI_POLICY, type CiPolicy } from "../../src/flow/ci-wait.ts";
 import { readFlowState } from "../../src/flow/state.ts";
@@ -205,6 +205,7 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 	const session: SessionDouble = { entries: [], answers: [], inputs: [] };
 	const notes: { message: string; type: string | undefined }[] = [], sent: { customType: string; content: string }[] = [], selects: { title: string; options: string[] }[] = [], flows: (FlowView | undefined)[] = [];
 	const panels: Panel[] = [], userMessages: { content: string; deliverAs: string | undefined }[] = [], prompts: string[] = [];
+	const terminal = fakeTerminal();
 	// Como withUIPrompt de Pi: cuenta los diálogos y sólo anota el de afuera (su ui_prompt_start). Lo descuenta en un .finally,
 	// así que un diálogo que se abre en el mismo tick en que otro se cierra queda anidado y no se anota.
 	let depth = 0;
@@ -224,7 +225,7 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 			custom: (factory: (tui: unknown, theme: unknown, keys: unknown, done: () => void) => Component & { dispose?(): void }) => prompt("custom", undefined, () => new Promise<void>((resolve) => {
 				const panel: Panel = { open: true, component: undefined as unknown as Component, press: (data) => panel.component.handleInput?.(data), text: () => panel.component.render(120).join("\n") };
 				const done = () => { if (!panel.open) return; panel.open = false; panel.component?.dispose?.(); resolve(); };
-				panel.component = factory({ requestRender: () => {} }, { fg: (_color: string, value: string) => value, bold: (value: string) => value }, {}, done);
+				panel.component = factory({ requestRender: () => {}, terminal }, { fg: (_color: string, value: string) => value, bold: (value: string) => value }, {}, done);
 				panels.push(panel);
 			})),
 		},
@@ -232,14 +233,20 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 		modelRegistry: { find: (provider: string, id: string) => world.models.get(`${provider}/${id}`), hasConfiguredAuth: () => true, streamSimple: (model: unknown, context: Parameters<typeof lensStream>[2], options: unknown) => lensStream(world, model, context, options) },
 		getContextUsage: () => undefined,
 	} as unknown as ExtensionContext;
-	return { home, bare, root, git, world, runner, link, session, notes, sent, selects, flows, panels, userMessages, prompts, io, ctx, ci, lens, ...await load({ io, runner, link, session, sent, flows, ci, userMessages, world, lens, now: () => { world.onNow?.(); return new Date().toISOString(); } }) };
+	return { home, bare, root, git, world, runner, link, session, notes, sent, selects, flows, panels, terminal, userMessages, prompts, io, ctx, ci, lens, ...await load({ io, runner, link, session, sent, flows, ci, userMessages, world, lens, now: () => { world.onNow?.(); return new Date().toISOString(); } }) };
+}
+/** La terminal que recibe el panel en su `tui` (#153). reports: lo que le llegó a rex por OSC 7501, en orden. programStatus: lo
+ * último, como lo guarda ProcessTerminal. */
+export interface FakeTerminal { reports: ProgramStatus[]; programStatus: ProgramStatus | undefined; setProgramStatus(status: ProgramStatus): void }
+export function fakeTerminal(): FakeTerminal {
+	return { reports: [], programStatus: undefined, setProgramStatus(status) { this.programStatus = status.state === "clear" ? undefined : status; this.reports.push(status); } };
 }
 /** El panel del flujo como lo ve Pi: press le manda una tecla; text, lo que dibuja. */
 export interface Panel { open: boolean; component: Component & { dispose?(): void }; press: (data: string) => void; text: () => string }
 interface SessionDouble { entries: { type: "custom"; customType: string; data: unknown; id: string }[]; answers: (string | undefined)[]; inputs: (string | undefined | Promise<string | undefined>)[] }
 interface Loaded { tools: Map<string, ToolDefinition>; commands: Map<string, (args: string, ctx: ExtensionContext) => Promise<void>>; handlers: Map<string, ((event: unknown, ctx: ExtensionContext) => unknown)[]>; active: () => string[] }
 /** flows: lo que el flujo le contó al workspace por FLOW_EVENT, en orden. */
-interface Base { lens: LensPolicy; home: string; bare: string; root: string; git: (cwd: string, ...args: string[]) => string; world: FlowWorld; runner: Runner; link: FlowWorkspaceLink; session: SessionDouble; notes: { message: string; type: string | undefined }[]; sent: { customType: string; content: string }[]; selects: { title: string; options: string[] }[]; flows: (FlowView | undefined)[]; panels: Panel[]; userMessages: { content: string; deliverAs: string | undefined }[]; prompts: string[]; io: ReturnType<typeof testIo>; ctx: ExtensionContext; ci: CiPolicy }
+interface Base { terminal: FakeTerminal; lens: LensPolicy; home: string; bare: string; root: string; git: (cwd: string, ...args: string[]) => string; world: FlowWorld; runner: Runner; link: FlowWorkspaceLink; session: SessionDouble; notes: { message: string; type: string | undefined }[]; sent: { customType: string; content: string }[]; selects: { title: string; options: string[] }[]; flows: (FlowView | undefined)[]; panels: Panel[]; userMessages: { content: string; deliverAs: string | undefined }[]; prompts: string[]; io: ReturnType<typeof testIo>; ctx: ExtensionContext; ci: CiPolicy }
 export type Fixture = Base & Loaded;
 
 /** Carga la extensión en un Pi falso, como al abrir OMI: el mismo vínculo y la misma rama de la sesión. */

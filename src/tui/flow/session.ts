@@ -237,7 +237,7 @@ export class FlowSession {
 		ctx.ui.setStatus("omi-flow", s ? `Flow #${s.issue.number} · ${s.step} · ${label}` : undefined);
 		const activity = s?.status === "running" ? (this.implementing ? "Implementador" : this.workKey ?? s.step) : "";
 		if (activity !== this.activity) { this.activity = activity; this.since = Date.now(); }
-		this.panel?.sync(ctx, this.busy());
+		this.panel?.sync(ctx, this.busy(), s?.status === "running");
 		const busy = this.panel?.showing ? { busy: true as const } : {};
 		const event: FlowEvent = { flow: s && s.status !== "done" ? { issue: s.issue.number, worktree: s.worktree, branch: s.branch, ...(this.work && s.status === "running" ? { work: this.work } : {}), ...busy } : undefined };
 		this.pi.events?.emit(FLOW_EVENT, event);
