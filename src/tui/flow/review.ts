@@ -12,7 +12,7 @@ import { assertBranch, headOf, pushBranch, readCommitDiff, remoteHead } from "..
 import { editBody, issueComments, lineComments, postComment, replyInThread, resolveThread, unreachable, viewer, type RemoteComment } from "../../flow/github-comments.ts";
 import { readPull } from "../../flow/github.ts";
 import { classifierSystem, classifierUser, LENS_MAX_PARTS, lensParts, lensSystem, lensUser, readableByVerifier, verifierDiff, verifierSystem, verifierUser } from "../../flow/lenses.ts";
-import { classesOf, commentUrl, markHandled, peopleComments, rememberClasses, sortByClass, type CommentClass, type Person } from "../../flow/people.ts";
+import { classesOf, commentUrl, markHandled, peopleComments, sortByClass, type CommentClass, type Person } from "../../flow/people.ts";
 import { pullRequestBody } from "../../flow/pr-body.ts";
 import { hasMarker, REPLY_MARKER, replyBody, ROUND_MARKER, roundComment } from "../../flow/review-comment.ts";
 import type { Discarded, Finding, FlowState, Round, Unasked } from "../../flow/state.ts";
@@ -29,14 +29,14 @@ import { readKit, type ToolKit } from "./lens-tools.ts";
 import { correctionKickoff, FLOW_MESSAGE, IMPLEMENTER_TOOLS } from "./prompts.ts";
 import type { FlowSession } from "./session.ts";
 
-interface Run { session: FlowSession; ctx: ExtensionContext; signal: AbortSignal; step: FlowStep; max: number; lenses: string[] }
-const roundsOf = (state: FlowState): Round[] => state.rounds ?? [];
-function roundOf(state: FlowState, number: number): Round {
+export interface Run { session: FlowSession; ctx: ExtensionContext; signal: AbortSignal; step: FlowStep; max: number; lenses: string[] }
+export const roundsOf = (state: FlowState): Round[] => state.rounds ?? [];
+export function roundOf(state: FlowState, number: number): Round {
 	const round = state.rounds?.find((item) => item.number === number);
 	if (!round) throw new Error(`La ronda ${number} no está en el estado del flujo`);
 	return round;
 }
-const gitOf = (run: Run) => ({ runner: run.session.runner, signal: run.signal });
+export const gitOf = (run: Run) => ({ runner: run.session.runner, signal: run.signal });
 /** Un comentario de OMI ya publicado: su marcador en la primera línea y escrito por quien usa `gh`. El marcador es HTML oculto y
  * cualquiera puede escribirlo: el de otro autor no cuenta, así no le impide a OMI publicar una ronda o una respuesta. Sin login
  * (GitHub no lo dijo), vale el marcador solo. */
@@ -45,7 +45,7 @@ const published = (comments: readonly RemoteComment[], marker: string, me: strin
 const finish = (run: Run) => run.session.save((s) => moveOn(s, run.session.config(s)));
 /** Los lentes de OMI de `pr`; los propios (`path`) llegan en la Fase 6. */
 export const omiLenses = (step: FlowStep): string[] => step.lenses.filter((lens) => lens.kind === "omi").map((lens) => lens.id);
-const maxRounds = (step: FlowStep) => step.settings.max_rounds ?? DEFAULTS.max_rounds;
+export const maxRounds = (step: FlowStep) => step.settings.max_rounds ?? DEFAULTS.max_rounds;
 /** Lecturas del PR antes de decir que su HEAD no es el revisado: justo después de un push, GitHub puede mostrar todavía el anterior. */
 const HEAD_READS = 3;
 /** Cuántas llamadas de lentes corren a la vez: un diff por partes y varios lentes no tiran de golpe decenas de pedidos al proveedor. */
@@ -131,18 +131,14 @@ async function begin(run: Run, yes: boolean): Promise<"go" | "end" | "stop"> {
 	return "go";
 }
 
-const asFinding = (person: Person, id: string): Finding => {
+export const asFinding = (person: Person, id: string): Finding => {
 	const path = person.path ? safePath(person.path) : undefined;
 	return { id, source: PERSON, severity: "unknown", text: redact(person.text).slice(0, 4000), ...(path ? { path, ...(person.line ? { line: person.line } : {}) } : {}),
 		comment: { key: person.key, kind: person.kind, id: person.id, author: person.author.slice(0, 100), ...(person.thread ? { thread: person.thread } : {}) } };
 };
 
-/** Cuántos comentarios de personas entran en una llamada de clasificación y, como mucho, en una ronda: el estado tiene un tope de hallazgos. */
-const LOT = 50;
-/** El tope de hallazgos por ronda del estado (`findings` del schema de la ronda). */
-const ROUND_MAX_FINDINGS = 500;
-/** Cuántos comentarios que no piden nada guarda una ronda, como mucho. */
-const UNASKED_MAX = 200;
+/** Cuántos comentarios de personas entran en una llamada de clasificación y, como mucho, en la lectura de una ronda: el estado tiene un tope de hallazgos. */
+export const LOT = 50;
 
 /** Resuelve el modelo de la fila `pr · verificador` y corre `call`. Cualquier fallo (un modelo que no está o no tiene autenticación, el
  * proveedor, el plazo, una respuesta cortada o sin ningún ítem que corresponda a lo que recibió) vuelve como `reason`; sólo un corte del
@@ -177,7 +173,7 @@ function noteUnclassified(run: Run, sent: readonly Person[], classes: ReadonlyMa
 }
 
 /** Los comentarios que no piden nada, como los guarda la ronda: autor, link, un extracto con los secretos tapados y la clase. */
-function unaskedOf(state: FlowState, quiet: readonly Person[], classes: ReadonlyMap<string, CommentClass>): Unasked[] {
+export function unaskedOf(state: FlowState, quiet: readonly Person[], classes: ReadonlyMap<string, CommentClass>): Unasked[] {
 	return quiet.flatMap((person) => {
 		const kind = classes.get(person.key);
 		return kind ? [{ key: person.key, author: person.author.slice(0, 100), class: kind, excerpt: shorten(redact(person.text), 300), url: commentUrl(state.repo, { pr: state.pr?.number ?? 0, issue: state.issue.number }, person) }] : [];
@@ -188,7 +184,7 @@ function unaskedOf(state: FlowState, quiet: readonly Person[], classes: Readonly
  * su propio prompt, sin tools y sin el pedido ni el diff. Lo ya clasificado (`state.classified`) no se vuelve a preguntar. Lo que no
  * clasifica (un fallo, una respuesta sin ese comentario o con una clase que no vale) entra: ante la duda, entra, y se avisa. `failed`: por qué
  * no hubo resultado. Nunca frena el flujo; sólo un corte tira. */
-async function classifyComments(run: Run, people: readonly Person[]): Promise<{ classes: ReadonlyMap<string, CommentClass>; failed?: string }> {
+export async function classifyComments(run: Run, people: readonly Person[]): Promise<{ classes: ReadonlyMap<string, CommentClass>; failed?: string }> {
 	const { session, ctx, signal } = run, state = session.current(), { cached, send } = toClassify(state, people);
 	if (!send.length) return { classes: cached };
 	try {
@@ -277,7 +273,8 @@ async function review(run: Run, round: Round): Promise<boolean> {
 	await session.save((s) => {
 		const open = roundOf(s, round.number), unasked = unaskedOf(s, quiet, checked.classes);
 		open.findings = [...lensFindings, ...enter.map((person, index) => asFinding(person, `h${lensFindings.length + index + 1}`))]; open.missing = missing.slice(0, 50); open.stage = "found";
-		if (unasked.length) open.unasked = unasked.slice(0, UNASKED_MAX);
+		// Hasta LOT (50) comentarios en la lectura de una ronda, sin lista previa: nunca pasan del tope de `unasked` del estado.
+		if (unasked.length) open.unasked = unasked;
 		if (checked.discarded.length) open.discarded = checked.discarded;
 		if (checked.unverified) open.unverified = checked.unverified;
 		markHandled(s, asked);
@@ -341,7 +338,7 @@ async function push(run: Run, round: Round): Promise<boolean> {
 /** Actualiza el cuerpo del PR con las rondas y responde cada comentario de una persona con lo que se hizo. Si está en una línea del
  * diff y se corrigió, además cierra su hilo: uno que no se cambia queda abierto, así se ve. Un comentario general no se puede
  * cerrar: va una respuesta en el PR (o en el issue). */
-async function answer(run: Run, round: Round): Promise<void> {
+export async function answer(run: Run, round: Round): Promise<void> {
 	const { session, ctx } = run, state = session.current(), pr = state.pr!.number, git = gitOf(run), { mainRoot: root, repo } = state;
 	const lists = new Map<string, Promise<RemoteComment[]>>(), me = await viewer(git, root);
 	const listed = (key: string, load: () => Promise<RemoteComment[]>) => { if (!lists.has(key)) lists.set(key, load()); return lists.get(key)!; };
@@ -377,72 +374,3 @@ async function close(run: Run, round: Round): Promise<boolean> {
 	return ends;
 }
 
-/** Cuántas veces vuelve a leer los comentarios `lateComments` antes de dejar seguir a `merge`: uno que llega mientras se clasifica se trata igual. */
-const LATE_READS = 10;
-
-/** Actualiza el cuerpo del PR con lo que hay en el estado. Un fallo de GitHub se avisa y no frena: es información, no el merge. */
-async function refreshBody(run: Run): Promise<void> {
-	const { session, ctx, signal } = run, state = session.current(), pr = state.pr!.number;
-	try { await editBody(gitOf(run), state.mainRoot, state.repo, pr, pullRequestBody(state)); }
-	catch (error) { signal.throwIfAborted(); ctx.ui.notify(`Flujo #${state.issue.number} · no pude actualizar el cuerpo del PR #${pr}: ${error instanceof Error ? error.message : "error"}. Sigo sin eso.`, "warning"); }
-}
-
-/** `merge` mira, antes del PUT, los comentarios de personas con escritura que ninguna ronda trató: los que llegaron después de la
- * última, o los que no entraron en ella. Los clasifica el verificador (#151), en lotes de `LOT`, hasta agotar los pendientes: uno que no
- * pide nada («Corregido en abc1234») ni abre otra ronda ni se responde; queda en `handled` y en la ronda, y se avisa. Después vuelve a
- * leer, y si llegó uno mientras clasificaba lo trata igual. Si de los demás quedan rondas, el flujo vuelve a `pr` para otra (true) y guarda
- * la clase de cada uno: la ronda no los clasifica de nuevo. Si no, `merge` sigue: los comentarios se anotan y se responden. */
-export async function lateComments(session: FlowSession, ctx: ExtensionContext, signal: AbortSignal): Promise<boolean> {
-	const first = session.current(), step = session.config(first).steps.find((item) => item.id === "pr"), last = roundsOf(first).at(-1), pr = first.pr;
-	if (!step || !pr || !last || last.skipped || !omiLenses(step).length) return false;
-	const max = maxRounds(step), run: Run = { session, ctx, signal, step, max, lenses: omiLenses(step) }, another = roundsOf(first).length < max;
-	const entering: Person[] = [], seen = new Set<string>();
-	let silent = 0;
-	reading: for (let read = 0; read < LATE_READS; read++) {
-		const state = session.current();
-		const pending = await peopleComments({ runner: session.runner, signal }, state.mainRoot, state.repo, { pr: pr.number, handled: [...state.handled ?? [], ...seen] });
-		if (!pending.length) break;
-		for (let at = 0; at < pending.length; at += LOT) {
-			const lot = pending.slice(at, at + LOT), { classes } = await classifyComments(run, lot), { enter, quiet } = sortByClass(lot, classes);
-			await session.save((s) => {
-				// Los que entran guardan su clase: la ronda siguiente no los clasifica de nuevo. Los que no piden nada quedan anotados en la ronda.
-				rememberClasses(s, new Map(enter.flatMap((person) => classes.has(person.key) ? [[person.key, classes.get(person.key)!] as const] : [])));
-				if (!quiet.length) return;
-				markHandled(s, quiet);
-				const open = roundOf(s, last.number);
-				open.unasked = [...open.unasked ?? [], ...unaskedOf(s, quiet, classes)].slice(-UNASKED_MAX);
-			});
-			silent += quiet.length; entering.push(...enter);
-			for (const person of lot) seen.add(person.key);
-			// Con otra ronda por delante, uno que entra alcanza para volver a `pr`: ella clasifica el resto.
-			if (another && entering.length) break reading;
-		}
-	}
-	const number = session.current().issue.number;
-	if (silent) ctx.ui.notify(`Flujo #${number} · ${silent === 1 ? "hay un comentario que no pide nada" : `hay ${silent} comentarios que no piden nada`}: no ${silent === 1 ? "entra" : "entran"} en ninguna ronda y nadie ${silent === 1 ? "lo" : "los"} responde.`, "info");
-	if (!entering.length) {
-		// Lo que no pide nada ya está en el estado: el cuerpo del PR lo muestra.
-		if (silent) await refreshBody(run);
-		return false;
-	}
-	const many = entering.length === 1 ? "un comentario" : `${entering.length} comentarios`;
-	if (another) {
-		// El sí de merge era para el commit de antes, y la ronda nueva puede cambiarlo: merge vuelve a preguntar.
-		await session.save((s) => { s.step = "pr"; s.stage = "pending"; delete s.approved; });
-		ctx.ui.notify(`Flujo #${number} · hay ${many} que ninguna ronda trató: vuelve a pr para otra.`, "info");
-		return true;
-	}
-	// Sin otra ronda, se anotan en la última y se responden. El estado tiene un tope de hallazgos por ronda: lo que no entra lo ve la próxima mirada.
-	const why = `no entró en ninguna ronda y no quedan rondas (max_rounds: ${max}): lo que se mergea es lo que se revisó`;
-	const room = Math.max(0, ROUND_MAX_FINDINGS - roundOf(session.current(), last.number).findings.length), taken = entering.slice(0, room), left = entering.length - taken.length;
-	if (taken.length) {
-		await session.save((s) => {
-			const open = roundOf(s, last.number), from = open.findings.length;
-			open.findings.push(...taken.map((person, index) => ({ ...asFinding(person, `h${from + index + 1}`), outcome: { fixed: false, note: why } })));
-			markHandled(s, taken);
-		});
-		await answer(run, last);
-	}
-	ctx.ui.notify(`Flujo #${number} · hay ${many} que ninguna ronda trató y no quedan rondas: queda anotado en el PR y merge sigue.${left ? ` ${left} no entran en el estado de la ronda y quedan sin anotar.` : ""}`, "warning");
-	return false;
-}

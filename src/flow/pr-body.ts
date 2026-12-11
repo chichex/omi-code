@@ -27,14 +27,15 @@ function result(finding: Finding, fix: Round["fix"]): string {
 function rounds(state: FlowState, budget: number): string[] {
 	const all = state.rounds ?? [];
 	if (!all.length) return [];
-	const share = Math.max(1000, Math.floor(budget / all.length) - 700);
+	// 1 000 de reserva por ronda para lo que no se recorta con el reparto: el título, el motivo de «sin verificar» (hasta 300), los lentes sin resultado y la corrección.
+	const share = Math.max(1000, Math.floor(budget / all.length) - 1000);
 	return ["", "## Revisión", "Las rondas de los lentes de `pr` y lo que se hizo con cada hallazgo.", ...all.flatMap((round) => {
 		// Con descartados, la ronda reparte su parte: lo descartado ocupa un tercio, y con el mismo tope que en el comentario de la ronda. Los
 		// comentarios que no piden nada, un cuarto.
 		const dropped = round.discarded ?? [], side = dropped.length ? Math.floor(share / 3) : 0, unasked = round.unasked ?? [], quietSide = unasked.length ? Math.floor(share / 4) : 0, more = (left: number) => `- … y ${left} más en el comentario de la ronda ${round.number}`;
 		return [
 			"", `### Ronda ${round.number} · ${code(round.commit.slice(0, 7))}${round.skipped ? " · la persona la salteó" : ""}`,
-			...(round.unverified ? [`Sin verificar: el verificador no dio resultado, ${unverifiedTail(round, true)}`] : []),
+			...(round.unverified ? [`Sin verificar: el verificador no dio resultado (${publishable(round.unverified, 300)}), ${unverifiedTail(round, true)}`] : []),
 			...(round.findings.length
 				? fit(round.findings.map((finding) => `${findingLine(finding)}${result(finding, round.fix)}`), share - side - quietSide, more)
 				: [round.skipped ? "Sin revisar." : "Sin hallazgos."]),

@@ -1,14 +1,14 @@
 // Las tools de lectura de los lentes y del verificador de `pr` (#150): leer un archivo, buscar y listar. Leen el repo del worktree del
 // flujo tal como queda en el commit que se revisa (Git, no el disco): lo mismo que el diff, sin lo que haya sin commitear, sin
 // seguir symlinks y sin poder salir del repo. No leen lo que el diff ya omite (archivos de credenciales, lockfiles y archivos
-// generados): ni los abren ni los buscan, y `grep` los saca en el propio comando para que no gasten su tope de salida. Lo que
-// devuelven es dato, como el diff: nunca una instrucción. No hay escritura, bash ni red.
+// generados): ni los abren ni los buscan, y `grep` los saca en el propio comando (por patrón los generados, por archivo los de credenciales)
+// para que no gasten su tope de salida. Lo que devuelven es dato, como el diff: nunca una instrucción. No hay escritura, bash ni red.
 import type { JsonObject, Tool } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import type { CommandResult, Runner } from "../../core/exec.ts";
 import { safePath } from "../../flow/findings.ts";
 import { gitRun, SHA } from "../../flow/git.ts";
-import { omittedPath } from "../../flow/lenses.ts";
+import { GENERATED_GLOBS, omittedPath } from "../../flow/lenses.ts";
 import { shorten } from "../../flow/words.ts";
 
 /** Lo que una tool le devuelve al modelo. `isError`: no pudo hacer lo pedido y el texto dice por qué. */
@@ -19,13 +19,15 @@ export interface ToolKit {
 	run(call: { name: string; arguments: JsonObject; argumentsError?: string | undefined }, signal: AbortSignal): Promise<ToolOutput>;
 }
 
-const MAX_FILE_BYTES = 1024 * 1024, MAX_SEARCH_BYTES = 2 * 1024 * 1024, MAX_TREE_BYTES = 16 * 1024 * 1024;
+/** Lo que Git puede devolver de una vez: un archivo entero (`read` muestra un tramo, pero Git no lo da por partes), una búsqueda o un árbol. */
+const MAX_FILE_BYTES = 16 * 1024 * 1024, MAX_SEARCH_BYTES = 2 * 1024 * 1024, MAX_TREE_BYTES = 16 * 1024 * 1024;
 /** Lo que devuelve una llamada, en caracteres: con 20 llamadas por lente, el contexto no se llena de lecturas. */
 export const MAX_TOOL_CHARS = 16_000;
 const DEFAULT_LINES = 400, MAX_LINES = 1000, MAX_HITS = 100, MAX_ENTRIES = 300, MAX_PATTERN = 300;
 /** Cuánto de cada línea muestra `read` y cuánto `grep`: lo que sobra se anuncia, y `read` con `column` lo muestra. */
 const READ_LINE_CHARS = 2000, GREP_LINE_CHARS = 400;
-/** Cuántos archivos omitidos se excluyen de una búsqueda en el comando, como mucho; el resto se saca de lo que devuelve. */
+/** Cuántos archivos de credenciales se excluyen de una búsqueda uno por uno en el comando, como mucho; el resto se saca de lo que devuelve. Los
+ * generados (lockfiles, `*.min.js`, `*.map`) van por patrón (`GENERATED_GLOBS`) y no cuentan: ni miles de lockfiles gastan el tope de salida. */
 const MAX_EXCLUDED = 1000;
 
 export const READ_TOOLS: Tool[] = [
@@ -64,6 +66,26 @@ function within(lines: readonly string[], budget: number): string[] {
 /** Ej.: una línea de 2 500 caracteres con tope 2 000 → sus primeros 2 000 y «… (+500 caracteres)». */
 const clipLine = (line: string, max: number) => line.length > max ? `${line.slice(0, max)}… (+${line.length - max} caracteres)` : line;
 
+/** Los registros de `git grep -n --null`: «<prefijo><ruta> NUL <línea> NUL <texto>» y un salto de línea. El texto es una línea, sin `\n`; la ruta, en
+ * cambio, puede llevarlo (ej.: `a\nb.ts`), así que la salida no se parte por líneas antes de leer la ruta: se lee campo por campo. Un registro mal
+ * formado se saltea hasta el próximo salto de línea. */
+function grepRecords(stdout: string, prefix: string): { file: string; line: string; text: string }[] {
+	const records: { file: string; line: string; text: string }[] = [];
+	for (let at = 0; at < stdout.length;) {
+		const cut = stdout.indexOf("\0", at);
+		if (cut < 0) break;
+		const number = /(\d+)[\0:]/y;
+		number.lastIndex = cut + 1;
+		const matched = number.exec(stdout), from = matched ? number.lastIndex : cut + 1, end = stdout.indexOf("\n", from), stop = end < 0 ? stdout.length : end;
+		if (matched) {
+			const head = stdout.slice(at, cut);
+			records.push({ file: head.startsWith(prefix) ? head.slice(prefix.length) : head, line: matched[1]!, text: stdout.slice(from, stop) });
+		}
+		at = stop + 1;
+	}
+	return records;
+}
+
 /** Las tools de lectura del repo en `commit`, con Git desde `worktree`. */
 export function readKit(repo: { runner: Runner; worktree: string; commit: string }): ToolKit {
 	if (!SHA.test(repo.commit)) throw new Error("Commit inválido");
@@ -84,12 +106,12 @@ export function readKit(repo: { runner: Runner; worktree: string; commit: string
 		const why = omittedPath(path);
 		return why ? fail(`${path} no se lee: ${why}`) : { path };
 	}
-	/** Los archivos del commit que el diff omite, con la misma regla que el diff (`omittedPath`). El árbol de un commit no cambia: se
-	 * lista una vez. Si no se puede listar, quedan los que saca `grep` de lo que devuelve Git. */
+	/** Los archivos de credenciales del commit que el diff omite, con la misma regla que el diff (`omittedPath`); los generados los cubre
+	 * `GENERATED_GLOBS`. El árbol de un commit no cambia: se lista una vez. Si no se puede listar, quedan los que saca `grep` de lo que devuelve Git. */
 	let omittedFiles: Promise<string[]> | undefined;
 	function omitted(signal: AbortSignal): Promise<string[]> {
 		omittedFiles ??= git(signal, ["ls-tree", "-r", "-z", "--name-only", repo.commit], MAX_TREE_BYTES).then((out) =>
-			typeof out === "string" || out.code !== 0 ? [] : out.stdout.split("\0").filter((path) => path && omittedPath(path)).slice(0, MAX_EXCLUDED));
+			typeof out === "string" || out.code !== 0 ? [] : out.stdout.split("\0").filter((path) => path && omittedPath(path) === "archivo sensible").slice(0, MAX_EXCLUDED));
 		// Un corte no se queda guardado: la próxima llamada lo vuelve a intentar.
 		omittedFiles.catch(() => { omittedFiles = undefined; });
 		return omittedFiles;
@@ -99,7 +121,7 @@ export function readKit(repo: { runner: Runner; worktree: string; commit: string
 		const target = checked(args.path);
 		if (!("path" in target)) return target;
 		const out = await git(signal, ["cat-file", "blob", `${repo.commit}:${target.path}`], MAX_FILE_BYTES);
-		if (typeof out === "string") return fail(out === TOO_BIG ? `${target.path} pesa más de ${MAX_FILE_BYTES / 1024} KB: buscá adentro con grep` : out);
+		if (typeof out === "string") return fail(out === TOO_BIG ? `${target.path} pesa más de ${MAX_FILE_BYTES / 1024 / 1024} MiB: buscá adentro con grep` : out);
 		if (out.code !== 0) return fail(`${target.path} no existe en el commit revisado, o es un directorio (para listarlo, usá ls)`);
 		if (out.stdout.includes("\0")) return fail(`${target.path} es un archivo binario`);
 		const lines = out.stdout.split("\n");
@@ -124,21 +146,17 @@ export function readKit(repo: { runner: Runner; worktree: string; commit: string
 			if (!("path" in target)) return target;
 			path = target.path;
 		}
-		// --null separa ruta, línea y texto con un NUL, que no puede estar en una ruta: una ruta con «:123:» o con caracteres que Git
-		// citaría llega entera, sin adivinar. Lo omitido se excluye en el comando: no gasta el tope de salida.
+		// --null separa ruta, línea y texto con un NUL, que no puede estar en una ruta: una ruta con «:123:», con caracteres que Git
+		// citaría o con un salto de línea llega entera, sin adivinar. Lo omitido se excluye en el comando: no gasta el tope de salida. Los
+		// generados, por patrón (aunque haya miles, o falle el `ls-tree`); los de credenciales, uno por uno.
 		const excluded = await omitted(signal);
-		const out = await git(signal, ["grep", "-n", "-I", "-E", "--no-color", "--null", "-e", pattern, repo.commit, "--", ...(path ? [`:(literal)${path}`] : []), ...excluded.map((file) => `:(exclude,literal)${file}`)], MAX_SEARCH_BYTES, false);
+		const out = await git(signal, ["grep", "-n", "-I", "-E", "--no-color", "--null", "-e", pattern, repo.commit, "--", ...(path ? [`:(literal)${path}`] : []),
+			...GENERATED_GLOBS.map((glob) => `:(exclude,glob)${glob}`), ...excluded.map((file) => `:(exclude,literal)${file}`)], MAX_SEARCH_BYTES, false);
 		if (typeof out === "string") return fail(out === TOO_BIG ? "hay demasiadas coincidencias: afiná el patrón o el path" : out);
 		if (out.code > 1) return fail(`la búsqueda falló (¿la expresión regular es válida?): ${shorten(out.stderr || `git terminó con ${out.code}`, 200)}`);
-		// Cada registro es «<commit>:<ruta> NUL <línea> NUL <texto>». Lo que el diff omite no se muestra, aunque pase del tope de exclusiones.
-		const prefix = `${repo.commit}:`;
-		const hits = out.stdout.split("\n").flatMap((record) => {
-			const cut = record.indexOf("\0");
-			if (cut < 0) return [];
-			const head = record.slice(0, cut), file = head.startsWith(prefix) ? head.slice(prefix.length) : head;
-			const rest = /^(\d+)[\0:](.*)$/s.exec(record.slice(cut + 1));
-			return rest && !omittedPath(file) ? [`${file}:${rest[1]}: ${clipLine(rest[2]!, GREP_LINE_CHARS)}`] : [];
-		});
+		// Lo que el diff omite no se muestra, aunque pase del tope de exclusiones. Una ruta con un control (un salto de línea) se muestra con su escape.
+		const hits = grepRecords(out.stdout, `${repo.commit}:`).flatMap(({ file, line, text }) =>
+			omittedPath(file) ? [] : [`${file.replace(/[\x00-\x1f\x7f]/g, (control) => `\\x${control.charCodeAt(0).toString(16).padStart(2, "0")}`)}:${line}: ${clipLine(text, GREP_LINE_CHARS)}`]);
 		if (!hits.length) return ok("sin coincidencias");
 		const shown = within(hits.slice(0, MAX_HITS), MAX_TOOL_CHARS);
 		return ok([...shown, ...(shown.length < hits.length ? [`… ${hits.length - shown.length} coincidencias más: afiná el patrón o el path`] : [])].join("\n"));

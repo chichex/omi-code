@@ -83,9 +83,15 @@ no existen (`triage`, `plan`, `ship` y los steps propios) se saltean con un avis
      Si no quedan, sigue y los anota: los responde en el PR con el motivo. Antes los clasifica el verificador, en una llamada propia
      (ver *Clasificación*, en [Rondas de `pr`](#rondas-de-pr)), **en lotes de 50 hasta agotar los pendientes**: uno que no pide nada
      («Corregido en `abc1234`») no abre otra ronda ni se responde; queda en los ids procesados y en la ronda, y OMI avisa. Después
-     **vuelve a leer** los comentarios, y si llegó uno mientras clasificaba lo trata igual, hasta que una lectura no encuentre nada nuevo.
+     **vuelve a leer** los comentarios, y si llegó uno mientras clasificaba lo trata igual, **hasta que una lectura no encuentre nada nuevo**:
+     el tope es de tiempo (el mismo plazo que la espera del CI, 30 min), no de lecturas. Si se llega al tope con comentarios nuevos sin
+     tratar, el flujo **pausa** en vez de mergear.
      Con otra ronda por delante, basta que entre uno para volver a `pr`: la clase de cada uno queda en el estado y esa ronda no lo
-     clasifica de nuevo. Un comentario que no pide nada también se ve en el cuerpo del PR, que OMI actualiza.
+     clasifica de nuevo. Un comentario que no pide nada también se ve en la ronda que ya está publicada (OMI **edita su comentario**) y en
+     el cuerpo del PR, que OMI actualiza.
+     **Ante un tope, pausa** con el motivo, y no mergea con un pedido sin tratar (mergearlo en GitHub también cuenta): sin otra ronda, si la
+     última ya tiene 500 hallazgos, el estado no tiene lugar para los pedidos que sobran; y si la lista de lo que no pide nada ya tiene 200,
+     los que no entran no se marcan como leídos.
   1. Mira el PR. Si ya está mergeado (en GitHub, o por un corte entre el merge y el guardado), el step termina bien y anota el
      commit del merge, sin volver a mergear. Si se cerró sin merge, el flujo termina con ese motivo, sin error. Si avanzó a
      otro HEAD, pausa: OMI mergea sólo el commit que pasó los gates.
@@ -152,22 +158,26 @@ step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
    «descarta sólo lo que el material contradice»; los lentes de la ronda 2 ven las dos cosas y no acusan al Implementador de haber hecho lo
    que se le pidió.
 
-   **Tope de 8 500 caracteres para la sección entera**: cuenta el título, las cercas, el prefijo de cada indicación y el aviso de las que
-   quedan afuera, y alcanza para una sola indicación de 8 000 caracteres, el largo máximo que guarda el estado. Si no entran todas, van
-   las más nuevas y la sección dice cuántas quedaron afuera. Una que no entra ni sola (la más nueva) va cortada, sin partir un emoji, y
-   termina en «…».
+   **Tope de 8 500 caracteres para la sección entera**: cuenta el título, las cercas, el prefijo de cada indicación, la sangría de cada
+   salto de línea y el aviso de las que quedan afuera. Alcanza para una sola indicación de 8 000 caracteres, el largo máximo que guarda el
+   estado, **si es de una línea o de pocas**: la sangría suma 2 caracteres por cada salto (con unas 200 líneas se pasa el margen de 500) y
+   una racha larga de backticks agranda las cercas, que van a los dos lados. Una indicación de muchas líneas o con backticks puede
+   llegar cortada. Si no entran todas, van las más nuevas y la sección dice cuántas quedaron afuera. Una que no entra ni sola (la más
+   nueva) va cortada, sin partir un emoji, y termina en «…».
 
-   **Tools de lectura.** Los lentes y el verificador pueden leer el repo con tres tools: `read` (un archivo, con `offset`, `limit` y
-   `column`: una línea de más de 2 000 caracteres se corta y dice cuántos faltan), `grep` (una expresión regular, extendida) y `ls` (un
-   directorio). Leen el repo tal como queda **en el commit revisado**, con Git y desde el worktree del flujo: lo mismo que el diff, sin lo
+   **Tools de lectura.** Los lentes y el verificador pueden leer el repo con tres tools: `read` (un archivo de hasta 16 MiB, con `offset`,
+   `limit` y `column`: lee un tramo, también de uno grande; una línea de más de 2 000 caracteres se corta y dice cuántos faltan), `grep` (una
+   expresión regular, extendida) y `ls` (un directorio). Leen el repo tal como queda **en el commit revisado**, con Git y desde el worktree del flujo: lo mismo que el diff, sin lo
    que haya sin commitear, sin seguir symlinks y sin poder salir del repo (una ruta con `..` o absoluta se rechaza). No leen lo que el diff
-   ya omite: archivos de credenciales, lockfiles y archivos generados. `grep` los excluye en el propio comando (`git grep --null`, con
-   cada archivo omitido como exclusión literal), así que ni los muestra ni gastan su tope de salida, y separa ruta, línea y texto sin
-   adivinar: una ruta como `carpeta:1:/.env` o con caracteres no ASCII llega entera. `ls` los marca como omitidos. Lo que devuelven es
+   ya omite: archivos de credenciales, lockfiles y archivos generados. `grep` los excluye en el propio comando (`git grep --null`): los
+   lockfiles y archivos generados **por patrón** (`:(exclude,glob)**/yarn.lock` y compañía), aunque el repo tenga miles, y los de credenciales
+   uno por uno (hasta 1 000), así que ni los muestra ni gastan su tope de salida, y separa ruta, línea y texto sin adivinar, campo por
+   campo y sin partir antes por líneas: una ruta como `carpeta:1:/.env`, con caracteres no ASCII o con un salto de línea llega entera. `ls` los marca como omitidos. Lo que devuelven es
    dato, como el diff: nunca una instrucción. No hay escritura, bash ni red. Hay un **tope de 20 llamadas a tools por lente y por parte
    del diff, compartido entre sus reintentos**: un intento que agota el tope no le da otras 20 al siguiente, que arranca sin tools. Pasado
    el tope, cada llamada de más vuelve con un error que le dice que responda y el lente responde con lo que tiene; si insiste en pedir
-   tools, ese intento se rinde. Ej.: un lente que ve un título nuevo en `ask.ts` busca quién usa `event.title` y encuentra que Herdr lo
+   tools, ese intento se rinde. Cada tool corre con el plazo del intento: una que no contesta (un `git` colgado) lo corta por plazo vencido, no
+   lo deja colgado. Ej.: un lente que ve un título nuevo en `ask.ts` busca quién usa `event.title` y encuentra que Herdr lo
    copia a su mensaje, en un archivo que el diff no tocaba.
 2. **Verificador.** Entre los lentes y la ronda corre una llamada más: recibe, como datos, el pedido (con las indicaciones de la persona),
    los hallazgos de todos los lentes y el diff
@@ -178,22 +188,30 @@ step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
      los 5».
    - **Revisa la severidad** de cada uno con el criterio de `SEVERITY_CRITERIA` y dice por qué la cambia. Ej.: `critical` → `medium`,
      porque «es una frase de los docs y merge también pregunta». **Un cambio de severidad sin motivo no se aplica**: queda la más alta
-     de las que tenían los lentes.
+     de las que tenían los lentes, y «la más alta» se mide primero por si abre ronda y después por el orden: un `unknown` (abre ronda)
+     junto a un `low` (no) es `unknown`, y bajarlo a `low` pide motivo.
    - **Descarta sólo lo que el material contradice** (el pedido, las indicaciones de la persona, el diff o lo que lee con las tools), con el
      motivo: el archivo o la línea no dicen eso, el repo ya lo cubre, la persona lo cambió en la ronda 1 (ver *Indicaciones de la persona*).
      **Lo que no puede comprobar queda como vino**: no lo descarta ni le cambia la severidad por eso,
      por ejemplo un hallazgo sobre una parte del diff que no ve. El comentario de la ronda y el cuerpo del PR lo descartado lo listan
-     aparte, como los `low`, con el mismo tope en los dos (hasta 60 ítems y 8 000 caracteres), y no abre ronda.
+     aparte, como los `low`, con el mismo tope en los dos (hasta 60 ítems y 8 000 caracteres), y no abre ronda. Lo que pasa del tope dice
+     dónde está: «… y 12 más, en el estado local del flujo», el archivo del issue en `omi/flow/` bajo el directorio común de Git
+     (`.git/omi/flow/<issue>.json`), que los guarda todos.
 
    Lo que el verificador no menciona queda como lo dio el lente: sólo menciona lo que junta, cambia o descarta, y con un solo hallazgo
    `text`, `path` y `line` son opcionales (sin ellos quedan los del lente; el archivo y la línea le llegan por separado, y si repite el
-   archivo sin línea se conserva la del lente). Una respuesta vacía es válida: no había nada que juntar, cambiar ni descartar. Con la
+   archivo sin línea se conserva la del lente). Una respuesta vacía es válida: no había nada que juntar, cambiar ni descartar. **No vale**, y el
+   verificador se reintenta: una respuesta con sólo `comments` cuando recibió hallazgos (no verificó nada; con `findings` o `discarded` vacíos
+   sí vale); y un ítem con un id que no recibió (`{"from":["h1","h999"],…}` aplicaría un texto escrito pensando en un hallazgo que no
+   existe) o con uno que ya está en otro ítem, de `findings` o de `discarded`. **Un texto que le llega cortado** (ve los primeros 1 500
+   caracteres de cada hallazgo) termina en «… (+N caracteres)», y el prompt le dice que no lo descarte por una contradicción que el resto
+   podría aclarar. Con la
    ronda 1 de #149, 9 hallazgos de 5 lentes pasan a 3, ninguno `critical`. Usa el modelo de la fila `pr · verificador` de Perfiles; si está
    vacía, el del Orquestador. Tiene el mismo plazo, los mismos reintentos y el mismo tope de tools que un lente. **Nada que falle en el
    verificador frena la ronda**: un modelo que no está o no tiene autenticación (se resuelve recién cuando hay hallazgos o comentarios de personas que verificar),
-   un error del proveedor, el plazo, una respuesta cortada por el tope de tokens o una con ítems que no corresponden a ningún hallazgo.
+   un error del proveedor, el plazo, una respuesta cortada por el tope de tokens o una que no vale (ver arriba).
    La ronda sigue con los hallazgos como los dieron los lentes, y el comentario, el cuerpo del PR y un aviso dicen «sin verificar» y por
-   qué. Sin hallazgos de los lentes ni comentarios de personas no se lo llama. La ronda guarda hasta 150 hallazgos de
+   qué (el motivo, recortado a 300 caracteres en el cuerpo del PR y en el comentario). Sin hallazgos de los lentes ni comentarios de personas no se lo llama. La ronda guarda hasta 150 hallazgos de
    los lentes, los más graves; si hay más, el comentario dice cuántos quedaron afuera.
 
    El verificador también **clasifica los comentarios de personas** (#151), en esa misma llamada; con comentarios y sin hallazgos de los
@@ -220,8 +238,9 @@ step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
    `pr · verificador`. Si la ronda no tiene hallazgos de los lentes (o llegan comentarios durante `merge`), la llamada es **otra, con su
    propio prompt, sin tools y sin el pedido del issue ni el diff**, y su ejemplo de respuesta trae `comments`. Cada comentario le llega
    como dato, con los secretos tapados, dónde está y, si responde en un hilo de una línea del diff, **el texto del comentario al que
-   responde** (aunque sea de un bot, tapado y de hasta 500 caracteres; no se guarda): «Totalmente de acuerdo» a un hallazgo de un bot
-   es un pedido, no aprueba. Le pone una clase:
+   responde** (aunque sea de un bot, tapado y de hasta 500 caracteres; no se guarda; si era más largo, termina en «… (+N caracteres)» y
+   el prompt dice que, sin el texto entero, ante la duda es `pide`): «Totalmente de acuerdo» a un hallazgo de un bot es un pedido, no
+   aprueba. Le pone una clase:
 
    | Comentario | Clase | Entra en la ronda |
    |---|---|---|
@@ -234,11 +253,14 @@ step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
    (no hay nada que responder). El comentario de la ronda dice cuántos son y **los lista, uno por línea, con el autor, el link, un extracto
    corto con los secretos tapados y la clase**. Ej.: «2 comentarios no piden nada: no entran en la ronda» y debajo
    «- `@maria` · [comentario](…) · «Corregido en abc1234…» · **informa**». Así un error del modelo se ve, y alcanza con **repetir el
-   comentario**: uno nuevo vuelve a clasificarse. El cuerpo del PR lo lista igual.
+   comentario**: uno nuevo vuelve a clasificarse. El cuerpo del PR lo lista igual. La lista muestra hasta 60 (o 3 000 caracteres) y lo que
+   pasa de ahí dice «… y 12 más, en el estado local del flujo»; la ronda guarda hasta 200, y **un comentario que no entra en esos 200
+   no se marca como leído** (en la lectura tardía de `merge`, el flujo pausa).
 
    **Ante la duda, entra.** Entra como un pedido, sin clasificar, el comentario que:
    - **el verificador no ve entero**: uno de más de 1 500 caracteres (con los secretos tapados) ni se le manda, porque lo que pide podría
-     estar después del corte. Nunca se clasifica como `informa` o `aprueba` por lo que dice el principio;
+     estar después del corte. Tampoco el que GitHub trae cortado (OMI lee hasta 20 000 caracteres de cada cuerpo: «Corregido.», 20 000
+     espacios y «pero falta el test» llega como «Corregido.»). Nunca se clasifica como `informa` o `aprueba` por lo que dice el principio;
    - el modelo **no menciona**, o clasifica con **una clase que no existe**, o con **dos clases distintas** (también si una es válida y
      la otra no);
    - quedan sin clasificar porque el verificador **falla** (no responde, error del proveedor, plazo, respuesta cortada, o una con ids de
@@ -253,10 +275,11 @@ step es el de la Fase 2. Los lentes propios (`path`) llegan en la Fase 6.
    el marcador en el comentario de otro no le impide publicar. GitHub no acepta más de 65 536 caracteres: lo que no
    entra en el comentario o en el cuerpo del PR dice cuántos hallazgos faltan.
 6. **Corrección.** La hace el Implementador, con sus tools de siempre (sin bash) sobre el mismo worktree. Recibe, como datos, los
-   hallazgos que abren ronda y los comentarios, y **todas las indicaciones de la persona que ya se entregaron** (las de `implementation` y
+   hallazgos que abren ronda y los comentarios, y **las indicaciones de la persona que ya se entregaron** (las de `implementation` y
    las de las rondas anteriores, en orden, con su step y su ronda; las de su ronda van marcadas): quien corrige ve el mismo pedido que quien
-   revisa. Un comentario no trae severidad: la asigna él (`omi_flow_done` la exige), y un `low`
-   se anota. Su confianza
+   revisa, con el mismo tope que ellos. **Las de su ronda llegan siempre, enteras**; de las anteriores entran las más nuevas hasta
+   8 500 caracteres y el aviso dice cuántas quedaron afuera. Un comentario no trae severidad: la asigna él (`omi_flow_done` la exige), y un
+   `low` se anota. Su confianza
    decide si pregunta: bajo el umbral de `settings.confidence` (`what` o `how`, según la duda), le pregunta a la persona con
    `omi_ask`, con las opciones que evaluó y la posibilidad de escribir otra respuesta (la pregunta baja el panel, como las de OMI);
    arriba, decide y lo anota. Si la corrección se corta y se retoma, vuelve a recibirlas todas. Cierra con

@@ -4,7 +4,7 @@
 // comprobar, queda como lo dieron los lentes. En la misma llamada clasifica los comentarios de personas que van a entrar en la ronda
 // (#151): `pide`, `pregunta`, `informa` o `aprueba`; el que informa o aprueba no es un hallazgo. Lógica pura: qué se le pide, cómo se lee su respuesta y cómo se aplica; la llamada vive
 // en tui/flow/lens-call.ts.
-import { isSeverity, jsonOf, lensesOf, redact, safePath, SEVERITIES, type RawFinding, type Severity } from "./findings.ts";
+import { isSeverity, jsonOf, lensesOf, opensRound, redact, safePath, SEVERITIES, type RawFinding, type Severity } from "./findings.ts";
 import { isCommentClass, type Classified } from "./people.ts";
 import type { Discarded, Finding } from "./state.ts";
 
@@ -21,9 +21,9 @@ export const VERIFIER_TEXT_MAX = 1500;
 export const VERIFIER_REPLY_FORMAT = [
 	"Respondé sólo con un JSON, sin texto antes ni después, con esta forma:",
 	'{"findings":[{"from":["h1","h2"],"severity":"critical|high|medium|low|unknown","text":"el problema, una sola vez, en castellano","path":"ruta relativa del archivo, o null","line":número de línea, o null,"why":"sólo si cambiaste la severidad: por qué, en una frase"}],"discarded":[{"from":["h5"],"reason":"qué lo contradice, en una frase"}],"comments":[{"id":"c1","class":"pide|pregunta|informa|aprueba"}]}',
-	"`from` son los ids de los hallazgos que recibiste: cada uno va en un solo ítem, de `findings` o de `discarded`.",
+	"`from` son los ids de los hallazgos que recibiste: cada uno va en un solo ítem, de `findings` o de `discarded`. Un id que no recibiste, o repetido en otro ítem, invalida la respuesta.",
 	"Mencioná sólo lo que juntás, cambiás o descartás: un hallazgo que no mencionás queda como lo dio su lente, así que no lo repitas. Con un solo `from`, `text`, `path` y `line` son opcionales y, si faltan, quedan los del lente; con varios `from`, `text` es obligatorio. Un cambio de severidad sin `why` no se aplica.",
-	'Sin nada que juntar, cambiar ni descartar, {"findings":[],"discarded":[]}.',
+	'Sin nada que juntar, cambiar ni descartar, {"findings":[],"discarded":[]}. Con hallazgos, la respuesta siempre lleva `findings` o `discarded` (vacíos si no hay qué decir), también cuando clasificás comentarios: sólo con `comments` no vale.',
 	"`comments` va sólo si recibiste comentarios de personas, y con uno por cada comentario: su `id` (c1, c2…) y su clase. Sin comentarios, no lo pongas. Un comentario que no clasificás entra en la ronda como uno que pide algo.",
 ].join("\n");
 
@@ -47,18 +47,34 @@ export type VerifierReply = ({ ok: true } & Said) | { ok: false; reason: string 
 export interface Verdict { findings: RawFinding[]; discarded: Discarded[]; used: number }
 
 const text = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
-const ids = (value: unknown): string[] | undefined => Array.isArray(value) && value.length > 0 && value.every((id) => typeof id === "string" && id !== "") ? value.slice(0, 200) : undefined;
+const ids = (value: unknown): string[] | undefined => Array.isArray(value) && value.length > 0 && value.every((id) => typeof id === "string" && id !== "") ? [...new Set<string>(value)].slice(0, 200) : undefined;
+
+/** Qué tiene mal una respuesta con ítems, según los ids que recibió (`known`); undefined si está bien. Un id que no recibió o uno que ya está
+ * en otro ítem la invalidan: o se confundió de ronda o inventa, y lo que dice de un hallazgo (su texto, un motivo) quedaría aplicado a otro. */
+function badIds(items: readonly { from: readonly string[] }[], known: ReadonlySet<string>): string | undefined {
+	const all = items.flatMap((item) => item.from);
+	if (!all.length) return undefined;
+	if (!all.some((id) => known.has(id))) return "ningún ítem corresponde a un hallazgo que recibió";
+	const invented = all.find((id) => !known.has(id));
+	if (invented !== undefined) return `un ítem menciona ${invented}, que no recibió`;
+	const seen = new Set<string>();
+	for (const id of all) { if (seen.has(id)) return `${id} está en más de un ítem`; seen.add(id); }
+	return undefined;
+}
 
 /** Lee la respuesta del verificador. Un ítem fuera de formato se descarta sin tirar los demás (sus hallazgos quedan como vinieron);
- * una respuesta que no es un JSON, que no trae ni `findings` ni `discarded`, con ítems pero ninguno válido, o (con `known`, los ids que
- * recibió) con ítems que no corresponden a ningún hallazgo, no vale: el verificador se reintenta. Los comentarios de personas (`comments`) se leen
- * aparte (#151): uno mal formado, o con una clase que no existe, no invalida lo que dijo de los hallazgos ni lo hace válido; su clase queda en
- * `null` y el comentario entra en la ronda. */
+ * una respuesta que no es un JSON, que no trae ni `findings` ni `discarded`, o con ítems pero ninguno válido, no vale: el verificador se
+ * reintenta. Con `known` (los ids que recibió; vacío en la llamada que sólo clasifica) vale menos todavía: si recibió hallazgos, tiene que
+ * traer `findings` o `discarded` (con sólo `comments` no verificó nada), y un ítem con un id que no recibió, o que ya está en otro ítem
+ * (en `findings` o en `discarded`), la invalida. Los comentarios de personas (`comments`) se leen aparte (#151): uno mal formado, o con una
+ * clase que no existe, no invalida lo que dijo de los hallazgos ni lo hace válido; su clase queda en `null` y el comentario entra en la ronda. */
 export function parseVerifierReply(raw: string, known?: ReadonlySet<string>): VerifierReply {
 	const body = jsonOf(raw);
 	if (body === undefined) return { ok: false, reason: "la respuesta no es un JSON" };
 	const fields = typeof body === "object" && body !== null ? body as { findings?: unknown; discarded?: unknown; comments?: unknown } : {};
 	if (!Array.isArray(fields.findings) && !Array.isArray(fields.discarded) && !Array.isArray(fields.comments)) return { ok: false, reason: "la respuesta no cumple el formato del verificador" };
+	// Si la llamada mandó hallazgos, una respuesta con sólo `comments` los deja como los dieron los lentes, con repetidos, y sin decir que no se verificó.
+	if (known?.size && !Array.isArray(fields.findings) && !Array.isArray(fields.discarded)) return { ok: false, reason: "la respuesta no trae findings ni discarded: recibió hallazgos que verificar" };
 	const kept: Kept[] = [], dropped: Dropped[] = [], classes: Classified[] = [];
 	const listed = (value: unknown): Record<string, unknown>[] => (Array.isArray(value) ? value : []).filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null);
 	for (const item of listed(fields.findings)) {
@@ -79,21 +95,26 @@ export function parseVerifierReply(raw: string, known?: ReadonlySet<string>): Ve
 	// Con ítems pero ninguno válido, la respuesta no sirve. Lo que dice de los comentarios no cuenta acá: va aparte.
 	const given = (Array.isArray(fields.findings) ? fields.findings.length : 0) + (Array.isArray(fields.discarded) ? fields.discarded.length : 0);
 	if (given > 0 && !kept.length && !dropped.length) return { ok: false, reason: "la respuesta no cumple el formato del verificador" };
-	// Ítems sobre ids que no recibió: o se confundió de ronda o inventó. No verificó nada, aunque haya clasificado comentarios.
-	if (known && (kept.length || dropped.length) && ![...kept, ...dropped].some((item) => item.from.some((id) => known.has(id)))) return { ok: false, reason: "ningún ítem corresponde a un hallazgo que recibió" };
+	// Ids que no recibió o repetidos: no vale aunque haya clasificado comentarios.
+	const wrong = known && badIds([...kept, ...dropped], known);
+	if (wrong) return { ok: false, reason: wrong };
 	// Un comentario sin id se ignora; uno con una clase que no es una de las cuatro queda con `null`: no se clasificó y entra en la ronda.
 	for (const item of listed(fields.comments)) if (text(item.id)) classes.push({ id: item.id, class: isCommentClass(item.class) ? item.class : null });
 	return { ok: true, kept, dropped, ...(classes.length ? { classes } : {}) };
 }
 
 const rank = (severity: Severity) => SEVERITIES.indexOf(severity);
-const worst = (findings: readonly Finding[]): Severity => findings.reduce<Severity>((top, finding) => rank(finding.severity) < rank(top) ? finding.severity : top, findings[0]!.severity);
+/** Qué tan arriba está una severidad, de menos a más: primero si abre ronda y después el orden de `SEVERITIES`. Un `low` queda debajo de
+ * un `unknown` aunque el orden los ponga al revés: `unknown` abre ronda y `low`, no. */
+const weight = (severity: Severity) => (opensRound({ severity }) ? 0 : SEVERITIES.length) + rank(severity);
+const worst = (findings: readonly Finding[]): Severity => findings.reduce<Severity>((top, finding) => weight(finding.severity) < weight(top) ? finding.severity : top, findings[0]!.severity);
 /** Hasta 20 lentes, sin repetir, en el orden en que aparecen. */
 const seenBy = (findings: readonly Finding[]): string[] => [...new Set(findings.flatMap(lensesOf))].slice(0, 20);
 
 /** Aplica lo que dijo el verificador sobre los hallazgos que recibió. Nunca suma: cada ítem consume hallazgos de `input` (los ids
  * que no existen o que ya se usaron no cuentan, y uno que está en `findings` y en `discarded` se queda en `findings`). Lo que no
- * menciona queda tal cual. Un cambio de severidad sin motivo no se aplica: queda la más alta de las que traían los lentes.
+ * menciona queda tal cual. Un cambio de severidad sin motivo no se aplica: queda la más alta de las que traían los lentes (la que abre ronda
+ * antes que la que no: un `unknown` y un `low` juntos son `unknown`).
  * Ej.: h1 (security, critical) y h2 (consistency, medium) juntos como medium, con motivo → un hallazgo visto por `security` y
  * `consistency`, medium, con la severidad que traía (critical) y el motivo del cambio. */
 export function applyVerdict(input: readonly Finding[], reply: Said): Verdict {
@@ -126,7 +147,7 @@ export function applyVerdict(input: readonly Finding[], reply: Said): Verdict {
 		const mine = take(item.from);
 		if (!mine.length) continue;
 		touched++;
-		const lead = [...mine].sort((a, b) => rank(a.severity) - rank(b.severity))[0]!;
+		const lead = [...mine].sort((a, b) => weight(a.severity) - weight(b.severity))[0]!;
 		discarded.push({ lenses: seenBy(mine), severity: lead.severity, text: lead.text, ...(lead.path ? { path: lead.path, ...(lead.line ? { line: lead.line } : {}) } : {}), reason: redact(item.reason.trim()).slice(0, 500) });
 	}
 	for (const finding of input) {

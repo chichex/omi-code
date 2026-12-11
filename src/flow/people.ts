@@ -12,10 +12,11 @@ import type { CommentClass, Finding, FlowState } from "./state.ts";
 export type { CommentClass };
 
 /** Un comentario de una persona, listo para ser un hallazgo. `parent`: si responde en un hilo de una línea del diff, el comentario al
- * que responde (aunque sea de una app), con los secretos tapados y hasta `PARENT_MAX` caracteres: el verificador lo lee para entender
- * qué dice, y no se guarda. */
-export interface Person { key: string; kind: NonNullable<Finding["comment"]>["kind"]; id: number; author: string; text: string; path?: string; line?: number; thread?: number; parent?: string }
-/** Cuánto del comentario al que responde otro se le muestra al verificador, en caracteres. */
+ * que responde (aunque sea de una app), con los secretos tapados y entero: el verificador lo lee, hasta `PARENT_MAX` caracteres y con la
+ * marca de lo que le falta, para entender qué dice; no se guarda. `cut`: GitHub lo trajo cortado (pasaba el tope de `github-comments.ts`): el
+ * verificador no lo ve entero y entra sin clasificar. */
+export interface Person { key: string; kind: NonNullable<Finding["comment"]>["kind"]; id: number; author: string; text: string; path?: string; line?: number; thread?: number; parent?: string; cut?: true }
+/** Cuánto del comentario al que responde otro se le muestra al verificador, en caracteres; si era más largo, termina en «… (+N caracteres)». */
 export const PARENT_MAX = 500;
 
 /** De qué es un comentario (#151): `pide` un cambio, `pregunta`, `informa` lo que ya pasó o `aprueba`. Lo clasifica el verificador. */
@@ -90,14 +91,14 @@ export async function peopleComments(g: GitHub, root: string, repo: string, scop
 	const take = (kind: Person["kind"], comment: RemoteComment, extra: Pick<Person, "path" | "line" | "thread" | "parent"> = {}) => {
 		const key = `${kind}:${comment.id}`;
 		if (seen.has(key) || comment.bot || !comment.author || !comment.body.trim() || isOmiBody(comment.body) || asksNothing(comment.body)) return;
-		candidates.push({ key, kind, id: comment.id, author: comment.author, text: comment.body.trim(), ...extra });
+		candidates.push({ key, kind, id: comment.id, author: comment.author, text: comment.body.trim(), ...(comment.cut ? { cut: true as const } : {}), ...extra });
 	};
 	for (const comment of await issueComments(g, root, repo, scope.pr)) take("pr", comment);
 	// Una respuesta en un hilo se entiende con lo que responde, también si lo escribió una app: el comentario raíz es el de `thread`.
 	const lines = await lineComments(g, root, repo, scope.pr), roots = new Map(lines.map((comment) => [comment.id, comment.body]));
 	for (const comment of lines) {
 		const parent = comment.thread === comment.id ? undefined : roots.get(comment.thread)?.trim();
-		take("line", comment, { path: comment.path, ...(comment.line ? { line: comment.line } : {}), thread: comment.thread, ...(parent ? { parent: redact(parent).slice(0, PARENT_MAX) } : {}) });
+		take("line", comment, { path: comment.path, ...(comment.line ? { line: comment.line } : {}), thread: comment.thread, ...(parent ? { parent: redact(parent) } : {}) });
 	}
 	for (const comment of await reviewBodies(g, root, repo, scope.pr)) take("review", comment);
 	if (scope.issue) {

@@ -48,7 +48,7 @@ interface Call<T> { model: LensModel; system: string; user: string; tools?: Tool
 /** Las llamadas a tools que gastó una llamada, entre todos sus intentos: el tope es de la llamada (un lente en una parte), no de cada intento. */
 interface Spent { used: number }
 
-/** Una tool que falla (no un corte) le devuelve el error al modelo: no tira la llamada. */
+/** Una tool que falla (no un corte) le devuelve el error al modelo: no tira la llamada. El plazo del intento lo espera quien la llama. */
 async function runTool(kit: ToolKit, asking: ToolCall, signal: AbortSignal): Promise<ToolOutput> {
 	try { return await kit.run(asking, signal); }
 	catch (error) {
@@ -95,7 +95,16 @@ async function once<T>(ctx: Pick<ExtensionContext, "modelRegistry">, call: Call<
 			messages.push(message);
 			for (const asking of asked) {
 				let output: ToolOutput = { text: `Pasaste el tope de ${LENS_MAX_TOOL_CALLS} llamadas a tools: respondé ahora, con lo que tenés, en el formato pedido.`, isError: true };
-				if (spent.used < LENS_MAX_TOOL_CALLS) { spent.used++; output = await runTool(kit, asking, joined); }
+				if (spent.used < LENS_MAX_TOOL_CALLS) {
+					spent.used++;
+					// Una tool que no respeta la señal (un `git` que no contesta) no cuelga el intento más allá del plazo: se espera contra él, como al modelo.
+					const running = runTool(kit, asking, joined);
+					running.catch(() => {});
+					const done = await Promise.race([running, stopped]);
+					signal.throwIfAborted();
+					if (done === "stopped") return late;
+					output = done;
+				}
 				messages.push({ role: "toolResult", toolCallId: asking.id, toolName: asking.name, content: [{ type: "text", text: output.text || "(vacío)" }], isError: output.isError, timestamp: Date.now() });
 			}
 			if (spent.used >= LENS_MAX_TOOL_CALLS && !capped) messages.push({ role: "user", content: `Llegaste al tope de ${LENS_MAX_TOOL_CALLS} llamadas a tools: respondé ahora, con lo que tenés, en el formato pedido.`, timestamp: Date.now() });
@@ -131,8 +140,9 @@ export async function callLens(ctx: Pick<ExtensionContext, "modelRegistry">, cal
 }
 
 /** Llama al verificador, con los mismos plazos, reintentos y tope de tools que un lente. `known`: los ids de los hallazgos que recibió
- * (ninguno, si sólo clasifica comentarios); una respuesta con ítems sobre hallazgos y ninguno de esos ids no vale. Devuelve lo que dijo (incluida
- * la clase de cada comentario) o por qué no hubo resultado. */
+ * (ninguno, si sólo clasifica comentarios). Con hallazgos recibidos no vale una respuesta sin `findings` ni `discarded`, ni una con un id que no
+ * recibió o repetido en otro ítem (ver `parseVerifierReply`): se reintenta. Devuelve lo que dijo (incluida la clase de cada comentario) o por qué no
+ * hubo resultado. */
 export async function callVerifier(ctx: Pick<ExtensionContext, "modelRegistry">, call: { model: LensModel; system: string; user: string; tools?: ToolKit | undefined; known: ReadonlySet<string> }, signal: AbortSignal, policy: LensPolicy): Promise<VerifierResult> {
 	const done = await attempts<Said>(ctx, { model: call.model, system: call.system, user: call.user, tools: call.tools, parse: (raw) => {
 		const reply = parseVerifierReply(raw, call.known);
