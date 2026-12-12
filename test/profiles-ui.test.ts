@@ -28,14 +28,15 @@ test("Perfiles: la tabla crea perfiles, asigna modelo y effort por celda y elige
 	const f = await withTable(t), chat = f.context.model;
 	await f.edit([
 		"n", ...type("Rápido"), K.enter, "n", ...type("Cuidadoso"), K.enter,
-		// Cuidadoso › Implementador: dos/same/model con el effort que propone el selector.
+		// Cuidadoso › Planificador: dos/same/model con el effort que propone el selector.
+		// (Orquestador, Exploración y Planificador: dos filas abajo del Orquestador.)
 		K.down, K.down, K.enter, ...type("dos"), K.enter, K.enter,
 		"u", K.save,
 	], ["uno/same/model"]);
 	const screens = f.profileScreens.at(-1)!;
 	assert.match(screens[0]!, /Perfiles de modelos/); assert.match(screens[0]!, /Todavía no hay perfiles/);
 	assert.doesNotMatch(screens.join("\n"), /virtual\/same/, "un modelo virtual no se ofrece para un perfil");
-	const careful = { name: "Cuidadoso", models: { implementer: { provider: "dos", id: "same/model", thinking: "medium" } } };
+	const careful = { name: "Cuidadoso", models: { planner: { provider: "dos", id: "same/model", thinking: "medium" } } };
 	assert.deepEqual(await f.store.readCatalog(), { version: 1, defaultProfile: "Rápido", profiles: [{ name: "Rápido", models: {} }, careful] }, "el primero queda predeterminado");
 	assert.equal(sessionProfileName(f.context), "Cuidadoso", "la elección queda en la rama de la sesión");
 	assert.deepEqual(sessionProfileView(f.file)?.session, { explicit: "Cuidadoso", effective: "Cuidadoso" }, "la subvista se entera sin releer a mano");

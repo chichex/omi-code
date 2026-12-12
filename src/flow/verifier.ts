@@ -4,7 +4,7 @@
 // comprobar, queda como lo dieron los lentes. En la misma llamada clasifica los comentarios de personas que van a entrar en la ronda
 // (#151): `pide`, `pregunta`, `informa` o `aprueba`; el que informa o aprueba no es un hallazgo. Lógica pura: qué se le pide, cómo se lee su respuesta y cómo se aplica; la llamada vive
 // en tui/flow/lens-call.ts.
-import { isSeverity, jsonOf, lensesOf, redact, safePath, uncut, weight, type RawFinding, type Severity } from "./findings.ts";
+import { isSeverity, jsonOf, lensesOf, placeOf, redact, safePath, uncut, weight, type RawFinding, type Severity } from "./findings.ts";
 import { isCommentClass, type Classified } from "./people.ts";
 import type { Discarded, Finding } from "./state.ts";
 
@@ -27,6 +27,11 @@ export const VERIFIER_REPLY_FORMAT = [
 	"`comments` va sólo si recibiste comentarios de personas, y con uno por cada comentario: su `id` (c1, c2…) y su clase. Sin comentarios, no lo pongas. Un comentario que no clasificás entra en la ronda como uno que pide algo.",
 ].join("\n");
 
+/** El formato de respuesta del verificador de las rondas de `plan` (#177): igual al de `pr`, pero un hallazgo se ubica con el paso o la sección del plan (`at`) en vez de `path` y `line`. */
+export const PLAN_VERIFIER_REPLY_FORMAT = VERIFIER_REPLY_FORMAT
+	.replace('"path":"ruta relativa del archivo, o null","line":número de línea, o null,', '"at":"Paso 3, Tests o Decisiones, o null",')
+	.replace("Con un solo `from`, `text`, `path` y `line` son opcionales", "Con un solo `from`, `text` y `at` son opcionales");
+
 /** El formato de respuesta de la llamada que sólo clasifica comentarios de personas (#151): no hay hallazgos que verificar. */
 export const CLASSIFIER_REPLY_FORMAT = [
 	"Respondé sólo con un JSON, sin texto antes ni después, con esta forma:",
@@ -36,7 +41,7 @@ export const CLASSIFIER_REPLY_FORMAT = [
 
 /** Un hallazgo que el verificador deja: de cuáles de los que recibió sale (`from`), con su severidad y, si la cambió, por qué (`why`).
  * Sin `text`, `path` o `line` (sólo con un `from`), quedan los del lente. */
-export interface Kept { from: string[]; severity: Severity; text?: string; path?: string; line?: number; why?: string }
+export interface Kept { from: string[]; severity: Severity; text?: string; path?: string; line?: number; at?: string; why?: string }
 /** Uno que descarta, con el motivo. */
 export interface Dropped { from: string[]; reason: string }
 /** Lo que dijo el verificador. */
@@ -87,9 +92,9 @@ export function parseVerifierReply(raw: string, known?: ReadonlySet<string>): Ve
 		if (!from || !isSeverity(item.severity)) continue;
 		// Con varios `from` el texto es lo que junta: sin él no hay qué publicar. Con uno, sin texto queda el del lente.
 		if (from.length > 1 && !text(item.text)) continue;
-		const path = safePath(item.path), line = item.line;
+		const path = safePath(item.path), line = item.line, at = placeOf(item.at);
 		kept.push({
-			from, severity: item.severity, ...(text(item.text) ? { text: item.text } : {}), ...(path ? { path } : {}),
+			from, severity: item.severity, ...(text(item.text) ? { text: item.text } : {}), ...(path ? { path } : {}), ...(at ? { at } : {}),
 			...(typeof line === "number" && Number.isSafeInteger(line) && line >= 1 ? { line } : {}), ...(text(item.why) ? { why: item.why } : {}),
 		});
 	}
@@ -134,17 +139,17 @@ export function applyVerdict(input: readonly Finding[], reply: Said): Verdict {
 		const mine = take(item.from);
 		if (!mine.length) continue;
 		touched++;
-		const lenses = seenBy(mine), was = worst(mine), lead = mine.find((finding) => finding.path) ?? mine[0]!;
+		const lenses = seenBy(mine), was = worst(mine), lead = mine.find((finding) => finding.path ?? finding.at) ?? mine[0]!;
 		// Al verificador sólo le llegó el principio de cada texto: si el del lente era más largo y es el único, no lo reemplaza.
 		// Con la marca de corte que le pusimos copiada al final, el texto del verificador no la publica (ver `cutMarked`).
 		const said = item.text === undefined ? undefined : uncut(item.text) || undefined;
 		const own = mine.length === 1 && (mine[0]!.text.length > VERIFIER_TEXT_MAX || !said) ? mine[0]!.text : said ?? lead.text;
 		const reason = item.severity !== was ? item.why?.trim() : undefined, severity = item.severity !== was && !reason ? was : item.severity;
 		// La línea del lente se conserva si el verificador repite su archivo sin línea; con otro archivo, no.
-		const path = item.path ?? lead.path, line = item.line ?? (path === lead.path ? lead.line : undefined);
+		const path = item.path ?? lead.path, line = item.line ?? (path === lead.path ? lead.line : undefined), at = item.at ?? lead.at;
 		findings.push({
 			source: lenses[0]!, lenses, severity, text: redact(own.trim()).slice(0, 4000),
-			...(path ? { path, ...(line ? { line } : {}) } : {}),
+			...(path ? { path, ...(line ? { line } : {}) } : {}), ...(at ? { at } : {}),
 			...(severity !== was && reason ? { change: { from: was, why: redact(reason).slice(0, 500) } } : {}),
 		});
 	}
@@ -153,7 +158,7 @@ export function applyVerdict(input: readonly Finding[], reply: Said): Verdict {
 		if (!mine.length) continue;
 		touched++;
 		const lead = [...mine].sort((a, b) => weight(a.severity) - weight(b.severity))[0]!;
-		discarded.push({ lenses: seenBy(mine), severity: lead.severity, text: lead.text, ...(lead.path ? { path: lead.path, ...(lead.line ? { line: lead.line } : {}) } : {}), reason: redact(item.reason.trim()).slice(0, 500) });
+		discarded.push({ lenses: seenBy(mine), severity: lead.severity, text: lead.text, ...(lead.path ? { path: lead.path, ...(lead.line ? { line: lead.line } : {}) } : {}), ...(lead.at ? { at: lead.at } : {}), reason: redact(item.reason.trim()).slice(0, 500) });
 	}
 	for (const finding of input) {
 		if (used.has(finding.id)) continue;

@@ -53,7 +53,7 @@ Una instalación nueva trae estas integraciones **en la distribución de OMI**, 
 |---|---|---|
 | Subagentes | Tool `subagent` con `scout`, `planner`, `reviewer` y `worker`; background, espera explícita y panel `SUBAGENTES` | El modelo y razonamiento elegidos en la sesión |
 | Perfiles | Tabla de perfiles de modelos en OMI › `p`: el Orquestador es el modelo del chat, la Exploración, el Implementador, cada lente de `pr` (`pr · <lente>`) y su verificador (`pr · verificador`), los de [OMI Flow](#omi-flow) | Los modelos que ya tengas configurados |
-| OMI Flow | `/omi-flow #N`, `/omi-flow <pedido>` o `/omi-flow` sobre el chat: pregunta sólo lo que no está claro, decide si hace falta un plan, worktree del issue, Implementador sin bash, PR con los gates en verde, revisado por los lentes de `pr`, y merge con el CI en verde. Nada arranca solo | `gh` instalado y autenticado |
+| OMI Flow | `/omi-flow #N`, `/omi-flow <pedido>` o `/omi-flow` sobre el chat: pregunta sólo lo que no está claro, decide si hace falta un plan (y, si hace falta, lo escribe y lo revisa en el issue antes de implementar), worktree del issue, Implementador sin bash, PR con los gates en verde, revisado por los lentes de `pr`, y merge con el CI en verde. Nada arranca solo | `gh` instalado y autenticado |
 | Preguntas | Tool `omi_ask`: el agente pregunta en tandas de 1 a 4, con una recomendada, alternativas y respuesta libre. Una respuesta no autoriza nada | No requiere |
 | Codemode | Tool `codemode` de Pi activa junto a `read`, `bash`, `edit` y `write`; los subagentes la dejan afuera | No requiere |
 | Claude Bridge | Catálogo `claude-bridge/...` con `pi-claude-bridge@0.13.0` (parcheado) incluido; requiere ejecutable externo | Claude Code con `claude auth login` o `CLAUDE_CODE_OAUTH_TOKEN` |
@@ -215,9 +215,9 @@ Como Pi, reporta a la terminal si está trabajando, esperando una decisión o qu
 - **Modelo:** fila dedicada en el pie con nombre destacado, proveedor, razonamiento y atajo según el ancho disponible.
   El modelo de la sesión es el **Orquestador** de su perfil de modelos. `/model`, su atajo configurado (por defecto Ctrl L), Ctrl P,
   `/omi-model` o esa fila abren la **tabla de perfiles**: una columna por perfil, con modelo y effort en cada celda.
-  Muestra las filas de lo que OMI Flow ya corre (#133): el **Orquestador**, la **Exploración** (la llamada de `disambiguation` que lee el repo), el **Implementador**, un lente de `pr` por fila (`pr · consistency`, `pr · quality`,
-  `pr · breaking_changes`, `pr · best_practices` y `pr · security`) y el **verificador** de las rondas (`pr · verificador`). La Exploración toma lo que tenías en «Explorar», el Implementador lo de «Implementar» y cada lente de `pr`, lo de «Review local»;
-  el verificador empieza vacío. «Clasificar» ya no existe (el triage lo hace el Orquestador): si tenías algo ahí, se borra al leer el perfil. Lo elegido en las otras filas viejas queda guardado para los steps que lleguen después. Una fila vacía usa el modelo del Orquestador.
+  Muestra las filas de lo que OMI Flow ya corre (#133): el **Orquestador**, la **Exploración** (la llamada de `disambiguation` que lee el repo), el **Planificador** de `plan` con un lente por fila (`plan · <lente>`, los siete que acepta `.omi/flow.json`) y su verificador (`plan · verificador`), el **Implementador**, un lente de `pr` por fila (`pr · consistency`, `pr · quality`,
+  `pr · breaking_changes`, `pr · best_practices` y `pr · security`) y el **verificador** de las rondas (`pr · verificador`). La Exploración toma lo que tenías en «Explorar», el Planificador lo de «Planificar», cada `plan · <lente>` lo de «Verificar», el Implementador lo de «Implementar» y cada lente de `pr`, lo de «Review local»;
+  los verificadores empiezan vacíos. «Clasificar» ya no existe (el triage lo hace el Orquestador): si tenías algo ahí, se borra al leer el perfil. Lo elegido en las otras filas viejas queda guardado para los steps que lleguen después. Una fila vacía usa el modelo del Orquestador.
   Ctrl S guarda y Esc descarta. Ejemplo: Enter sobre la celda de «Rápido», elegir `anthropic/claude-sonnet-5-5`, Ctrl S: el chat pasa a ese modelo (con un turno en curso, al terminarlo).
   **Enter** sobre una celda abre el selector de modelos de OMI para elegirla.
   Abre en el proveedor del modelo de la celda (o en todos si está vacía); **Tab / Shift+Tab** recorren los proveedores configurados y la vista de todos.
@@ -297,7 +297,7 @@ si cambia su contrato, conserva la vista base y avisa. No parchea archivos de `n
 ### OMI Flow
 
 El flujo de desarrollo de OMI ([#133](https://github.com/chichex/omi-code/issues/133)). El chat es libre: nada arranca solo y el agente no tiene una tool
-para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual. Se construye por fases; hoy corre del pedido al merge, y `plan` y `ship` todavía no existen.
+para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual. Se construye por fases; hoy corre del pedido al merge, y `ship` todavía no existe.
 
 | Comando | Qué hace |
 |---|---|
@@ -315,8 +315,9 @@ para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual
   bajo el umbral no pregunta. Al terminar crea el issue (si el pedido no era uno; el pedido va arriba, tal cual) o actualiza su sección de OMI. Los comentarios del issue
   cuentan como parte del pedido si son de personas con permiso de escritura (no los de OMI ni los de apps). Retomar no vuelve a preguntar lo que ya se contestó.
 - **`triage`.** Una llamada aislada con el modelo del Orquestador decide «con plan» o «sin plan», con el motivo. Va a la sección de OMI del issue y al estado. Con
-  `auto: false` muestra el resultado y pregunta («¿Sigo sin plan?»); **No** pausa. `plan` todavía no existe: con «con plan» se saltea y queda anotado.
-- **La sección de OMI del issue.** Va al final del cuerpo, entre marcadores, con cada inferencia y lo que contestó la persona o decidió OMI, y el triage. Se reescribe entera cada
+  `auto: false` muestra el resultado y pregunta («¿Sigo sin plan?»); **No** pausa. Con «sin plan», `plan` se saltea y queda anotado.
+- **`plan`.** Con «con plan», un **Planificador** (una llamada aislada, con el modelo de su fila; lee el repo en la base fijada con `read`, `grep` y `ls`, no edita ni corre comandos y no pregunta: lo abierto ya lo preguntó `disambiguation`, y lo que decide solo va en «Decisiones») escribe un plan antes de implementar: «### Plan v1 · 5 pasos», con los pasos y los archivos de cada uno, los tests y las decisiones (hasta 20 000 caracteres). El plan queda en el estado, en la sección de OMI del issue y en un comentario «Plan v1 · 5 pasos» (si GitHub rechaza el cuerpo por largo, la sección enlaza al comentario). Los lentes de `plan` lo revisan en rondas, como los de `pr`: cada ronda deja un comentario en el issue, cuentan los comentarios de personas con escritura, y un hallazgo que abre ronda lo corrige el Planificador, que publica «Plan v2 · qué cambió y qué hallazgo lo motivó» y responde cada comentario. La última revisión sólo anota. `implementation` recibe el plan vigente y las notas de la última ronda, y con `auto: false` pregunta «¿Implemento este plan?». Ver [docs/omi-flow.md](docs/omi-flow.md#rondas-de-plan).
+- **La sección de OMI del issue.** Va al final del cuerpo, entre marcadores, con cada inferencia y lo que contestó la persona o decidió OMI, el triage y el plan vigente. Se reescribe entera cada
   vez; el pedido de arriba no se toca. Si alguien edita el pedido por fuera de la sección, cuenta como un comentario suyo (el último editor que no es la cuenta de OMI, con su permiso) en la primera ronda de `pr`. El
   pedido se guarda tal cual, sin recortarlo. Todo lo que se publica sale con los secretos tapados y sin nada activo. Los steps que siguen reciben el pedido, los comentarios y las inferencias resueltas.
 - **Worktree.** Se crea con el issue (con un pedido en texto, al terminar `disambiguation`) y sale de `origin/main` después de un `fetch`, en `<repo>-worktrees/omi-<N>` con la rama `omi/<N>-<slug>`. Si el repo principal tiene
@@ -357,7 +358,7 @@ para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual
   conflictos, permisos) pausan con el motivo. Un merge hecho en GitHub cuenta, y un PR cerrado sin merge termina el flujo. Antes de tocar GitHub mira el
   PR: un corte no mergea dos veces. El flujo termina con el merge.
 - **Perillas.** Con `"auto": false`, OMI pregunta antes del step: **Sí** o **No**, que pausa; antes de `implementation` suma **Sí, con una indicación** (para el step), y antes de abrir y de mergear el PR no. **Esc** pausa en cualquier pregunta. No pregunta si
-  ya tiene tu sí: el `/omi-flow` que arranca el flujo es el sí al primer step que pediría confirmación (no `disambiguation`, que no tiene perilla, ni `triage` con `auto: true`), y el que retoma un step pausado en su pregunta es el sí a esa pregunta.
+  ya tiene tu sí: el `/omi-flow` que arranca el flujo es el sí al primer step que pediría confirmación (no `disambiguation`, que no tiene perilla, ni `triage` con `auto: true`; con «con plan», lo usa `plan` y `implementation` pregunta «¿Implemento este plan?»), y el que retoma un step pausado en su pregunta es el sí a esa pregunta.
   El sí queda guardado. Con `auto_review: false`, `pr` pregunta antes de cada revisión (**Sí** o **No**, que sigue a `merge` sin revisar; para pausar ahí, **Esc**); con
   `auto_fix: false`, antes de cada corrección (**Sí**, **Sí, con una indicación** o **No**, que pausa). Todo fallo pausa con el motivo; `/omi-flow` reintenta ese step. Con el flujo
   pausado el chat es libre, sobre el worktree.
@@ -365,13 +366,17 @@ para empezar un flujo. Corre sólo con `/omi-flow`, inline, en la sesión actual
   · 0:42»). No se escribe en el chat ni se abren otras vistas. **Esc** pausa el flujo y **c** deja una indicación, que va en el cuerpo del PR.
 - **Estado.** Vive en `<git-common-dir>/omi/flow/<N>.json`, con lock. Cerrar OMI no pierde nada: `/omi-flow #N` sigue donde estaba.
 - **`.omi/flow.json`.** Dice qué steps corren y con qué perillas; se lee de `origin/main`, fijado al arrancar. Sin archivo vale el default, que pide
-  confirmación en todo. Los steps que todavía no existen (`triage`, `plan`, `ship` y los propios) se saltean con un aviso. El de este repo:
+  confirmación en todo. Los steps que todavía no existen (`ship` y los propios) se saltean con un aviso. El de este repo:
 
 ```json
 {
   "version": 1,
   "steps": [
     { "id": "disambiguation" },
+    { "id": "triage", "settings": { "auto": true } },
+    { "id": "plan",
+      "settings": { "auto": true, "auto_review": true, "auto_fix": true, "max_rounds": 2 },
+      "lenses": [{ "id": "refuter" }, { "id": "consistency" }, { "id": "completeness" }, { "id": "security" }] },
     { "id": "implementation",
       "settings": { "auto": false, "setup": ["npm ci"], "gates": ["npm run typecheck", "npm test"], "max_attempts": 3 } },
     { "id": "pr",

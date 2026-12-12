@@ -303,9 +303,9 @@ test("flow_fase4: el sí del arranque: con triage en auto true, implementation n
 
 test("flow_fase4: con el .omi/flow.json de este repo, triage no pregunta y /omi-flow #N sigue implementando sin preguntar", async (t) => {
 	const own = JSON.parse(await readFile(new URL("../.omi/flow.json", import.meta.url), "utf8")) as { steps: { id: string; settings?: Record<string, unknown> }[] };
-	assert.deepEqual(own.steps.slice(0, 3).map((step) => step.id), ["disambiguation", "triage", "implementation"], "triage va después de disambiguation");
+	assert.deepEqual(own.steps.slice(0, 4).map((step) => step.id), ["disambiguation", "triage", "plan", "implementation"], "triage va después de disambiguation, y plan (Fase 5) antes de implementation");
 	assert.deepEqual(own.steps[1], { id: "triage", settings: { auto: true } });
-	const implementation = own.steps[2]!;
+	const implementation = own.steps[3]!;
 	assert.equal(implementation.settings!.auto, false, "implementation sigue pidiendo confirmación: arrancar es ese sí");
 	// Los comandos del repo (npm ci, typecheck y test) no corren en el repo de prueba.
 	implementation.settings = { ...implementation.settings, setup: [], gates: [GATE] };
@@ -313,7 +313,9 @@ test("flow_fase4: con el .omi/flow.json de este repo, triage no pregunta y /omi-
 	await drive(f).command("#42");
 	await started(f);
 	assert.equal(f.selects.length, 0, "ni el triage ni implementation preguntan");
-	assert.deepEqual((await readFlowState(gitDir(f), 42))!.skipped, [], "triage corrió y nada se salteó");
+	const state = (await readFlowState(gitDir(f), 42))!;
+	assert.deepEqual(state.skipped.map((s) => s.step), ["plan"], "triage corrió y dijo sin plan: sólo plan se salteó");
+	assert.equal(state.plan, undefined);
 });
 
 test("flow_fase4: con triage en auto false, No pausa; retomar con /omi-flow es el sí a esa pregunta y no vuelve a correr el triage", async (t) => {
@@ -335,15 +337,16 @@ test("flow_fase4: con triage en auto false, No pausa; retomar con /omi-flow es e
 	assert.match(f.world.issues.get(42)!.body, /### Triage\n\*\*Con plan\*\* · toca varias capas/);
 });
 
-test("flow_fase4: con «con plan», plan se saltea como hoy y queda anotado", async (t) => {
+test("flow_fase4: con «sin plan», plan se saltea y queda anotado con lo que dijo el triage", async (t) => {
 	const f = await flowFixture(t, { flow: { ...flow(), steps: [{ id: "disambiguation" }, { id: "triage", settings: { auto: true } }, { id: "plan", settings: { auto: true } }, ...flow().steps.slice(2)] } });
-	f.world.intake = replies(inferences(), { plan: true, reason: "cambia un contrato que otros usan" });
+	f.world.intake = replies(inferences(), { plan: false, reason: "es un cambio chico y acotado" });
 	const d = drive(f);
 	await d.command("#42");
 	await started(f);
 	const state = (await d.state())!;
 	assert.deepEqual(state.skipped.map((s) => s.step), ["plan"]);
-	assert.match(state.skipped[0]!.reason, /plan llega en la Fase 5 de OMI Flow \(el triage dijo con plan: cambia un contrato que otros usan\)/);
+	assert.equal(state.skipped[0]!.reason, "el triage dijo sin plan: es un cambio chico y acotado");
+	assert.equal(state.plan, undefined);
 });
 
 test("flow_fase4: un pedido sin nada bajo el umbral no pregunta nada y anota en la sección lo que decidió OMI", async (t) => {

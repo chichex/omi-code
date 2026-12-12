@@ -44,7 +44,8 @@ async function choose(session: FlowSession, ctx: ExtensionContext, step: string,
 		if (choice === YES) return "yes";
 		if (choice === NO && question.optional) return "skip";
 		if (choice === YES_WITH_NOTE) {
-			const typed = await ctx.ui.input(step === "pr" ? "Tu indicación para el Implementador (la recibe en la corrección)" : "Tu indicación para el step (también va en el cuerpo del PR)", "Ej.: sí, pero sin tocar la API", { signal });
+			const where = step === "pr" ? "Tu indicación para el Implementador (la recibe en la corrección)" : step === "plan" ? "Tu indicación para el Planificador (la recibe con el plan)" : "Tu indicación para el step (también va en el cuerpo del PR)";
+			const typed = await ctx.ui.input(where, "Ej.: sí, pero sin tocar la API", { signal });
 			signal.throwIfAborted();
 			// Esc en el campo (undefined) es cerrar la pregunta: pausa. Una indicación vacía vuelve a las opciones.
 			if (typed === undefined) { await session.pause(ctx, CLOSED_QUESTION); return "stop"; }

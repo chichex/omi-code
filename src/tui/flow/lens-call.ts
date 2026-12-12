@@ -29,9 +29,9 @@ export type VerifierResult = ({ ok: true } & Said) | { ok: false; reason: string
 
 /** El modelo de la fila `pr · <lens>` del perfil (`pr · verificador` para el verificador); si está vacía, el del Orquestador (su celda,
  * o el modelo del chat). Uno que no está o no tiene autenticación tira: frena la revisión, salvo el del verificador, que la ronda
- * sigue sin verificar. */
-export const lensModel = (ctx: Pick<ExtensionContext, "model" | "modelRegistry" | "thinkingLevel">, profile: ModelProfile | null, lens: string): LensModel =>
-	rowModel(ctx, profile, { key: `pr.${lens}`, label: `pr · ${lens}` });
+ * sigue sin verificar. `step`: de qué step es la revisión: `plan` (#177) usa las filas `plan · <lens>`. */
+export const lensModel = (ctx: Pick<ExtensionContext, "model" | "modelRegistry" | "thinkingLevel">, profile: ModelProfile | null, lens: string, step: "pr" | "plan" = "pr"): LensModel =>
+	rowModel(ctx, profile, { key: `${step}.${lens}`, label: `${step} · ${lens}` });
 
 /** Lo mismo para cualquier fila de Perfiles (la Exploración de `disambiguation`, por ejemplo). Sin fila (`undefined`), el del Orquestador: lo que usan las
  * inferencias y el triage. */
@@ -140,10 +140,11 @@ async function attempts<T>(ctx: Pick<ExtensionContext, "modelRegistry">, call: C
  * reintentos y tope de tools que un lente. Devuelve lo que `parse` leyó o por qué no hubo resultado. Un corte del flujo tira. */
 export const callModel = <T>(ctx: Pick<ExtensionContext, "modelRegistry">, call: Call<T>, signal: AbortSignal, policy: LensPolicy): Promise<Done<T>> => attempts(ctx, call, signal, policy);
 
-/** Llama al lente hasta `policy.attempts` veces. Devuelve sus hallazgos o por qué no hubo resultado. Un corte del flujo tira. */
-export async function callLens(ctx: Pick<ExtensionContext, "modelRegistry">, call: { lens: string; model: LensModel; system: string; user: string; tools?: ToolKit | undefined }, signal: AbortSignal, policy: LensPolicy): Promise<LensResult> {
+/** Llama al lente hasta `policy.attempts` veces. Devuelve sus hallazgos o por qué no hubo resultado. Un corte del flujo tira. `plan`: revisa un plan (#177), y sus hallazgos se ubican
+ * con el paso o la sección (`at`) en vez de un archivo y una línea. */
+export async function callLens(ctx: Pick<ExtensionContext, "modelRegistry">, call: { lens: string; model: LensModel; system: string; user: string; tools?: ToolKit | undefined; plan?: boolean }, signal: AbortSignal, policy: LensPolicy): Promise<LensResult> {
 	const done = await attempts<RawFinding[]>(ctx, { model: call.model, system: call.system, user: call.user, tools: call.tools, parse: (raw) => {
-		const reply = parseLensReply(raw, call.lens);
+		const reply = parseLensReply(raw, call.lens, call.plan === true);
 		return reply.ok ? { ok: true, value: reply.findings } : reply;
 	} }, signal, policy);
 	return done.ok ? { ok: true, findings: done.value } : done;

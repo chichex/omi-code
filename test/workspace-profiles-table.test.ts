@@ -18,7 +18,7 @@ const catalog: ProfileCatalog = { version: 1, defaultProfile: "Rápido", profile
 const empty: ProfileCatalog = { version: 1, defaultProfile: null, profiles: [] };
 
 /** Filas de ejemplo: la tabla muestra las que le pasan. Siete, para recorrer la grilla de punta a punta. */
-const ROWS: readonly ProfileRowDef[] = [ORCHESTRATOR_ROW, ...([["smoke", "Clasificar"], ["explore", "Explorar"], ["plan", "Planificar"], ["implement", "Implementar"], ["verify", "Verificar"], ["reviewLocal", "Review local"]] as const).map(([key, label]) => ({ key, label }))];
+const ROWS: readonly ProfileRowDef[] = [ORCHESTRATOR_ROW, ...([["smoke", "Clasificar"], ["explore", "Explorar"], ["design", "Planificar"], ["implement", "Implementar"], ["verify", "Verificar"], ["reviewLocal", "Review local"]] as const).map(([key, label]) => ({ key, label }))];
 function table(initial: ProfileCatalog = catalog, session: string | null = null, models: Model<Api>[] = [sonnet, haiku, bridge], size = { rows: 40 }, choices?: Model<Api>[], profileRows: readonly ProfileRowDef[] = ROWS) {
 	const results: ProfilesTableResult[] = []; let redraws = 0;
 	const theme = getThemeByName("dark")!;
@@ -69,7 +69,7 @@ test("tabla de perfiles: Enter abre el selector, que deja modelo y effort en la 
 	press(KEY.enter, KEY.esc); assert.equal(cursor(screen()), "haiku-5-5 · medium"); assert.equal(results.length, 0);
 	press(KEY.save);
 	assert.equal(results.length, 1); assert.equal(results[0]!.status, "saved");
-	assert.deepEqual(results[0]!.catalog.profiles[1], { name: "Cuidadoso", models: { plan: { provider: "anthropic", id: "claude-haiku-5-5", thinking: "medium" } } });
+	assert.deepEqual(results[0]!.catalog.profiles[1], { name: "Cuidadoso", models: { design: { provider: "anthropic", id: "claude-haiku-5-5", thinking: "medium" } } });
 	assert.deepEqual(catalog.profiles[1], { name: "Cuidadoso", models: {} }, "el borrador no muta el catálogo recibido");
 	assert.deepEqual(results[0]!.favorites, ["anthropic/claude-haiku-5-5"], "los favoritos del selector vuelven con el resultado");
 	press(KEY.save, KEY.esc, "n"); assert.equal(results.length, 1, "una tabla cerrada no responde más");

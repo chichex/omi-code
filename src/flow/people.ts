@@ -150,21 +150,24 @@ export async function issueEdit(g: GitHub, root: string, repo: string, issue: nu
  * guardó el estado), cuenta también una edición del pedido por fuera de la sección de OMI.
  * `handled`: las `key` que ya entraron en una ronda o que el verificador clasificó como que no piden nada. Lo que devuelve todavía no
  * está clasificado (menos lo que `asksNothing` ya deja afuera). */
-export async function peopleComments(g: GitHub, root: string, repo: string, scope: { pr: number; issue?: { number: number; since: string; request?: string }; handled: readonly string[] }): Promise<Person[]> {
+export async function peopleComments(g: GitHub, root: string, repo: string, scope: { pr?: number; issue?: { number: number; since: string; request?: string }; handled: readonly string[] }): Promise<Person[]> {
 	const seen = new Set(scope.handled), candidates: Person[] = [];
 	const take = (kind: Person["kind"], comment: RemoteComment, extra: Pick<Person, "path" | "line" | "thread" | "parent" | "parentCut"> = {}) => {
 		const person = candidateOf(kind, comment, seen, extra);
 		if (person) candidates.push(person);
 	};
-	for (const comment of await issueComments(g, root, repo, scope.pr)) take("pr", comment);
-	// Una respuesta en un hilo se entiende con lo que responde, también si lo escribió una app: el comentario raíz es el de `thread`.
-	const lines = await lineComments(g, root, repo, scope.pr), roots = new Map(lines.map((comment) => [comment.id, comment]));
-	for (const comment of lines) {
-		const root = comment.thread === comment.id ? undefined : roots.get(comment.thread), parent = root?.body.trim();
-		// Si la raíz vino cortada, lo que responde no se ve entero: la respuesta entra sin clasificar.
-		take("line", comment, { path: comment.path, ...(comment.line ? { line: comment.line } : {}), thread: comment.thread, ...(parent ? { parent: redact(parent) } : {}), ...(root?.cut ? { parentCut: true as const } : {}) });
+	// Sin PR (las rondas de `plan`, #177) sólo cuentan los comentarios del issue y las ediciones de su pedido.
+	if (scope.pr !== undefined) {
+		for (const comment of await issueComments(g, root, repo, scope.pr)) take("pr", comment);
+		// Una respuesta en un hilo se entiende con lo que responde, también si lo escribió una app: el comentario raíz es el de `thread`.
+		const lines = await lineComments(g, root, repo, scope.pr), roots = new Map(lines.map((comment) => [comment.id, comment]));
+		for (const comment of lines) {
+			const parentRoot = comment.thread === comment.id ? undefined : roots.get(comment.thread), parent = parentRoot?.body.trim();
+			// Si la raíz vino cortada, lo que responde no se ve entero: la respuesta entra sin clasificar.
+			take("line", comment, { path: comment.path, ...(comment.line ? { line: comment.line } : {}), thread: comment.thread, ...(parent ? { parent: redact(parent) } : {}), ...(parentRoot?.cut ? { parentCut: true as const } : {}) });
+		}
+		for (const comment of await reviewBodies(g, root, repo, scope.pr)) take("review", comment);
 	}
-	for (const comment of await reviewBodies(g, root, repo, scope.pr)) take("review", comment);
 	if (scope.issue) {
 		const since = Date.parse(scope.issue.since);
 		for (const comment of await issueComments(g, root, repo, scope.issue.number)) if (comment.at && Date.parse(comment.at) >= since) take("issue", comment);

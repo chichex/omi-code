@@ -54,8 +54,14 @@ export function safePath(path: unknown): string | undefined {
 	if (typeof path !== "string" || !path || path.length > 4096 || path.startsWith("/") || path.includes("\\") || /[\x00-\x1f\x7f]/.test(path)) return undefined;
 	return path.split("/").some((part) => part === "" || part === "." || part === "..") ? undefined : path;
 }
-/** Ej.: «src/a.ts:12»; sin línea, sólo el archivo; sin archivo, undefined. */
-export const where = (finding: Pick<Finding, "path" | "line">): string | undefined => finding.path ? (finding.line ? `${finding.path}:${finding.line}` : finding.path) : undefined;
+/** Ej.: «src/a.ts:12»; sin línea, sólo el archivo; sin archivo, undefined. Un hallazgo de `plan` se ubica con su paso o sección (`at`): «Paso 3». */
+export const where = (finding: Pick<Finding, "path" | "line" | "at">): string | undefined => finding.at ? finding.at : finding.path ? (finding.line ? `${finding.path}:${finding.line}` : finding.path) : undefined;
+/** El paso o la sección del plan que dice un modelo («Paso 3», «Tests»), en una línea, sin controles y con los secretos tapados. Lo que no es un texto, o queda vacío, no es una ubicación. */
+export function placeOf(value: unknown): string | undefined {
+	if (typeof value !== "string") return undefined;
+	const place = redact(value.replace(/[\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim()).slice(0, 80).trim();
+	return place || undefined;
+}
 
 // Literales escritos: un `map` sobre las severidades pierde el tipo estático de la unión.
 const SeverityType = Type.Union([Type.Literal("critical"), Type.Literal("high"), Type.Literal("medium"), Type.Literal("low"), Type.Literal("unknown")]);
@@ -83,8 +89,9 @@ export function jsonOf(raw: string): unknown {
 	}
 	return undefined;
 }
-/** Lee la respuesta de un lente. Una que no es JSON o no cumple el formato no vale: el lente se reintenta. */
-export function parseLensReply(raw: string, lens: string): LensReply {
+/** Lee la respuesta de un lente. Una que no es JSON o no cumple el formato no vale: el lente se reintenta. Con `plan`, un hallazgo se ubica con `at` (el paso o la sección
+ * del plan) en vez de `path` y `line`. */
+export function parseLensReply(raw: string, lens: string, plan = false): LensReply {
 	const body = jsonOf(raw);
 	if (body === undefined) return { ok: false, reason: "la respuesta no es un JSON" };
 	const list = typeof body === "object" && body !== null ? (body as { findings?: unknown }).findings : undefined;
@@ -93,6 +100,7 @@ export function parseLensReply(raw: string, lens: string): LensReply {
 	// Si ninguno cumple, la respuesta no sirve y el lente se reintenta.
 	if (list.length && !valid.length) return { ok: false, reason: "la respuesta no cumple el formato de hallazgos" };
 	return { ok: true, findings: valid.slice(0, MAX_FROM_LENS).map((item) => {
+		if (plan) { const at = placeOf(item.at); return { source: lens, severity: item.severity, text: redact(item.text).slice(0, 4000), ...(at ? { at } : {}) }; }
 		const path = safePath(item.path), line = item.line;
 		return { source: lens, severity: item.severity, text: redact(item.text).slice(0, 4000), ...(path ? { path, ...(typeof line === "number" && Number.isSafeInteger(line) && line >= 1 ? { line } : {}) } : {}) };
 	}) };

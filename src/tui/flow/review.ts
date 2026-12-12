@@ -5,6 +5,9 @@
 // revisar y anotar → `merge`. Si una revisión no deja nada que corregir, `pr` termina.
 // El estado es la verdad: cada parte de la ronda (revisar, comentar, corregir, empujar, responder) queda guardada, y `/omi-flow`
 // sigue en la que estaba sin repetir lo ya publicado: antes de publicar, OMI busca su marcador en GitHub.
+// Las rondas de `plan` (#177, plan.ts) usan lo mismo que no es del diff, el push ni el PR: el verificador (`verifyRound`), la clasificación de comentarios (`classifyComments`), el tope
+// de llamadas a la vez (`pooled`), los comentarios de OMI con su marcador (`ownComment`) y cada hallazgo de una persona (`asFinding`). Con `run.step.id === "plan"`, el verificador usa
+// las filas `plan · <lens>` y sus prompts para un plan.
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { DEFAULTS, type FlowStep } from "../../flow/config.ts";
 import { intakeMaterial } from "../../flow/disambiguation.ts";
@@ -13,6 +16,7 @@ import { assertBranch, headOf, pushBranch, readCommitDiff, remoteHead } from "..
 import { editBody, issueComments, lineComments, postComment, replyInThread, resolveThread, unreachable, viewer, type RemoteComment } from "../../flow/github-comments.ts";
 import { readPull } from "../../flow/github.ts";
 import { classifierSystem, classifierUser, cutMarked, LENS_MAX_PARTS, lensParts, lensSystem, lensUser, readableByVerifier, verifierDiff, verifierSystem, verifierUser } from "../../flow/lenses.ts";
+import { planContextOf } from "../../flow/plan.ts";
 import { classesOf, commentUrl, markHandled, peopleComments, sortByClass, type CommentClass, type Person } from "../../flow/people.ts";
 import { pullRequestBody } from "../../flow/pr-body.ts";
 import { hasMarker, REPLY_MARKER, replyBody, ROUND_MARKER, roundComment } from "../../flow/review-comment.ts";
@@ -48,7 +52,7 @@ export const ownComment = (comments: readonly RemoteComment[], marker: string, m
 	comments.find((comment) => hasMarker(comment.body, marker) && (me === undefined || comment.author === me));
 /** OMI puede editar ese comentario: sabe quién es (`me`) y es suyo. Sin identidad comprobable no se edita ninguno con marcador. */
 export const ownedBy = (comment: RemoteComment | undefined, me: string | undefined): comment is RemoteComment => comment !== undefined && me !== undefined && comment.author === me;
-const published = (comments: readonly RemoteComment[], marker: string, me: string | undefined) => ownComment(comments, marker, me) !== undefined;
+export const published = (comments: readonly RemoteComment[], marker: string, me: string | undefined) => ownComment(comments, marker, me) !== undefined;
 const finish = (run: Run) => run.session.save((s) => moveOn(s, run.session.config(s)));
 /** Los lentes de OMI de `pr`; los propios `.sh` y `.md` llegan en la Fase 6 (los de workflow, ver `workflowLenses`, ya corren). */
 export const omiLenses = (step: FlowStep): string[] => step.lenses.filter((lens) => lens.kind === "omi").map((lens) => lens.id);
@@ -60,9 +64,9 @@ export const maxRounds = (step: FlowStep) => step.settings.max_rounds ?? DEFAULT
 /** Lecturas del PR antes de decir que su HEAD no es el revisado: justo después de un push, GitHub puede mostrar todavía el anterior. */
 const HEAD_READS = 3;
 /** Cuántas llamadas de lentes corren a la vez: un diff por partes y varios lentes no tiran de golpe decenas de pedidos al proveedor. */
-const LENS_CALLS_AT_ONCE = 4;
+export const LENS_CALLS_AT_ONCE = 4;
 /** Como Promise.all sobre `items`, pero con a lo sumo `limit` en vuelo; los resultados salen en el orden de `items`. */
-async function pooled<T, R>(items: readonly T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
+export async function pooled<T, R>(items: readonly T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
 	const results: R[] = [];
 	let next = 0;
 	await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
@@ -158,13 +162,13 @@ export const asFinding = (person: Person, id: string): Finding => {
 /** Cuántos comentarios de personas entran en una llamada de clasificación y, como mucho, en la lectura de una ronda: el estado tiene un tope de hallazgos. */
 export const LOT = 50;
 
-/** Resuelve el modelo de la fila `pr · verificador` y corre `call`. Cualquier fallo (un modelo que no está o no tiene autenticación, el
+/** Resuelve el modelo de la fila `pr · verificador` (`plan · verificador`, en `plan`) y corre `call`. Cualquier fallo (un modelo que no está o no tiene autenticación, el
  * proveedor, el plazo, una respuesta cortada o sin ningún ítem que corresponda a lo que recibió) vuelve como `reason`; sólo un corte del
  * flujo tira. */
 async function withVerifier(run: Run, profile: ModelProfile | null, status: { label: string; detail: string }, call: (model: LensModel) => Promise<VerifierResult>): Promise<VerifierResult> {
 	const { session, ctx, signal } = run;
 	try {
-		const model = lensModel(ctx, profile, VERIFIER);
+		const model = lensModel(ctx, profile, VERIFIER, run.step.id === "plan" ? "plan" : "pr");
 		session.working(ctx, status.label, status.detail);
 		return await call(model);
 	} catch (error) {
@@ -207,9 +211,9 @@ export async function classifyComments(run: Run, people: readonly Person[]): Pro
 	if (!send.length) return { classes: cached };
 	try {
 		const { profile } = resolveSessionProfile(await session.profiles.readCatalog(), sessionProfileName(ctx));
-		const many = send.length === 1 ? "el comentario" : `los ${send.length} comentarios`;
-		const result = await withVerifier(run, profile, { label: `clasificando ${many} de personas`, detail: `clasifico ${many} de personas del PR #${state.pr?.number ?? "?"}.` },
-			(model) => callVerifier(ctx, { model, system: classifierSystem(), user: classifierUser(send), known: new Set() }, signal, session.lens));
+		const many = send.length === 1 ? "el comentario" : `los ${send.length} comentarios`, planning = run.step.id === "plan";
+		const result = await withVerifier(run, profile, { label: `clasificando ${many} de personas`, detail: `clasifico ${many} de personas ${planning ? `del issue #${state.issue.number}` : `del PR #${state.pr?.number ?? "?"}`}.` },
+			(model) => callVerifier(ctx, { model, system: classifierSystem(planning), user: classifierUser(send), known: new Set() }, signal, session.lens));
 		if (!result.ok) return failedClassifying(run, cached, send, result.reason);
 		const classes = new Map([...cached, ...classesOf(send, result.classes ?? [])]);
 		noteUnclassified(run, send, classes);
@@ -226,14 +230,17 @@ function failedClassifying(run: Run, cached: Map<string, CommentClass>, send: re
 
 /** Lo que deja el verificador en una ronda: los hallazgos de los lentes ya depurados, lo que descartó y la clase que le dio a cada
  * comentario de una persona (por su `key`; sin clase, el comentario entra). */
-interface Verified { findings: Finding[]; discarded: Discarded[]; classes: ReadonlyMap<string, CommentClass>; unverified?: string }
+export interface Verified { findings: Finding[]; discarded: Discarded[]; classes: ReadonlyMap<string, CommentClass>; unverified?: string }
+
+/** Lo que cambia al verificar un PR o un plan: de qué es la ronda en el aviso del panel (`where`, ej.: «del PR #7»), el prompt del sistema y lo que recibe, dados los comentarios de personas que clasifica. */
+export interface VerifyInput { where: string; system: string; user: (comments: readonly Person[]) => string }
 
 /** El verificador junta los repetidos de los lentes, revisa la severidad de cada uno y descarta lo que el material contradice (#150), y en
  * la misma llamada clasifica los comentarios de personas que van a entrar en la ronda (#151). Sin hallazgos de los lentes, los comentarios
  * van en una llamada que sólo los clasifica; sin ninguno de los dos no hay nada que verificar. Cualquier fallo del verificador deja la ronda
  * con los hallazgos como los dieron los lentes y los comentarios sin clasificar (entran todos), y lo dice: nunca la frena. Sólo un corte del
- * flujo tira. */
-async function verify(run: Run, round: Round, found: Finding[], people: readonly Person[], parts: readonly string[], profile: ModelProfile | null, tools: ToolKit): Promise<Verified> {
+ * flujo tira. Es lo mismo para una ronda de `pr` y una de `plan`: `input` dice qué se le manda. */
+export async function verifyRound(run: Run, number: number, found: Finding[], people: readonly Person[], input: VerifyInput, profile: ModelProfile | null, tools: ToolKit): Promise<Verified> {
 	const { session, ctx, signal } = run, state = session.current();
 	if (!found.length) {
 		const done = await classifyComments(run, people);
@@ -241,9 +248,8 @@ async function verify(run: Run, round: Round, found: Finding[], people: readonly
 	}
 	const { cached, send } = toClassify(state, people), same: Verified = { findings: found, discarded: [], classes: cached };
 	const items = `${found.length === 1 ? "el hallazgo" : `los ${found.length} hallazgos`} de los lentes${send.length ? ` y ${send.length === 1 ? "el comentario" : `los ${send.length} comentarios`} de personas` : ""}`;
-	const { diff, shown } = verifierDiff(parts);
-	const result = await withVerifier(run, profile, { label: `verificando ${items}`, detail: `verifico ${items} del PR #${state.pr?.number ?? "?"} (ronda ${round.number} de ${run.max}).` },
-		(model) => callVerifier(ctx, { model, system: verifierSystem(), user: verifierUser({ issue: state.issue, material: intakeMaterial(state), indications: state.indications, base: state.base.commit, commit: round.commit, findings: found, comments: send, diff, shown, total: parts.length }), tools, known: new Set(found.map((finding) => finding.id)) }, signal, session.lens));
+	const result = await withVerifier(run, profile, { label: `verificando ${items}`, detail: `verifico ${items} ${input.where} (ronda ${number} de ${run.max}).` },
+		(model) => callVerifier(ctx, { model, system: input.system, user: input.user(send), tools, known: new Set(found.map((finding) => finding.id)) }, signal, session.lens));
 	if (!result.ok) {
 		ctx.ui.notify(`Flujo #${state.issue.number} · el verificador no dio resultado: ${result.reason}. La ronda sigue con los hallazgos sin verificar${send.length ? " y los comentarios sin clasificar: entran todos" : ""}.`, "warning");
 		return { ...same, unverified: result.reason.slice(0, 500) };
@@ -251,6 +257,15 @@ async function verify(run: Run, round: Round, found: Finding[], people: readonly
 	const verdict = applyVerdict(found, result), classes = new Map([...cached, ...classesOf(send, result.classes ?? [])]);
 	noteUnclassified(run, send, classes);
 	return { findings: numbered(verdict.findings), discarded: verdict.discarded, classes };
+}
+
+/** `verifyRound` para el diff de un PR: lo que recibe es el pedido, el plan vigente, los hallazgos y el diff. */
+async function verify(run: Run, round: Round, found: Finding[], people: readonly Person[], parts: readonly string[], profile: ModelProfile | null, tools: ToolKit): Promise<Verified> {
+	const state = run.session.current(), { diff, shown } = verifierDiff(parts);
+	return verifyRound(run, round.number, found, people, {
+		where: `del PR #${state.pr?.number ?? "?"}`, system: verifierSystem(),
+		user: (comments) => verifierUser({ issue: state.issue, material: intakeMaterial(state), indications: state.indications, plan: planContextOf(state), base: state.base.commit, commit: round.commit, findings: found, comments, diff, shown, total: parts.length }),
+	}, profile, tools);
 }
 
 /** Cada lente revisa el diff del commit, el verificador depura sus hallazgos y las personas con escritura aportan sus comentarios:
@@ -274,7 +289,7 @@ async function review(run: Run, round: Round): Promise<boolean> {
 	// Si los lentes de OMI cortan la ronda (un corte del flujo), el que espera no queda como un rechazo sin atender.
 	waiting.catch(() => {});
 	const results = await pooled(calls, LENS_CALLS_AT_ONCE, async ({ lens, model, part, index }) => ({
-		lens, index, result: await callLens(ctx, { lens, model, system: lensSystem(lens), user: lensUser({ issue: state.issue, material: intakeMaterial(state), indications: state.indications, base: state.base.commit, commit: round.commit, part, index, total: all.length }), tools }, signal, session.lens),
+		lens, index, result: await callLens(ctx, { lens, model, system: lensSystem(lens), user: lensUser({ issue: state.issue, material: intakeMaterial(state), indications: state.indications, plan: planContextOf(state), base: state.base.commit, commit: round.commit, part, index, total: all.length }), tools }, signal, session.lens),
 	}));
 	const flows = await waiting;
 	// Sin un solo resultado (de un lente de OMI o de workflow) no hubo revisión: seguir a merge sería mergear algo que ningún lente leyó.
