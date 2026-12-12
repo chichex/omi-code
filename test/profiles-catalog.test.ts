@@ -87,6 +87,15 @@ test("Planificar del harness viejo pasa a Planificador y Verificar a todas las f
 	assert.equal(read(moved)["plan.quality"], undefined, "vaciar una fila no la vuelve a llenar: la vieja ya no está");
 });
 
+test("un perfil válido con muchas filas sigue siendo válido después de migrar: Verificar y Review local se copian a varias filas y el resultado se puede guardar y volver a leer", () => {
+	// 60 filas propias más `verify` y `reviewLocal`: antes de migrar son 62 (válido); migradas, 60 + 7 + 5 = 72, que se escriben y se leen de nuevo.
+	const own = Object.fromEntries(Array.from({ length: 60 }, (_, index) => [`extra_${index}`, fast]));
+	const parse = (models: ModelProfile["models"]) => parseProfileCatalog({ version: 1, defaultProfile: null, profiles: [{ name: "P", models }] });
+	const migrated = parse({ ...own, verify: deep, reviewLocal: fast });
+	assert.equal(Object.keys(migrated.profiles[0]!.models).length, 72);
+	assert.deepEqual(parseProfileCatalog(JSON.parse(JSON.stringify(migrated))), migrated, "lo que se escribió migrado se vuelve a leer");
+});
+
 test("persiste el catálogo con permisos privados, en el directorio de siempre", async t => {
 	const agent = await fixture(t);
 	const store = modelProfileStore(agent);

@@ -272,7 +272,7 @@ async function openPullRequest(session: FlowSession, ctx: ExtensionContext, step
 	let state = session.current();
 	const commit = state.commit;
 	if (!commit) { await session.pause(ctx, "No hay un commit de implementation para publicar"); return false; }
-	const told = state.indications.filter((i) => i.step === "implementation").length;
+	const told = state.indications.filter((i) => i.step === "implementation" || i.step === "plan").length;
 	const mentions = told ? `\nEl cuerpo incluye ${told === 1 ? "tu indicación" : `tus ${told} indicaciones`}.` : "";
 	if (ask && !await confirm(session, ctx, "pr", `PR draft · issue #${state.issue.number}\nGates en verde · ${commit.sha.slice(0, 7)} ${terminalSafe(commit.message)}${mentions}\n¿Abro el PR draft?`, {}, signal)) return false;
 	session.working(ctx, "publicando el PR draft", "publico la rama y abro el PR draft.");

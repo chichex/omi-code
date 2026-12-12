@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { OMI_LENSES, type FlowStep } from "../src/flow/config.ts";
-import { PLAN_INSTRUCTIONS, planContext, planLensSystem, planVerifierSystem } from "../src/flow/lenses.ts";
-import { parsePlanReply, planMarkdown, PLAN_MAX } from "../src/flow/plan.ts";
+import { PLAN_INSTRUCTIONS, planContext, planLensSystem, planVerifierSystem, requestFence } from "../src/flow/lenses.ts";
+import { parsePlanReply, planContextOf, planMarkdown, PLAN_MAX } from "../src/flow/plan.ts";
 import { PLAN_MARKER, PLAN_ROUND_MARKER } from "../src/flow/review-comment.ts";
 import { stepRun } from "../src/flow/steps.ts";
 import { PLAN_VERIFIER_REPLY_FORMAT } from "../src/flow/verifier.ts";
@@ -60,6 +60,10 @@ const planner = (f: Fixture) => f.world.lensCalls.filter((call) => call.lens ===
 /** Los comentarios de OMI y de personas del issue 42, en orden, y sus marcadores. */
 const comments = (f: Fixture) => f.world.comments.filter((c) => c.kind === "issue" && c.number === 42);
 const markers = (f: Fixture) => comments(f).map((c) => c.body.split("\n", 1)[0]);
+/** Un comentario sin su marcador (la primera línea). */
+const rest = (body: string) => body.slice(body.indexOf("\n") + 1);
+/** Los marcadores de los comentarios de plan de este flujo: llevan su id, para no confundirlos con los de otra ejecución. */
+const marks = async (f: Fixture) => { const { id } = (await drive(f).state())!; return { plan: (n: number) => PLAN_MARKER(id, n), round: (n: number) => PLAN_ROUND_MARKER(id, n) }; };
 const started = (f: Fixture, count = 1) => until(() => f.sent.length === count, "el arranque del Implementador", 30000, async () => `${JSON.stringify({ avisos: f.notes.slice(-6).map((n) => n.message.slice(0, 300)) })}\n${await drive(f).diagnose()}`);
 const body = (f: Fixture) => f.world.issues.get(42)!.body;
 
@@ -86,8 +90,10 @@ test("flow_fase5: con «con plan», plan corre: el Planificador lee el repo en l
 	assert.ok(body(f).startsWith("El valor tiene que ser 2.\n\n<!-- omi-flow:section -->"));
 	assert.match(body(f), /### Triage\n\*\*Con plan\*\* · toca varias capas\n\n### Plan v1 · 1 paso\n\n\*\*Pasos\*\*\n1\. `value\.txt`: Dejar el valor en 2\.\n\n\*\*Tests\*\*\n- `test\/value\.test\.ts`: value\.txt vale 2\.\n\n\*\*Decisiones\*\*\n- Sin dependencias nuevas: no hacen falta\.\n<!-- \/omi-flow:section -->/);
 	// El issue recibe «Plan v1 · 1 paso» y el comentario de la ronda de los lentes.
-	assert.deepEqual(markers(f), [PLAN_MARKER(1), PLAN_ROUND_MARKER(1)]);
-	assert.match(comments(f)[0]!.body, /^<!-- omi-flow:plan:1 -->\n### Plan v1 · 1 paso\n\n\*\*Pasos\*\*\n1\. `value\.txt`: Dejar el valor en 2\./);
+	const mk = await marks(f);
+	assert.deepEqual(markers(f), [mk.plan(1), mk.round(1)]);
+	assert.match(mk.plan(1), /^<!-- omi-flow:plan:[0-9a-f]{12}:1 -->$/, "el marcador lleva el id del flujo");
+	assert.match(rest(comments(f)[0]!.body), /^### Plan v1 · 1 paso\n\n\*\*Pasos\*\*\n1\. `value\.txt`: Dejar el valor en 2\./);
 	assert.match(comments(f)[1]!.body, /### Revisión del plan de OMI Flow · ronda 1 de 2\nPlan revisado: `Plan v1`\.\n\nNo hay hallazgos que abran ronda\./);
 	assert.match(comments(f)[1]!.body, /`completeness`: 0 hallazgos/);
 	assert.equal(state.plan!.versions[0]!.comment!.url, `https://github.com/test/repo/issues/42#issuecomment-${comments(f)[0]!.id}`);
@@ -128,9 +134,10 @@ test("flow_fase5: con max_rounds: 2, un hallazgo medium lleva el plan a v2 con s
 	assert.deepEqual(state.plan!.rounds.map((round) => [round.number, round.version, round.stage, round.fixed, round.findings.map((one) => [one.severity, one.at])]), [[1, 1, "done", 2, [["medium", "Paso 1"]]], [2, 2, "done", undefined, [["medium", "Paso 2"]]]]);
 	assert.deepEqual(state.plan!.rounds[0]!.findings[0]!.outcome, { fixed: true, note: "agregué el paso 2 con la lista vacía" });
 	assert.deepEqual(state.plan!.rounds[1]!.findings[0]!.outcome, undefined, "la última revisión sólo anota");
-	assert.deepEqual(markers(f), [PLAN_MARKER(1), PLAN_ROUND_MARKER(1), PLAN_MARKER(2), PLAN_ROUND_MARKER(2)], "cada ronda deja su comentario y cada versión, el suyo");
+	const mk = await marks(f);
+	assert.deepEqual(markers(f), [mk.plan(1), mk.round(1), mk.plan(2), mk.round(2)], "cada ronda deja su comentario y cada versión, el suyo");
 	assert.match(comments(f)[1]!.body, /\*\*1 hallazgo abre ronda\*\*: el Planificador lo corrige\.\n- \*\*medium\*\* · `completeness` · `Paso 1` — No cubre la lista vacía\./);
-	assert.match(comments(f)[2]!.body, /^<!-- omi-flow:plan:2 -->\n### Plan v2 · sumé el caso de lista vacía \(hallazgo de `completeness`\)\n\n\*\*Qué cambió\*\*\n- `completeness`: agregué el paso 2 con la lista vacía\n\n\*\*Plan v2 · 2 pasos\*\*\n\n\*\*Pasos\*\*\n1\. /);
+	assert.match(rest(comments(f)[2]!.body), /^### Plan v2 · sumé el caso de lista vacía \(hallazgo de `completeness`\)\n\n\*\*Qué cambió\*\*\n- `completeness`: agregué el paso 2 con la lista vacía\n\n\*\*Plan v2 · 2 pasos\*\*\n\n\*\*Pasos\*\*\n1\. /);
 	assert.match(comments(f)[3]!.body, /\*\*1 hallazgo queda sin corregir\*\*: es la última revisión del plan y sólo anota: el Implementador recibe el plan como se revisó, con lo que quedó anotado\./);
 	// El cuerpo queda en v2, no en v1.
 	assert.match(body(f), /### Plan v2 · 2 pasos\n\n\*\*Pasos\*\*\n1\. `value\.txt`: Dejar el valor en 2\.\n2\. `test\/value\.test\.ts`: Cubrir la lista vacía\./); assert.doesNotMatch(body(f), /### Plan v1/);
@@ -168,12 +175,13 @@ test("flow_fase5: si el Planificador rechaza todos los hallazgos con su porqué,
 	const state = (await drive(f).state())!;
 	assert.deepEqual([calls.planner, state.plan!.versions.length, state.plan!.rounds.map((round) => [round.number, round.stage, round.fixed])], [2, 1, [[1, "done", undefined]]]);
 	assert.deepEqual(state.plan!.rounds[0]!.findings[0]!.outcome, { fixed: false, note: "el paso 1 ya cubre ese caso" });
-	assert.deepEqual(markers(f), [PLAN_MARKER(1), PLAN_ROUND_MARKER(1)], "sólo el comentario de la ronda: no hay «Plan v2»");
+	const mk = await marks(f);
+	assert.deepEqual(markers(f), [mk.plan(1), mk.round(1)], "sólo el comentario de la ronda: no hay «Plan v2»");
 	assert.match(f.sent[0]!.content, /## Plan vigente \(Plan v1\)[\s\S]*## Notas de la última revisión del plan \(ronda 1\)[\s\S]*"note": "el paso 1 ya cubre ese caso"/);
 });
 
 test("flow_fase5: un comentario del issue de alguien con escritura entra en la ronda, se corrige y se responde «Corregido en Plan v2»; el de alguien sin escritura no cuenta, y pr no lo vuelve a tratar", async (t) => {
-	const f = await flowFixture(t, { flow: flow() });
+	const f = await flowFixture(t, { flow: flow({ prLenses: ["consistency"] }) });
 	f.world.intake = intake(true);
 	f.world.permissions.set("maria", "write"); f.world.permissions.set("ana", "read");
 	const calls = script(f, {
@@ -184,19 +192,32 @@ test("flow_fase5: un comentario del issue de alguien con escritura entra en la r
 		},
 		verifier: () => JSON.stringify({ comments: [{ id: "c1", class: "pide" }] }),
 	});
-	await drive(f).command("#42");
+	const d = drive(f);
+	await d.command("#42");
 	await started(f);
 	assert.deepEqual(errors(f), []);
-	const state = (await drive(f).state())!, round = state.plan!.rounds[0]!;
+	const mk = await marks(f);
+	const state = (await d.state())!, round = state.plan!.rounds[0]!;
 	assert.deepEqual(round.findings.map((one) => [one.source, one.severity, one.comment?.author, one.comment?.key]), [["persona", "medium", "maria", "issue:7001"]], "el de alguien sin escritura no entra");
 	assert.deepEqual([calls.planner, state.plan!.versions.length, state.handled?.includes("issue:7001"), state.handled?.includes("issue:7002")], [2, 2, true, false], "el comentario tratado no vuelve a contar en pr");
 	assert.match(planner(f)[1]!.user, /"from": "comentario de @maria \(del issue\)"[\s\S]*Falta el caso de la lista vacía\./);
 	const reply = comments(f).find((c) => c.body.startsWith("<!-- omi-flow:reply:issue:7001 -->"));
 	assert.ok(reply, markers(f).join("\n"));
 	assert.match(reply!.body, /En respuesta a `@maria`: «Falta el caso de la lista vacía\.»\n\nCorregido en Plan v2\. sumé el paso 2\./);
-	assert.match(comments(f).find((c) => c.body.startsWith(PLAN_MARKER(2)))!.body, /### Plan v2 · sumé la lista vacía que pidió `@maria`\n\n\*\*Qué cambió\*\*\n- `@maria`: sumé el paso 2/);
+	assert.match(comments(f).find((c) => c.body.startsWith((mk.plan(2))))!.body, /### Plan v2 · sumé la lista vacía que pidió `@maria`\n\n\*\*Qué cambió\*\*\n- `@maria`: sumé el paso 2/);
 	assert.ok(!comments(f).some((c) => c.body.startsWith("<!-- omi-flow:reply:issue:7002 -->")), "al que no cuenta, nadie le contesta");
 	assert.equal(state.plan!.rounds[0]!.findings[0]!.replied, true);
+	// Y se completa el flujo: la ronda 1 de pr lee el issue (el comentario de maria, sin `handled`, entraría otra vez) y no lo trata ni lo responde de nuevo.
+	await d.call("write", { path: "value.txt", content: "2\n" });
+	await d.call("omi_flow_done", { message: "fix: value vale 2", summary: "Listo." });
+	await d.settle();
+	await d.reached("done");
+	const done = (await d.state())!, prRound = done.rounds![0]!;
+	assert.deepEqual([prRound.findings.length, prRound.unasked, prRound.stage], [0, undefined, "done"], "la ronda 1 de pr no tiene ningún comentario");
+	assert.ok(!prRound.findings.some((one) => one.comment?.key === "issue:7001"));
+	assert.equal(f.world.lensCalls.filter((call) => call.lens === "verificador" && !call.system.includes("revisión de un plan")).length, 0, "el verificador de pr no clasificó nada: no había qué");
+	assert.equal(comments(f).filter((c) => c.body.startsWith("<!-- omi-flow:reply:issue:7001 -->")).length, 1, "una sola respuesta, la de plan");
+	assert.deepEqual(errors(f), []);
 });
 
 test("flow_fase5: un comentario que llega mientras plan ya revisó no entra en su ronda: entra en la ronda 1 de pr", async (t) => {
@@ -253,14 +274,15 @@ test("flow_fase5: un plan que no entra en el cuerpo del issue va entero en el co
 });
 
 test("flow_fase5: «¿Implemento este plan?» se contesta con Sí, con una indicación o con No", async (t) => {
-	const titles = (f: Fixture) => f.selects.map((s) => s.title);
 	// Sí, con una indicación: la indicación llega al Implementador junto al plan, y el plan no se reabre ni cambia de versión.
 	const withNote = await flowFixture(t, { flow: flow({ implementation: { auto: false } }) });
 	withNote.world.intake = intake(true); withNote.session.answers.push("Sí, con una indicación"); withNote.session.inputs.push("sin tocar la API");
 	const calls = script(withNote, { planner: () => plan() });
 	await drive(withNote).command("#42");
 	await started(withNote);
-	assert.deepEqual(titles(withNote), ["Plan v1 · 1 paso · issue #42\n¿Implemento este plan?\nEsc pausa"]);
+	// La pregunta muestra el plan (cada paso con sus archivos, los tests, las decisiones y el link al plan entero), no sólo cuántos pasos tiene.
+	assert.equal(withNote.selects.length, 1);
+	assert.match(withNote.selects[0]!.title, /^Plan v1 · 1 paso · issue #42\n1\. value\.txt: Dejar el valor en 2\.\nTests: 1 · test\/value\.test\.ts\nDecisiones del Planificador:\n- Sin dependencias nuevas: no hacen falta\.\nPlan entero: https:\/\/github\.com\/test\/repo\/issues\/42#issuecomment-\d+\n¿Implemento este plan\?\nEsc pausa$/);
 	assert.deepEqual(withNote.selects[0]!.options, ["Sí", "Sí, con una indicación", "No"]);
 	assert.match(withNote.sent[0]!.content, /## Plan vigente \(Plan v1\)[\s\S]*## Indicaciones de la persona\n- sin tocar la API/);
 	const noted = (await drive(withNote).state())!;
@@ -285,7 +307,8 @@ test("flow_fase5: «¿Implemento este plan?» se contesta con Sí, con una indic
 	assert.deepEqual([paused.reason, paused.step, paused.plan!.versions.length], ["Pausado por la persona", "implementation", 1]);
 	await d.command("");
 	await started(no);
-	assert.deepEqual([no.selects.length, again.planner, comments(no).filter((c) => c.body.startsWith(PLAN_MARKER(1))).length], [1, 1, 1]);
+	const nomk = await marks(no);
+	assert.deepEqual([no.selects.length, again.planner, comments(no).filter((c) => c.body.startsWith(nomk.plan(1))).length], [1, 1, 1]);
 });
 
 test("flow_fase5: con plan en auto: false, la pregunta es optativa: No saltea el plan y sigue; Sí lo escribe", async (t) => {
@@ -307,6 +330,7 @@ test("flow_fase5: con plan en auto: false, la pregunta es optativa: No saltea el
 	await drive(yes).command("#42");
 	await started(yes);
 	assert.match(planner(yes)[0]!.user, /## Indicaciones de la persona[\s\S]*- plan: usá typebox/, "la indicación le llega al Planificador");
+	assert.match(yes.sent[0]!.content, /## Indicaciones de la persona\n- usá typebox/, "y al Implementador: el plan puede no haberla recogido");
 	assert.equal((await drive(yes).state())!.plan!.versions.length, 1);
 });
 
@@ -315,7 +339,7 @@ test("flow_fase5: retomar después de cortar en plan no vuelve a escribir el pla
 	f.world.intake = intake(true);
 	let cut = false;
 	// Un corte entre publicar el comentario «Plan v1» y guardarlo: el comentario ya está en el issue.
-	f.world.afterPost = (comment) => { if (comment.body.startsWith(PLAN_MARKER(1)) && !cut) { cut = true; return "gh: se cortó la conexión"; } return undefined; };
+	f.world.afterPost = (comment) => { if (/^<!-- omi-flow:plan:[0-9a-f]{12}:1 -->/.test(comment.body) && !cut) { cut = true; return "gh: se cortó la conexión"; } return undefined; };
 	const calls = script(f, { planner: () => plan() });
 	const d = drive(f);
 	await d.command("#42");
@@ -326,7 +350,8 @@ test("flow_fase5: retomar después de cortar en plan no vuelve a escribir el pla
 	await d.command("");
 	await started(f);
 	const state = (await d.state())!;
-	assert.deepEqual([calls.planner, comments(f).filter((c) => c.body.startsWith(PLAN_MARKER(1))).length, state.plan!.versions.length, state.plan!.versions[0]!.published], [1, 1, 1, true]);
+	const mk = await marks(f);
+	assert.deepEqual([calls.planner, comments(f).filter((c) => c.body.startsWith(mk.plan(1))).length, state.plan!.versions.length, state.plan!.versions[0]!.published], [1, 1, 1, true]);
 	assert.match(body(f), /### Plan v1 · 1 paso/);
 
 	// Y cortar en la revisión (ningún lente da resultado) también deja el plan: al retomar, los lentes corren y el Planificador no.
@@ -341,7 +366,8 @@ test("flow_fase5: retomar después de cortar en plan no vuelve a escribir el pla
 	broken = false;
 	await e.command("");
 	await started(g);
-	assert.deepEqual([after.planner, (await e.state())!.plan!.versions.length, markers(g)], [1, 1, [PLAN_MARKER(1), PLAN_ROUND_MARKER(1)]]);
+	const gmk = await marks(g);
+	assert.deepEqual([after.planner, (await e.state())!.plan!.versions.length, markers(g)], [1, 1, [gmk.plan(1), gmk.round(1)]]);
 });
 
 test("flow_fase5: un plan que no se puede leer se reintenta una vez diciéndole por qué; si falla otra vez, plan corta y se puede retomar sin publicar nada", async (t) => {
@@ -414,11 +440,154 @@ test("flow_fase5: Perfiles: el Planificador usa su fila, cada lente de plan la s
 	assert.equal((await d.state())!.plan, undefined);
 });
 
+test("flow_fase5: una ruta con forma de credencial en el plan no se guarda ni se publica: el Planificador la reescribe y, si no, plan corta con el motivo tapado", async (t) => {
+	const f = await flowFixture(t, { flow: flow() });
+	f.world.intake = intake(true);
+	const leaky = plan({ steps: [{ files: ["config/ghp_abcdefghijklmnop1234"], text: "Leer la config." }] });
+	const calls = script(f, { planner: (_call, n) => n === 1 ? leaky : plan() });
+	await drive(f).command("#42");
+	await started(f);
+	assert.equal(calls.planner, 2);
+	assert.match(planner(f)[1]!.user, /OMI no pudo leerla: paso 1 de «Pasos»: «config\/\[tapado\]» tiene forma de credencial/);
+	assert.doesNotMatch(planner(f)[1]!.user, /ghp_abcdefghijklmnop1234/);
+
+	// Si lo vuelve a escribir, el flujo se pausa: el motivo (que va a la pausa y al aviso) sale tapado y nada llega al issue.
+	const broken = await flowFixture(t, { flow: flow() });
+	broken.world.intake = intake(true);
+	script(broken, { planner: () => leaky });
+	const d = drive(broken);
+	await d.command("#42");
+	await d.reached("paused");
+	const state = (await d.state())!;
+	assert.match(state.reason!, /«config\/\[tapado\]» tiene forma de credencial/);
+	assert.deepEqual([state.plan, comments(broken).length], [undefined, 0]);
+	assert.doesNotMatch([JSON.stringify(state), body(broken), ...broken.notes.map((n) => n.message)].join("\n"), /ghp_abcdefghijklmnop1234/);
+});
+
+test("flow_fase5: un pedido largo llega entero al Planificador y a los lentes: no se corta a 20 000 caracteres", async (t) => {
+	const f = await flowFixture(t, { flow: flow() });
+	f.world.intake = intake(true);
+	f.world.issues.get(42)!.body = `${"relleno ".repeat(5500)}\nREQUISITO-FINAL: el valor termina en 2.`;
+	script(f, { planner: () => plan() });
+	await drive(f).command("#42");
+	await started(f);
+	assert.match(planner(f)[0]!.user, /REQUISITO-FINAL: el valor termina en 2\./);
+	assert.match(f.world.lensCalls.find((call) => call.lens === "completeness")!.user, /REQUISITO-FINAL: el valor termina en 2\./);
+});
+
+test("flow_fase5: sin saber quién es la cuenta de OMI, el comentario «Plan vN» se reconoce por el link que imprime gh, y uno que ya estaba no se toma por suyo: el flujo pausa", async (t) => {
+	const f = await flowFixture(t, { flow: flow() });
+	f.world.intake = intake(true); f.world.noViewer = true;
+	let cut = false;
+	// Un corte entre publicar el comentario y guardarlo: queda en el issue sin que el estado lo sepa.
+	f.world.afterPost = (comment) => { if (/^<!-- omi-flow:plan:[0-9a-f]{12}:1 -->/.test(comment.body) && !cut) { cut = true; return "gh: se cortó la conexión"; } return undefined; };
+	const calls = script(f, { planner: () => plan() });
+	const d = drive(f);
+	await d.command("#42");
+	await d.reached("paused");
+	assert.match((await d.state())!.reason!, /se cortó la conexión/);
+	await d.command("");
+	await d.reached("paused");
+	const stuck = (await d.state())!;
+	assert.match(stuck.reason!, /El issue #42 ya tiene un comentario con el marcador de Plan v1 · 1 paso y GitHub no dice quién es la cuenta que usa gh: OMI no puede comprobar que sea suyo/);
+	assert.deepEqual([stuck.plan!.versions[0]!.comment, comments(f).length], [undefined, 1], "no cree el marcador ni publica otro");
+	// Con la cuenta conocida, el comentario es suyo: lo reconoce y sigue, sin escribir el plan ni publicarlo de nuevo.
+	f.world.noViewer = false;
+	await d.command("");
+	await started(f);
+	const mk = await marks(f), state = (await d.state())!;
+	assert.deepEqual([calls.planner, comments(f).filter((c) => c.body.startsWith(mk.plan(1))).length, state.plan!.versions[0]!.comment!.id], [1, 1, comments(f)[0]!.id]);
+
+	// Un comentario que se publica por primera vez se reconoce por su link aunque no se sepa la cuenta.
+	const g = await flowFixture(t, { flow: flow() });
+	g.world.intake = intake(true); g.world.noViewer = true;
+	script(g, { planner: () => plan() });
+	await drive(g).command("#42");
+	await started(g);
+	assert.equal((await drive(g).state())!.plan!.versions[0]!.comment!.id, comments(g)[0]!.id);
+	assert.deepEqual(errors(g), []);
+});
+
+test("flow_fase5: el «Plan v1» y la ronda 1 de otra ejecución del flujo en el mismo issue, de la misma cuenta, no se toman por los de éste", async (t) => {
+	const f = await flowFixture(t, { flow: flow() });
+	f.world.intake = intake(true);
+	const other = "deadbeefcafe0000";
+	f.world.comments.push(
+		{ id: 7100, kind: "issue", number: 42, login: "omi-user", body: `${PLAN_MARKER(other, 1)}\n### Plan v1 · 9 pasos\n\nde otra ejecución` },
+		{ id: 7101, kind: "issue", number: 42, login: "omi-user", body: `${PLAN_ROUND_MARKER(other, 1)}\n### Revisión del plan de OMI Flow · ronda 1 de 2` },
+	);
+	script(f, { planner: () => plan() });
+	const d = drive(f);
+	await d.command("#42");
+	await started(f);
+	const state = (await d.state())!, mk = await marks(f);
+	assert.deepEqual(markers(f), [PLAN_MARKER(other, 1), PLAN_ROUND_MARKER(other, 1), mk.plan(1), mk.round(1)], "cada ejecución publica los suyos");
+	assert.equal(state.plan!.versions[0]!.comment!.id, comments(f).find((c) => c.body.startsWith(mk.plan(1)))!.id);
+	assert.notEqual(state.plan!.versions[0]!.comment!.id, 7100);
+	assert.equal(state.plan!.rounds[0]!.commented, true);
+});
+
+test("flow_fase5: si la persona saltea la revisión del plan, los lentes de pr lo reciben como un plan sin revisar", async (t) => {
+	const f = await flowFixture(t, { flow: flow({ plan: { auto_review: false }, prLenses: ["consistency"] }) });
+	f.world.intake = intake(true); f.session.answers.push("No");
+	script(f, { planner: () => plan() });
+	const d = drive(f);
+	await d.command("#42");
+	await started(f);
+	assert.match(f.selects[0]!.title, /^Revisión del plan · issue #42 · ronda 1 de 2\nPlan v1 · 1 paso\nLentes: completeness\n¿Reviso el plan\?/);
+	await d.call("write", { path: "value.txt", content: "2\n" });
+	await d.call("omi_flow_done", { message: "fix: value vale 2", summary: "Listo." });
+	await d.settle();
+	await d.reached("done");
+	assert.deepEqual((await d.state())!.plan!.rounds.map((round) => [round.number, round.skipped]), [[1, true]]);
+	const lens = f.world.lensCalls.find((call) => call.lens === "consistency")!;
+	assert.match(lens.user, /## Plan vigente \(Plan v1, sin revisar\)\nEs el plan que escribió el Planificador/);
+	assert.doesNotMatch(lens.user, /Apartarse del plan no es un hallazgo/);
+});
+
+test("flow_fase5: una revisión del plan trata hasta 150 comentarios de personas anteriores a ella, en lotes; los que pasan de ahí lo dicen y esperan a la ronda 1 de pr", async (t) => {
+	const f = await flowFixture(t, { flow: flow() });
+	f.world.intake = intake(true); f.world.permissions.set("maria", "write");
+	let pushed = false;
+	script(f, {
+		planner: () => {
+			if (!pushed) for (let i = 0; i < 160; i++) f.world.comments.push({ id: 8000 + i, kind: "issue", number: 42, login: "maria", body: `Nota ${i + 1} del pedido.` });
+			pushed = true;
+			return plan();
+		},
+		// Cada lote de 50 viene como c1…c50: ninguno pide nada.
+		verifier: () => JSON.stringify({ comments: Array.from({ length: 50 }, (_, i) => ({ id: `c${i + 1}`, class: "informa" })) }),
+	});
+	await drive(f).command("#42");
+	await started(f);
+	const state = (await drive(f).state())!, round = state.plan!.rounds[0]!;
+	assert.deepEqual([(state.handled ?? []).filter((key) => /^issue:8\d{3}$/.test(key)).length, state.handled?.includes("issue:8149"), state.handled?.includes("issue:8150")], [150, true, false], "los 10 más nuevos esperan");
+	assert.deepEqual([round.unasked!.length, round.findings.length], [150, 0]);
+	assert.equal(f.world.lensCalls.filter((call) => call.lens === "verificador").length, 3, "tres lotes de 50");
+	assert.ok(round.missing.some((miss) => /^10 comentarios de personas, los más nuevos, esperan a la ronda 1 de pr: una revisión del plan trata hasta 150$/.test(miss.reason)), JSON.stringify(round.missing));
+	assert.ok(f.notes.some((n) => n.type === "warning" && /hay 160 comentarios de personas por tratar y una revisión del plan trata hasta 150: 10 esperan a la ronda 1 de pr/.test(n.message)));
+});
+
+test("flow_fase5: al corregir, un hallazgo dado por corregido sin decir qué cambió se reintenta: el historial de Plan v2 lleva lo que se modificó", async (t) => {
+	const f = await flowFixture(t, { flow: flow() });
+	f.world.intake = intake(true);
+	const calls = script(f, {
+		planner: (_call, n) => n === 1 ? plan() : second([{ id: "h1", fixed: true, ...(n === 2 ? {} : { note: "agregué el paso 2 con la lista vacía" }) }]),
+		lens: (_call, n) => n === 1 ? finding("medium", "No cubre la lista vacía.") : NONE,
+	});
+	await drive(f).command("#42");
+	await started(f);
+	assert.equal(calls.planner, 3);
+	assert.match(planner(f)[2]!.user, /OMI no pudo leerla: decime qué cambiaste en el plan por cada hallazgo corregido \(note\): falta en h1/);
+	const state = (await drive(f).state())!;
+	assert.deepEqual(state.plan!.versions[1]!.change!.notes, [{ from: "completeness", text: "agregué el paso 2 con la lista vacía" }]);
+});
+
 test("plan: el formato y la lectura de la respuesta del Planificador", () => {
-	const ok = parsePlanReply(JSON.stringify({ steps: [{ files: ["src/a.ts"], text: "Hacer A." }, { text: "Hacer B." }], tests: [{ file: "test/a.test.ts", text: "Prueba A." }], decisions: ["Decisión uno: porque sí."] }));
+	const ok = parsePlanReply(JSON.stringify({ steps: [{ files: ["src/a.ts"], text: "Hacer A." }, { files: ["README.md"], text: "Hacer B." }], tests: [{ file: "test/a.test.ts", text: "Prueba A." }], decisions: ["Decisión uno: porque sí."] }));
 	assert.ok(ok.ok);
 	assert.equal(planMarkdown({ number: 2, ...ok.plan }), [
-		"### Plan v2 · 2 pasos", "", "**Pasos**", "1. `src/a.ts`: Hacer A.", "2. Hacer B.", "", "**Tests**", "- `test/a.test.ts`: Prueba A.", "", "**Decisiones**", "- Decisión uno: porque sí.",
+		"### Plan v2 · 2 pasos", "", "**Pasos**", "1. `src/a.ts`: Hacer A.", "2. `README.md`: Hacer B.", "", "**Tests**", "- `test/a.test.ts`: Prueba A.", "", "**Decisiones**", "- Decisión uno: porque sí.",
 	].join("\n"));
 	assert.equal(planMarkdown({ number: 1, steps: [{ files: [], text: "Sólo." }], tests: [{ files: [], text: "T." }], decisions: [] }).includes("Decisiones"), false, "sin decisiones no hay sección");
 	const item = { files: ["a.ts"], text: "x" };
@@ -427,6 +596,16 @@ test("plan: el formato y la lectura de la respuesta del Planificador", () => {
 	assert.match(reasons({ steps: [], tests: [item] })!, /falta «Pasos»/); assert.match(reasons([])!, /no es un JSON con el plan/);
 	assert.match(reasons({ steps: [{ files: ["../etc/passwd"], text: "x" }], tests: [item] })!, /paso 1 de «Pasos»: «\.\.\/etc\/passwd» no es una ruta relativa del repo/);
 	assert.match(reasons({ steps: [{ files: [], text: "   " }], tests: [item] })!, /paso 1 de «Pasos» no tiene texto/);
+	// Cada paso y cada test nombra al menos un archivo.
+	assert.match(reasons({ steps: [{ text: "x" }], tests: [item] })!, /paso 1 de «Pasos» no nombra ningún archivo/); assert.match(reasons({ steps: [item], tests: [{ files: [], text: "y" }] })!, /test 1 de «Tests» no nombra ningún archivo/);
+	// Una ruta no pasa de lo que guarda el estado (300), y una con forma de credencial o con controles se rechaza, con el motivo ya tapado y sin controles.
+	assert.match(reasons({ steps: [{ files: [`${"d/".repeat(149)}file.ts`], text: "x" }], tests: [item] })!, /pasa los 300 caracteres de una ruta \(tiene 305\)/);
+	assert.equal(reasons({ steps: [{ files: [`${"d/".repeat(146)}file.ts`], text: "x" }], tests: [item] }), undefined, "una ruta de 299 caracteres entra");
+	const secret = reasons({ steps: [{ files: ["config/ghp_abcdefghijklmnop1234"], text: "x" }], tests: [item] })!, hidden = reasons({ steps: [{ files: ["/ghp_abcdefghijklmnop1234"], text: "x" }], tests: [item] })!;
+	assert.match(secret, /paso 1 de «Pasos»: «config\/\[tapado\]» tiene forma de credencial/); assert.match(hidden, /«\/\[tapado\]» no es una ruta relativa del repo/);
+	assert.doesNotMatch(`${secret}${hidden}`, /ghp_abcdefghijklmnop1234/, "el motivo no trae la credencial");
+	assert.match(reasons({ steps: [{ files: [`a${String.fromCharCode(0x202e)}b.ts`], text: "x" }], tests: [item] })!, /«ab\.ts» no es una ruta relativa del repo/, "sin marcas bidi");
+	assert.doesNotMatch(reasons({ steps: [{ files: ["/a\u001b[2Jb"], text: "x" }], tests: [item] })!, /\u001b/, "sin controles de terminal");
 	assert.match(reasons({ steps: [{ files: [], text: "x".repeat(2001) }], tests: [item] })!, /pasa los 2000 caracteres/);
 	assert.match(reasons({ steps: [item], tests: [item], decisions: "no" })!, /`decisions` tiene que ser una lista de textos/);
 	// Hasta 20 000 caracteres, sin truncar: más no vale.
@@ -454,7 +633,19 @@ test("plan: todos los lentes que acepta .omi/flow.json tienen instrucciones para
 	assert.match(planLensSystem("completeness"), /Completitud: que el plan cubra cada requisito del pedido y diga cómo se prueba/);
 	assert.match(planVerifierSystem(), /verificador «verificador» de la revisión de un plan/); assert.match(planVerifierSystem(), /comentarios que personas dejaron en el issue/);
 	assert.deepEqual(planContext(undefined), [], "sin plan, nada");
-	assert.match(planContext({ number: 2, text: "Plan v2 · 1 paso" }).join("\n"), /## Plan vigente \(Plan v2\)[\s\S]*Apartarse del plan no es un hallazgo por sí solo/);
+	assert.match(planContext({ number: 2, text: "Plan v2 · 1 paso", reviewed: true }).join("\n"), /## Plan vigente \(Plan v2\)\nEs el plan que se revisó[\s\S]*Apartarse del plan no es un hallazgo por sí solo/);
+	// Un plan que ningún lente revisó no se presenta como revisado: sus decisiones no tienen una revisión detrás.
+	const unreviewed = planContext({ number: 1, text: "Plan v1 · 1 paso", reviewed: false }).join("\n");
+	assert.match(unreviewed, /## Plan vigente \(Plan v1, sin revisar\)\nEs el plan que escribió el Planificador[\s\S]*ningún lente lo revisó[\s\S]*si una contradice el pedido/); assert.doesNotMatch(unreviewed, /Apartarse del plan no es un hallazgo/);
+	const version = { number: 1, steps: [{ files: ["a.ts"], text: "x" }], tests: [{ files: ["b.ts"], text: "y" }], decisions: [] }, round = (extra: Record<string, unknown>) => ({ number: 1, version: 1, stage: "done" as const, findings: [], missing: [], ...extra });
+	assert.equal(planContextOf({ plan: { versions: [version], rounds: [] } })!.reviewed, false, "sin rondas");
+	assert.equal(planContextOf({ plan: { versions: [version], rounds: [round({ skipped: true })] } })!.reviewed, false, "la persona salteó la revisión");
+	assert.equal(planContextOf({ plan: { versions: [version], rounds: [round({ reviewed: ["completeness"] })] } })!.reviewed, true);
+	assert.equal(planContextOf({ plan: { versions: [version, { ...version, number: 2 }], rounds: [round({ reviewed: ["completeness"] })] } })!.reviewed, false, "la v2 no la revisó nadie");
+	assert.equal(planContextOf({}), undefined);
+	// El pedido va entero hasta 60 000 caracteres; lo que pasa lleva la marca de lo que falta, no se corta en silencio.
+	assert.ok(requestFence({ title: "t", body: "x".repeat(45_000) }).length > 45_000, "un pedido de 45 000 caracteres entra entero");
+	assert.match(requestFence({ title: "t", body: "x".repeat(70_000) }), /… \(\+\d+ caracteres\)\n`{3,}$/);
 });
 
 test("plan: stepRun corre plan con «con plan» (o sin triage) y lo saltea con «sin plan», diciendo lo que dijo el triage", () => {

@@ -9,9 +9,11 @@ import type { Discarded, Finding, PlanRound, Round, Unasked } from "./state.ts";
 import { clipText } from "./words.ts";
 
 export const ROUND_MARKER = (number: number) => `<!-- omi-flow:round:${number} -->`;
-/** El comentario de una ronda de `plan` (#177) y el de cada versión del plan: marcadores propios, así que ninguno es el de una ronda de `pr`. */
-export const PLAN_ROUND_MARKER = (number: number) => `<!-- omi-flow:plan-round:${number} -->`;
-export const PLAN_MARKER = (version: number) => `<!-- omi-flow:plan:${version} -->`;
+/** El comentario de una ronda de `plan` (#177) y el de cada versión del plan: marcadores propios, así que ninguno es el de una ronda de `pr`. Llevan el id del flujo (los primeros 12
+ * caracteres hexa de `state.id`): un issue que ya tiene el «Plan v1» de otra ejecución del flujo (publicado por la misma cuenta) no se toma por el de ésta. */
+const flowTag = (flow: string): string => flow.replace(/[^0-9a-f]/gi, "").slice(0, 12).toLowerCase();
+export const PLAN_ROUND_MARKER = (flow: string, number: number) => `<!-- omi-flow:plan-round:${flowTag(flow)}:${number} -->`;
+export const PLAN_MARKER = (flow: string, version: number) => `<!-- omi-flow:plan:${flowTag(flow)}:${version} -->`;
 export const REPLY_MARKER = (key: string) => `<!-- omi-flow:reply:${key} -->`;
 const firstLine = (body: string) => body.split("\n", 1)[0] ?? "";
 /** Un comentario de OMI: su marcador está en la primera línea. */
@@ -131,9 +133,9 @@ export function roundComment(round: Round, max: number): string {
 
 /** El comentario de una ronda de `plan` en el issue (#177): lo mismo que el de `pr`, sobre la versión del plan que se revisó. Con la última revisión no se corrige nada: el
  * Implementador recibe el plan como se revisó, con lo que quedó anotado. */
-export function planRoundComment(round: Pick<PlanRound, "number" | "version"> & Reviewed, max: number): string {
+export function planRoundComment(round: Pick<PlanRound, "number" | "version"> & Reviewed, max: number, flow: string): string {
 	return [
-		PLAN_ROUND_MARKER(round.number),
+		PLAN_ROUND_MARKER(flow, round.number),
 		`### Revisión del plan de OMI Flow · ronda ${round.number} de ${max}`,
 		`Plan revisado: ${code(`Plan v${round.version}`)}.`, "",
 		...roundLines(round, max, {

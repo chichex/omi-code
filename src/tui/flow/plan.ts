@@ -11,12 +11,12 @@ import { intakeMaterial } from "../../flow/disambiguation.ts";
 import { lensesOf, numbered, opensRound, redact } from "../../flow/findings.ts";
 import { applyHandled, handledProblems } from "../../flow/handled.ts";
 import { bodyTooLong } from "../../flow/github.ts";
-import { issueComments, postComment, unreachable, viewer } from "../../flow/github-comments.ts";
+import { issueComments, postComment, postedId, unreachable, viewer } from "../../flow/github-comments.ts";
 import { sectionBlock } from "../../flow/issue-section.ts";
 import { planLensSystem, planLensUser, planVerifierSystem, planVerifierUser } from "../../flow/lenses.ts";
 import { markHandled, peopleComments, sortByClass } from "../../flow/people.ts";
 import { currentPlan, parsePlanReply, planComment, planPlain, plannerFixUser, plannerSystem, plannerUser, planTitle, samePlan, type PlanReply } from "../../flow/plan.ts";
-import { PLAN_MARKER, PLAN_ROUND_MARKER, planReplyBody, planRoundComment, REPLY_MARKER } from "../../flow/review-comment.ts";
+import { hasMarker, PLAN_MARKER, PLAN_ROUND_MARKER, planReplyBody, planRoundComment, REPLY_MARKER } from "../../flow/review-comment.ts";
 import type { FlowState, PlanRound, PlanVersion } from "../../flow/state.ts";
 import { moveOn } from "../../flow/steps.ts";
 import { terminalSafe } from "../../flow/terminal.ts";
@@ -28,7 +28,7 @@ import { ask } from "./ask.ts";
 import { modelCall, writeSection } from "./intake.ts";
 import { callLens, lensModel } from "./lens-call.ts";
 import { readKit } from "./lens-tools.ts";
-import { asFinding, gitOf, hasLenses, LENS_CALLS_AT_ONCE, LOT, maxRounds, omiLenses, ownComment, pooled, published, unaskedOf, verifyRound, type Run } from "./review.ts";
+import { asFinding, classifyComments, gitOf, hasLenses, LENS_CALLS_AT_ONCE, LOT, maxRounds, omiLenses, ownComment, pooled, published, unaskedOf, verifyRound, type Run } from "./review.ts";
 import type { FlowSession } from "./session.ts";
 
 const versionOf = (state: FlowState, number: number): PlanVersion => {
@@ -42,6 +42,9 @@ const roundOf = (state: FlowState, number: number): PlanRound => {
 	return round;
 };
 const lastRound = (state: FlowState): PlanRound | undefined => state.plan?.rounds.at(-1);
+/** Cuántos comentarios de personas trata una revisión de `plan`, como mucho: 3 lotes de `LOT`. El estado tiene topes por ronda (500 hallazgos, 200 comentarios que no piden nada) y los de los lentes
+ * (hasta `MAX_VERIFIED`) ya ocupan lugar. Los que pasan de esto esperan: la ronda lo dice y entran en la ronda 1 de `pr`. */
+const PLAN_PEOPLE = 3 * LOT;
 /** Lo que reciben el Planificador y los lentes del pedido: el issue, sus comentarios, las inferencias, el triage y las indicaciones ya entregadas. */
 const briefOf = (state: FlowState) => ({ issue: state.issue, material: intakeMaterial(state), triage: state.triage, indications: state.indications, base: state.base.commit });
 const issueUrl = (state: FlowState, comment: number) => `https://github.com/${state.repo}/issues/${state.issue.number}#issuecomment-${comment}`;
@@ -83,7 +86,8 @@ async function callPlanner(session: FlowSession, ctx: ExtensionContext, signal: 
 		});
 		const reply = parsePlanReply(raw, call.fixing), why = reply.ok ? call.check?.(reply) : reply.reason;
 		if (reply.ok && !why) return reply;
-		if (attempt >= 2) throw new Error(`El Planificador no devolvió un plan válido, ni con el motivo del rechazo: ${why}. /omi-flow lo reintenta.`);
+		// El motivo puede traer texto del modelo (una ruta, un id): al mensaje de error y a la pausa va sin controles de terminal y con los secretos tapados.
+		if (attempt >= 2) throw new Error(`El Planificador no devolvió un plan válido, ni con el motivo del rechazo: ${shorten(redact(terminalSafe(why!)), 600)}. /omi-flow lo reintenta.`);
 		retry = why;
 	}
 }
@@ -97,20 +101,29 @@ async function writeFirst(run: Run): Promise<void> {
 	ctx.ui.notify(`Flujo #${marked.issue.number} · ${planTitle({ number: 1, steps: reply.plan.steps })}.`, "info");
 }
 
+/** El comentario «Plan vN» del issue: el que OMI ya publicó (su marcador lleva el id de este flujo y es de la cuenta que usa `gh`) o, si no hay, el que publica ahora. Sólo cuenta el de la
+ * cuenta de OMI: cualquiera puede escribir un marcador, y la sección del issue puede enlazar a este comentario, así que uno ajeno no se toma por el plan. Si GitHub no dice quién es esa cuenta
+ * (el token de una app) no se puede comprobar de quién es un comentario que ya está: se detiene en vez de creerle al marcador. Un comentario nuevo se reconoce por el link que imprime `gh`. */
+async function publishComment(run: Run, version: PlanVersion): Promise<{ id: number; url: string }> {
+	const { session, ctx } = run, git = gitOf(run), state = session.current(), marker = PLAN_MARKER(state.id, version.number);
+	const me = await viewer(git, state.mainRoot), listed = await issueComments(git, state.mainRoot, state.repo, state.issue.number);
+	session.working(ctx, `publicando ${planTitle(version)}`, `publico ${planTitle(version)} en el issue #${state.issue.number}.`);
+	if (me === undefined && listed.some((item) => hasMarker(item.body, marker))) throw new Error(`El issue #${state.issue.number} ya tiene un comentario con el marcador de ${planTitle(version)} y GitHub no dice quién es la cuenta que usa gh: OMI no puede comprobar que sea suyo. Revisá el comentario (borralo si no es de OMI) y /omi-flow lo vuelve a mirar.`);
+	const already = ownComment(listed, marker, me);
+	if (already) return { id: already.id, url: issueUrl(state, already.id) };
+	let id = postedId(await postComment(git, state.mainRoot, state.repo, { kind: "issue", number: state.issue.number }, planComment(version, state.id)));
+	// Sin el link que imprime `gh`, se lo busca por su marcador, y sólo si se sabe de quién es.
+	if (id === undefined && me !== undefined) id = ownComment(await issueComments(git, state.mainRoot, state.repo, state.issue.number), marker, me)?.id;
+	if (id === undefined) throw new Error(`Publiqué el comentario de ${planTitle(version)} pero no pude reconocerlo en el issue: /omi-flow lo vuelve a mirar antes de repetirlo.`);
+	return { id, url: issueUrl(state, id) };
+}
+
 /** Publica la versión vigente del plan: su comentario «Plan vN» (si el issue no lo tiene ya, por su marcador) y la sección de OMI del issue. La sección lleva el plan entero; si GitHub
  * rechaza el cuerpo por largo (no se mide contra los 65 536 de la documentación: ése no es el tope real), lleva el link al comentario, que siempre tiene el plan entero. */
 async function publish(run: Run): Promise<void> {
-	const { session, ctx, signal } = run, git = gitOf(run), version = currentPlan(session.current())!;
+	const { session, ctx, signal } = run, version = currentPlan(session.current())!;
 	if (!version.comment) {
-		const state = session.current(), marker = PLAN_MARKER(version.number), me = await viewer(git, state.mainRoot);
-		session.working(ctx, `publicando ${planTitle(version)}`, `publico ${planTitle(version)} en el issue #${state.issue.number}.`);
-		let mine = ownComment(await issueComments(git, state.mainRoot, state.repo, state.issue.number), marker, me);
-		if (!mine) {
-			await postComment(git, state.mainRoot, state.repo, { kind: "issue", number: state.issue.number }, planComment(version));
-			mine = ownComment(await issueComments(git, state.mainRoot, state.repo, state.issue.number), marker, me);
-		}
-		if (!mine) throw new Error(`Publiqué el comentario de ${planTitle(version)} pero GitHub todavía no lo muestra: /omi-flow lo vuelve a mirar antes de repetirlo.`);
-		const comment = { id: mine.id, url: issueUrl(state, mine.id) };
+		const comment = await publishComment(run, version);
 		await session.save((s) => { versionOf(s, version.number).comment = comment; });
 	}
 	if (!versionOf(session.current(), version.number).published) {
@@ -195,23 +208,33 @@ async function review(run: Run, round: PlanRound): Promise<boolean> {
 	}
 	const ranked = numbered(results.flatMap(({ result }) => result.ok ? result.findings : [])), sent = ranked.slice(0, MAX_VERIFIED), left = ranked.length - sent.length;
 	const reviewed = run.lenses.filter((lens) => results.some((item) => item.lens === lens && item.result.ok));
+	const asked = people.slice(0, PLAN_PEOPLE), waiting = people.length - asked.length, brief = briefOf(state);
 	const missing = [
 		...(left ? [{ lens: "todos", reason: `${left} ${left === 1 ? "hallazgo" : "hallazgos"} de los lentes, los menos graves, ${left === 1 ? "queda afuera" : "quedan afuera"} de la ronda: pasa el tope de ${MAX_VERIFIED}` }] : []),
+		...(waiting ? [{ lens: "todos", reason: `${waiting} ${waiting === 1 ? "comentario" : "comentarios"} de personas, los más nuevos, ${waiting === 1 ? "espera" : "esperan"} a la ronda 1 de pr: una revisión del plan trata hasta ${PLAN_PEOPLE}` }] : []),
 		...results.flatMap(({ lens, result }) => result.ok ? [] : [{ lens, reason: result.reason.slice(0, 500) }]),
 	];
-	const asked = people.slice(0, LOT), brief = briefOf(state);
-	const checked = await verifyRound(run, round.number, sent, asked, {
+	if (waiting) ctx.ui.notify(`Flujo #${state.issue.number} · hay ${people.length} comentarios de personas por tratar y una revisión del plan trata hasta ${PLAN_PEOPLE}: ${waiting} esperan a la ronda 1 de pr, y la ronda lo dice.`, "warning");
+	// El primer lote lo clasifica el verificador junto con los hallazgos de los lentes; los demás, de a `LOT`, en llamadas propias.
+	const checked = await verifyRound(run, round.number, sent, asked.slice(0, LOT), {
 		where: `del ${planTitle(version)} (issue #${state.issue.number})`, system: planVerifierSystem(),
 		user: (comments) => planVerifierUser({ issue: brief.issue, material: brief.material, indications: brief.indications, base: brief.base, plan, findings: sent, comments }),
 	}, profile, tools);
-	const { enter, quiet } = sortByClass(asked, checked.classes), found = checked.findings;
+	const classes = new Map(checked.classes);
+	let unverified = checked.unverified;
+	for (let at = LOT; at < asked.length; at += LOT) {
+		const done = await classifyComments(run, asked.slice(at, at + LOT));
+		for (const [key, kind] of done.classes) classes.set(key, kind);
+		if (done.failed) unverified ??= done.failed.slice(0, 500);
+	}
+	const { enter, quiet } = sortByClass(asked, classes), found = checked.findings;
 	await session.save((s) => {
-		const open = roundOf(s, round.number), unasked = unaskedOf(s, quiet, checked.classes);
+		const open = roundOf(s, round.number), unasked = unaskedOf(s, quiet, classes);
 		open.findings = [...found, ...enter.map((person, index) => asFinding(person, `h${found.length + index + 1}`))]; open.missing = missing.slice(0, 50); open.stage = "found";
 		if (reviewed.length) open.reviewed = reviewed.slice(0, 40);
 		if (unasked.length) open.unasked = unasked;
 		if (checked.discarded.length) open.discarded = checked.discarded;
-		if (checked.unverified) open.unverified = checked.unverified;
+		if (unverified) open.unverified = unverified;
 		markHandled(s, asked);
 	});
 	session.working(ctx, undefined);
@@ -223,8 +246,8 @@ async function decide(run: Run, round: PlanRound, yes: boolean): Promise<"fix" |
 	const { session, ctx, signal } = run, state = session.current(), git = gitOf(run);
 	if (!round.commented) {
 		session.working(ctx, `publicando la ronda ${round.number} del plan en el issue #${state.issue.number}`);
-		const marker = PLAN_ROUND_MARKER(round.number), me = await viewer(git, state.mainRoot);
-		if (!published(await issueComments(git, state.mainRoot, state.repo, state.issue.number), marker, me)) await postComment(git, state.mainRoot, state.repo, { kind: "issue", number: state.issue.number }, planRoundComment(round, run.max));
+		const marker = PLAN_ROUND_MARKER(state.id, round.number), me = await viewer(git, state.mainRoot);
+		if (!published(await issueComments(git, state.mainRoot, state.repo, state.issue.number), marker, me)) await postComment(git, state.mainRoot, state.repo, { kind: "issue", number: state.issue.number }, planRoundComment(round, run.max, state.id));
 		await session.save((s) => { roundOf(s, round.number).commented = true; });
 		session.working(ctx, undefined);
 	}
@@ -255,6 +278,9 @@ async function correct(run: Run, round: PlanRound, resumed: boolean): Promise<vo
 		check: (written) => {
 			const problems = handledProblems({ findings: opening }, written.handled);
 			if (problems.length) return `tenés que decir qué hiciste con cada hallazgo de la ronda (handled: id, fixed, note y, en un comentario de una persona, severity): ${problems.join("; ")}`;
+			// Sin qué cambió, el historial de la versión nueva («Plan v2 · …») mostraría el texto del hallazgo y no lo que se modificó.
+			const bare = written.handled.filter((item) => item.fixed && !item.note?.trim()).map((item) => item.id);
+			if (bare.length) return `decime qué cambiaste en el plan por cada hallazgo corregido (note): falta en ${bare.join(", ")}`;
 			const claimed = written.handled.filter((item) => item.fixed).map((item) => item.id);
 			return claimed.length && samePlan(written.plan, version) ? `dijiste que corregiste ${claimed.join(", ")} pero el plan es el mismo: hacé el cambio, o respondé con fixed false y el motivo en note` : undefined;
 		},

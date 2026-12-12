@@ -86,10 +86,15 @@ export async function viewer(g: GitHub, root: string): Promise<string | undefine
 /** GitHub no deja publicar ahí: el comentario ya no existe (404) o la conversación está bloqueada (403). Reintentar no cambia nada. */
 export const unreachable = (error: unknown): boolean => error instanceof Error && /HTTP 40[34]\b/.test(error.message);
 
-/** Un comentario general en el PR, o en el issue. */
-export async function postComment(g: GitHub, root: string, repo: string, target: { kind: "pr" | "issue"; number: number }, body: string): Promise<void> {
+/** Un comentario general en el PR, o en el issue. Devuelve lo que imprime `gh`: el link del comentario nuevo (`…#issuecomment-<id>`), con el que quien publica lo reconoce sin buscarlo por su marcador. */
+export async function postComment(g: GitHub, root: string, repo: string, target: { kind: "pr" | "issue"; number: number }, body: string): Promise<string> {
 	check(repo, target.number);
-	await gh(g, root, [target.kind, "comment", String(target.number), "--repo", repo, "--body-file", "-"], body);
+	return gh(g, root, [target.kind, "comment", String(target.number), "--repo", repo, "--body-file", "-"], body);
+}
+/** El id del comentario que publicó `postComment`, de lo que imprimió `gh`; undefined si no trae un link a un comentario. */
+export function postedId(output: string): number | undefined {
+	const id = Number(/#issuecomment-(\d+)\s*$/.exec(output.trim())?.[1]);
+	return Number.isSafeInteger(id) && id >= 1 ? id : undefined;
 }
 /** Una respuesta en el hilo de una línea del diff. `thread` es el comentario raíz. */
 export async function replyInThread(g: GitHub, root: string, repo: string, pr: number, thread: number, body: string): Promise<void> {

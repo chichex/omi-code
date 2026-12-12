@@ -15,7 +15,8 @@ export const IMPLEMENTER_TOOLS = ["read", "grep", "find", "ls", "edit", "write",
 
 export function implementationKickoff(state: FlowState, config: FlowConfig, resumed: boolean): string {
 	const settings = stepOf(config, "implementation").settings, max = settings.max_attempts ?? 3, gates = settings.gates ?? [];
-	const pending = state.indications.filter((i) => i.step === "implementation" || !i.delivered);
+	// Las de `plan` (al contestar «¿Escribo el plan?» o «¿Lo corrijo?», o mientras corría) también le llegan: el plan puede no haberlas recogido, y son de la persona.
+	const pending = state.indications.filter((i) => i.step === "implementation" || i.step === "plan" || !i.delivered);
 	return [
 		`OMI Flow · issue #${state.issue.number} · implementation · ${resumed ? "retomás" : "arrancás"} el intento ${Math.min(state.attempts + 1, max)} de ${max}.`,
 		"",

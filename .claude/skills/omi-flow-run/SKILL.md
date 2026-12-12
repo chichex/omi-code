@@ -59,7 +59,7 @@ qué esperabas. Es la materia prima del paso 7.
 Con el `.omi/flow.json` de este repo, `plan` (Fase 5, #177) tiene `auto`, `auto_review` y `auto_fix` en `true`: con «con plan», el Planificador escribe el plan, sus
 lentes lo revisan (hasta 2 rondas, cada una con su comentario en el issue) y lo corrigen solos, y nadie pregunta. Con «sin plan», `plan` se saltea y
 `/omi-flow #N` es el sí a implementar. En el estado se ve como `step plan`; el issue muestra «Plan vN» en la sección de OMI y un comentario por versión y por ronda.
-Si el plan tiene un problema, se arregla editando el issue o comentando en él (las personas con escritura cuentan en la ronda): no hace falta esperar al PR.
+Si el plan tiene un problema, se arregla **mientras `plan` corre** (hasta su última revisión) comentando en el issue o editando el pedido: las personas con escritura cuentan en la ronda. **Editar la sección de OMI no cambia el plan**: el plan vive en el estado y OMI reescribe esa sección entera. Cuando aparece «¿Implemento este plan?» la última revisión ya terminó: un comentario o una edición nuevos entran recién en la ronda 1 de `pr`, y lo que quiera cambiar la persona del plan se contesta **Sí, con una indicación**, que le llega al Implementador junto al plan.
 
 Con ese mismo `flow.json` (#173), `pr` tiene `auto`, `auto_review` y `auto_fix` en `true` y `merge` tiene `auto` en
 `true`: «¿Abro el PR draft?», «¿Reviso el PR?», «¿Lo corrijo?» y «¿Mergeo el PR?» no aparecen. El PR se abre solo, se revisa solo,

@@ -49,7 +49,8 @@ function rounds(state: FlowState, budget: number): string[] {
 
 export function pullRequestBody(state: FlowState): string {
 	const n = state.issue.number, summary = state.commit?.summary.trim();
-	const indications = state.indications.filter((i) => i.step === "implementation");
+	// Las que recibió el Implementador antes del PR: las de `implementation` y las de `plan`, que también le llegan.
+	const indications = state.indications.filter((i) => i.step === "implementation" || i.step === "plan");
 	const head = [PR_MARKER, `Closes #${n}`, "", `_PR draft abierto por OMI Flow para el issue #${n} · ${text(state.issue.title)}._`, "",
 		"## Qué cambia", summary ? prose(summary) : "_El Implementador no dejó un resumen._", "",
 		"## Gates", "Lo que corrió OMI sobre el commit, antes del push.", "", ...gates(state),

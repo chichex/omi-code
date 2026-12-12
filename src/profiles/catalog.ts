@@ -69,7 +69,10 @@ PROFILE_THINKING_LEVELS satisfies readonly Static<typeof Thinking>[];
  * Van en lower_snake_case; `reviewLocal` es la única del formato anterior que no lo cumple y sigue leyéndose. `orchestrator`
  * no va acá: es el modelo del chat y tiene su propio campo. */
 export const PROFILE_ROW_KEY = "^(?!orchestrator$)(?:reviewLocal|[a-z][a-z0-9_]{0,63}(?:\\.[a-z][a-z0-9_]{0,63})?)$";
-const Models = Type.Record(Type.String({ pattern: PROFILE_ROW_KEY }), Cell, { additionalProperties: false, maxProperties: 64 });
+/** Cuántas filas guarda un perfil, como mucho. Una fila vieja puede alimentar a varias nuevas (`verify` → siete `plan · <lente>`, `reviewLocal` → cinco `pr · <lente>`) y la migración las suma antes
+ * de borrarla: el tope deja lugar para que un perfil válido que ya tenía muchas filas siga siendo válido después de migrarse (y, guardado así, se pueda volver a leer). */
+const MAX_ROWS = 128;
+const Models = Type.Record(Type.String({ pattern: PROFILE_ROW_KEY }), Cell, { additionalProperties: false, maxProperties: MAX_ROWS });
 const Profile = Type.Object({ name: Name, orchestrator: Type.Optional(Cell), models: Models }, { additionalProperties: false });
 export type ModelProfile = Static<typeof Profile>;
 const Catalog = Type.Object({

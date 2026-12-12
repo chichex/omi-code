@@ -78,6 +78,8 @@ export interface FlowWorld {
 	editors: Map<number, string[]>;
 	/** El cuerpo más largo que GitHub acepta al editar un issue (#177): con más, `gh issue edit` falla como el verdadero («Body is too long»). Sin esto, no hay tope. */
 	maxBody?: number;
+	/** GitHub no dice quién es la cuenta que usa `gh` (el token de una app, o `GET /user` que falla): `viewer` devuelve undefined (#177). */
+	noViewer?: boolean;
 	/** Corre después de publicar un comentario; si devuelve un texto, `gh` falla con él, como un corte entre publicar y guardar. */
 	afterPost?: (comment: GhComment) => string | void; onCall?: (args: string[]) => void | Promise<void>;
 	/** Corre antes de cada comando de `git` (menos `get-url`); una promesa que no se cumple deja a Git colgado, sin mirar la señal. */
@@ -213,7 +215,7 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 			const level = world.permissions.get(permission[1]!);
 			return level ? out({ permission: level, role_name: level, user: { login: permission[1] } }) : fail("gh: Not Found (HTTP 404)");
 		}
-		if (args[0] === "api" && path === "user") return out({ login: world.me, type: "User" });
+		if (args[0] === "api" && path === "user") return world.noViewer ? fail("gh: Resource not accessible by integration (HTTP 403)") : out({ login: world.me, type: "User" });
 		if ((args[0] === "pr" || args[0] === "issue") && args[1] === "comment") return add(args[0] === "pr" ? "pr" : "issue", Number(args[2]), opts?.input ?? "");
 		// Editar un comentario general (el de una ronda, que OMI vuelve a mostrar con lo que se agregó).
 		const edited = /^repos\/test\/repo\/issues\/comments\/(\d+)$/.exec(path);

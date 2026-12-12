@@ -45,10 +45,10 @@ export function planSection(plan: PlanVersion): string[] {
 
 /** El comentario «Plan vN» del issue, con el plan entero. Desde la v2 dice qué cambió y qué hallazgo o comentario lo motivó. Su marcador va en la primera línea: OMI lo busca
  * antes de publicar (un corte no duplica) y nunca lo cuenta como el comentario de una persona. */
-export function planComment(plan: PlanVersion): string {
+export function planComment(plan: PlanVersion, flow: string): string {
 	const { change } = plan;
 	return [
-		PLAN_MARKER(plan.number),
+		PLAN_MARKER(flow, plan.number),
 		change ? `### Plan v${plan.number} · ${publishable(change.summary, 300)}` : `### ${planTitle(plan)}`, "",
 		...(change ? ["**Qué cambió**", ...fit(change.notes.map((note) => `- ${code(note.from)}: ${publishable(note.text, 600)}`), 8_000, moreInState), "", `**${planTitle(plan)}**`, ""] : []),
 		...planBody(plan), "",
