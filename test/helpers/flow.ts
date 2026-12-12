@@ -76,6 +76,10 @@ export interface FlowWorld {
 	intake?: FlowWorld["lens"]; intakeCalls: LensCall[];
 	/** Quién editó el cuerpo de cada issue, de la edición más nueva a la más vieja (`userContentEdits` de GraphQL). Lo que OMI edita queda a nombre de `me`: `editedBy` suma uno de una persona. */
 	editors: Map<number, string[]>;
+	/** El cuerpo más largo que GitHub acepta al editar un issue (#177): con más, `gh issue edit` falla como el verdadero («Body is too long»). Sin esto, no hay tope. */
+	maxBody?: number;
+	/** GitHub no dice quién es la cuenta que usa `gh` (el token de una app, o `GET /user` que falla): `viewer` devuelve undefined (#177). */
+	noViewer?: boolean;
 	/** Corre después de publicar un comentario; si devuelve un texto, `gh` falla con él, como un corte entre publicar y guardar. */
 	afterPost?: (comment: GhComment) => string | void; onCall?: (args: string[]) => void | Promise<void>;
 	/** Corre antes de cada comando de `git` (menos `get-url`); una promesa que no se cumple deja a Git colgado, sin mirar la señal. */
@@ -100,7 +104,7 @@ function lensStream(world: FlowWorld, model: unknown, context: { systemPrompt?: 
 	const stream = createAssistantMessageEventStream();
 	const system = context.systemPrompt ?? "", content = context.messages[0]?.content, user = typeof content === "string" ? content : JSON.stringify(content);
 	const intake = new RegExp(`^OMI Flow · (${Object.values(INTAKE_CALLS).join("|")})\\b`).exec(system)?.[1], calls = intake ? world.intakeCalls : world.lensCalls;
-	const who = /lente «([a-z_]+)»|verificador «([a-z_]+)»/.exec(system), lens = intake ?? who?.[1] ?? who?.[2] ?? "?", attempt = calls.filter((call) => call.lens === lens).length + 1;
+	const who = /lente «([a-z_]+)»|verificador «([a-z_]+)»|planificador «([a-z_]+)»/.exec(system), lens = intake ?? who?.[1] ?? who?.[2] ?? who?.[3] ?? "?", attempt = calls.filter((call) => call.lens === lens).length + 1;
 	const call: LensCall = { lens, system, user, attempt, model, tools: context.tools, options, messages: [...context.messages] };
 	calls.push(call);
 	const message = (parts: AssistantMessage["content"], stopReason: AssistantMessage["stopReason"] = "stop", error?: string): AssistantMessage => ({
@@ -154,6 +158,7 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 		if (args[0] === "issue" && args[1] === "edit") {
 			const issue = world.issues.get(Number(args[2]));
 			if (!issue) return { code: 1, stdout: "", stderr: "no existe" };
+			if (world.maxBody !== undefined && (opts?.input ?? "").length > world.maxBody) return { code: 1, stdout: "", stderr: "GraphQL: Body is too long (maximum is 65536 characters) (updateIssue)" };
 			issue.body = opts?.input ?? ""; editedBy(world, Number(args[2]), world.me);
 			return { code: 0, stdout: "", stderr: "" };
 		}
@@ -210,7 +215,7 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 			const level = world.permissions.get(permission[1]!);
 			return level ? out({ permission: level, role_name: level, user: { login: permission[1] } }) : fail("gh: Not Found (HTTP 404)");
 		}
-		if (args[0] === "api" && path === "user") return out({ login: world.me, type: "User" });
+		if (args[0] === "api" && path === "user") return world.noViewer ? fail("gh: Resource not accessible by integration (HTTP 403)") : out({ login: world.me, type: "User" });
 		if ((args[0] === "pr" || args[0] === "issue") && args[1] === "comment") return add(args[0] === "pr" ? "pr" : "issue", Number(args[2]), opts?.input ?? "");
 		// Editar un comentario general (el de una ronda, que OMI vuelve a mostrar con lo que se agregó).
 		const edited = /^repos\/test\/repo\/issues\/comments\/(\d+)$/.exec(path);

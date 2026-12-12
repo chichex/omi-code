@@ -49,13 +49,19 @@ qué esperabas. Es la materia prima del paso 7.
 | «¿Reviso el PR?» | Vos | **Sí**. La ronda 1 conviene siempre; la última sólo anota, así que tampoco cuesta nada. |
 | «¿Lo corrijo?» | La persona | Consultala (paso 6). No aparece con el `flow.json` de este repo (`auto_fix` en `true`): la ronda se corrige sin preguntar. |
 | «¿Mergeo el PR?» | La persona | Consultala, con las rondas, lo corregido y el CI. No aparece con el `flow.json` de este repo (`merge` con `auto` en `true`). |
-| «¿Implemento el pedido?» | La persona | Sólo aparece al retomar algo raro: consultá. |
+| «¿Implemento este plan?» | La persona | Aparece cuando el triage dijo «con plan» (con el `flow.json` de este repo, `implementation` tiene `auto` en `false`). Consultala **mostrándole el plan** (paso 6): es la aprobación del plan antes del código. |
+| «¿Implemento el pedido?» | La persona | Sin plan (el triage dijo «sin plan»), `/omi-flow #N` ya es ese sí y no aparece; sólo sale al retomar algo raro: consultá. |
 | Una pregunta del Implementador (`omi_ask`) | La persona | Es una duda de diseño: pasásela tal cual, con tu recomendación. |
 | Pausa por un error pasajero, después de un sí | Vos, una vez | Ver abajo. Si vuelve a fallar, es de la persona. |
 | Cualquier otra pausa | La persona | Leé el motivo (`flow-state.py N`) y explicá qué pasó y qué proponés. No retomes sin su sí. |
 | Terminado | Vos | Seguí con el paso 8. |
 
-Con el `.omi/flow.json` de este repo (#173), `pr` tiene `auto`, `auto_review` y `auto_fix` en `true` y `merge` tiene `auto` en
+Con el `.omi/flow.json` de este repo, `plan` (Fase 5, #177) tiene `auto`, `auto_review` y `auto_fix` en `true`: con «con plan», el Planificador escribe el plan, sus
+lentes lo revisan (hasta 2 rondas, cada una con su comentario en el issue) y lo corrigen solos, y nadie pregunta. Con «sin plan», `plan` se saltea y
+`/omi-flow #N` es el sí a implementar. En el estado se ve como `step plan`; el issue muestra «Plan vN» en la sección de OMI y un comentario por versión y por ronda.
+Si el plan tiene un problema, se arregla **mientras `plan` corre** (hasta su última revisión) comentando en el issue o editando el pedido: las personas con escritura cuentan en la ronda. **Editar la sección de OMI no cambia el plan**: el plan vive en el estado y OMI reescribe esa sección entera. Cuando aparece «¿Implemento este plan?» la última revisión ya terminó: un comentario o una edición nuevos entran recién en la ronda 1 de `pr`, y lo que quiera cambiar la persona del plan se contesta **Sí, con una indicación**, que le llega al Implementador junto al plan.
+
+Con ese mismo `flow.json` (#173), `pr` tiene `auto`, `auto_review` y `auto_fix` en `true` y `merge` tiene `auto` en
 `true`: «¿Abro el PR draft?», «¿Reviso el PR?», «¿Lo corrijo?» y «¿Mergeo el PR?» no aparecen. El PR se abre solo, se revisa solo,
 se corrige solo y se mergea solo; vos vigilás y la persona decide si algo se pausa. Un repo con esas perillas en `false` pregunta, y
 las filas de arriba dicen qué contestar.
@@ -106,6 +112,10 @@ Que pueda decidir sin abrir nada:
 
 - La pregunta, como la muestra OMI, en un bloque de texto.
 - Lo que hace falta para decidir:
+  - En «¿Implemento este plan?», **el plan**: su encabezado («Plan v2 · 5 pasos · issue #42»), los pasos con sus archivos, los tests y lo que decidió el
+    Planificador solo («Decisiones»), tal como están en la sección de OMI del issue (o en el comentario de la última versión si no entró en el cuerpo), más lo que
+    cambió entre versiones y las notas de la última ronda de `plan` (lo que los lentes marcaron y el plan no cambió). Contestar **Sí, con una indicación** le
+    pasa la indicación al Implementador junto al plan; no reabre el plan ni crea una versión.
   - En «¿Lo corrijo?», los hallazgos agrupados por problema (los lentes repiten: 9 hallazgos pueden ser 3 problemas), con los
     de `claude_review` incluidos.
   - En «¿Mergeo el PR?», las rondas, qué se corrigió y el CI.

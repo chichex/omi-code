@@ -1,6 +1,6 @@
 // Lo que OMI hace por su cuenta en un flujo (#133): arrancarlo (base fijada, flow.json, y el issue o un estado provisorio hasta que
 // `disambiguation` lo crea; el worktree sale con el issue), avanzar de step en step, `disambiguation` y `triage` (intake.ts), pedir
-// confirmación cuando `auto` es false (salvo el step que ya tiene el sí de la persona, #145), abrir el PR draft, revisarlo con los lentes
+// confirmación cuando `auto` es false (salvo el step que ya tiene el sí de la persona, #145), escribir y revisar el plan (plan.ts), abrir el PR draft, revisarlo con los lentes
 // de `pr` (las rondas viven en review.ts), mergearlo y, al terminar, borrar el worktree. El trabajo del Implementador corre como un turno de
 // la sesión; cuando lo cierra con omi_flow_done, la extensión vuelve a llamar a `drive`.
 import { randomUUID } from "node:crypto";
@@ -11,6 +11,7 @@ import { green, runCommands, runLines } from "../../flow/gates.ts";
 import { listed, minutes, waitForCi } from "../../flow/ci-wait.ts";
 import { assertBranch, carryChanges, changedFiles, ensureWorktree, fetchBase, flowBranch, flowWorktreePath, headOf, pushBranch, readFlowFile, remoteHead, removeWorktree } from "../../flow/git.ts";
 import { createDraftPullRequest, findPullRequest, issueDraft, markReady, mergePull, readIssue, readPull, repoOf, type PullView } from "../../flow/github.ts";
+import { currentPlan, planAsk } from "../../flow/plan.ts";
 import { pullRequestBody } from "../../flow/pr-body.ts";
 import { assertSameRepo, type FlowRequest } from "../../flow/request.ts";
 import { isDraft, issueTag, readFlowState, updateFlowState, type FlowState } from "../../flow/state.ts";
@@ -21,6 +22,7 @@ import { ASK_NO_SCREEN, CLOSED_ASK, CLOSED_QUESTION, confirm, NO_SCREEN, PAUSED_
 import { disambiguation, triage } from "./intake.ts";
 import { FLOW_MESSAGE, implementationKickoff, statusText } from "./prompts.ts";
 import { lateComments } from "./late.ts";
+import { planStep } from "./plan.ts";
 import { hasLenses, reviewRounds } from "./review.ts";
 import type { FlowSession } from "./session.ts";
 
@@ -174,7 +176,9 @@ async function advance(session: FlowSession, ctx: ExtensionContext, signal: Abor
 		const answered = requested;
 		requested = false;
 		if (step.id === "implementation") { await implementation(session, ctx, step, ask, signal); return; }
-		if (step.id === "merge") { if (!await mergePullRequest(session, ctx, step, ask, signal)) return; }
+		// El sí del arranque lo usa `plan` si corre (con «con plan»); `implementation` pregunta entonces «¿Implemento este plan?». Sin plan, `plan` se saltea arriba y el sí le llega a `implementation`.
+		if (step.id === "plan") { if (!await planStep(session, ctx, step, ask, signal, answered && state.plan !== undefined)) return; }
+		else if (step.id === "merge") { if (!await mergePullRequest(session, ctx, step, ask, signal)) return; }
 		else if (!await pullRequest(session, ctx, step, ask, signal, answered)) return;
 	}
 }
@@ -217,7 +221,9 @@ async function implementation(session: FlowSession, ctx: ExtensionContext, step:
 	let state = session.current();
 	const resumed = state.stage === "working";
 	if (!resumed) {
-		if (ask && !await confirm(session, ctx, "implementation", `Implementación · issue #${state.issue.number}\n${state.issue.title}\n¿Implemento el pedido?`, { note: true }, signal)) return;
+		// Con un plan, la pregunta es por el plan vigente (y se puede contestar con una indicación que le llega al Implementador, junto al plan); sin él, por el pedido.
+		const plan = currentPlan(state);
+		if (ask && !await confirm(session, ctx, "implementation", plan ? `${planAsk(plan, state.issue.number)}\n¿Implemento este plan?` : `Implementación · issue #${state.issue.number}\n${state.issue.title}\n¿Implemento el pedido?`, { note: true }, signal)) return;
 		// Setup y gates de base pueden tardar minutos: cada comando se ve en el chat y en el pie, no sólo en la línea de estado.
 		const total = (step.settings.setup ?? []).length + (step.settings.gates ?? []).length;
 		// El panel, con sus teclas, sólo está en la TUI; en RPC y JSON lo escrito se sigue anotando.
@@ -266,7 +272,7 @@ async function openPullRequest(session: FlowSession, ctx: ExtensionContext, step
 	let state = session.current();
 	const commit = state.commit;
 	if (!commit) { await session.pause(ctx, "No hay un commit de implementation para publicar"); return false; }
-	const told = state.indications.filter((i) => i.step === "implementation").length;
+	const told = state.indications.filter((i) => i.step === "implementation" || i.step === "plan").length;
 	const mentions = told ? `\nEl cuerpo incluye ${told === 1 ? "tu indicación" : `tus ${told} indicaciones`}.` : "";
 	if (ask && !await confirm(session, ctx, "pr", `PR draft · issue #${state.issue.number}\nGates en verde · ${commit.sha.slice(0, 7)} ${terminalSafe(commit.message)}${mentions}\n¿Abro el PR draft?`, {}, signal)) return false;
 	session.working(ctx, "publicando el PR draft", "publico la rama y abro el PR draft.");

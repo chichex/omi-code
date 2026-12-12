@@ -18,20 +18,20 @@ test("borrador de perfiles: el primero queda predeterminado y los siguientes no 
 
 test("borrador de perfiles: asignar y vaciar celdas, con el orquestador como fila propia", () => {
 	const base = addProfile(empty, "Rápido");
-	const filled = setCell(setCell(base, "Rápido", "orchestrator", sonnet), "Rápido", "plan", haiku);
-	assert.deepEqual(filled.profiles[0], { name: "Rápido", orchestrator: sonnet, models: { plan: haiku } });
+	const filled = setCell(setCell(base, "Rápido", "orchestrator", sonnet), "Rápido", "smoke", haiku);
+	assert.deepEqual(filled.profiles[0], { name: "Rápido", orchestrator: sonnet, models: { smoke: haiku } });
 	assert.deepEqual(parseProfileCatalog(filled), filled, "lo que arma el borrador es un catálogo válido");
-	const cleared = setCell(setCell(filled, "Rápido", "orchestrator", undefined), "Rápido", "plan", undefined);
+	const cleared = setCell(setCell(filled, "Rápido", "orchestrator", undefined), "Rápido", "smoke", undefined);
 	assert.deepEqual(cleared.profiles[0], { name: "Rápido", models: {} }, "vaciar no deja claves colgando");
-	assert.deepEqual(filled.profiles[0]!.models, { plan: haiku }, "vaciar no muta el borrador anterior");
-	assert.deepEqual(setCell(filled, "No existe", "plan", haiku), filled, "un perfil que no está no cambia nada");
+	assert.deepEqual(filled.profiles[0]!.models, { smoke: haiku }, "vaciar no muta el borrador anterior");
+	assert.deepEqual(setCell(filled, "No existe", "smoke", haiku), filled, "un perfil que no está no cambia nada");
 });
 
 test("borrador de perfiles: renombrar arrastra el predeterminado y eliminar lo deja en ninguno", () => {
-	const two = setCell(addProfile(addProfile(empty, "Rápido"), "Cuidadoso"), "Rápido", "plan", haiku);
+	const two = setCell(addProfile(addProfile(empty, "Rápido"), "Cuidadoso"), "Rápido", "smoke", haiku);
 	const renamed = renameProfile(two, "Rápido", " Veloz ");
 	assert.deepEqual(renamed.profiles.map((profile) => profile.name), ["Veloz", "Cuidadoso"], "conserva el orden de las columnas");
-	assert.equal(renamed.defaultProfile, "Veloz"); assert.deepEqual(renamed.profiles[0]!.models, { plan: haiku });
+	assert.equal(renamed.defaultProfile, "Veloz"); assert.deepEqual(renamed.profiles[0]!.models, { smoke: haiku });
 	assert.equal(renameProfile(two, "Cuidadoso", "Lento").defaultProfile, "Rápido", "renombrar otro no toca el predeterminado");
 	const removed = removeProfile(two, "Rápido");
 	assert.deepEqual(removed, { version: 1, defaultProfile: null, profiles: [{ name: "Cuidadoso", models: {} }] }, "no se elige otro predeterminado por la persona");

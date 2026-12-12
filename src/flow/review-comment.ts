@@ -5,10 +5,15 @@
 // qué cambió su severidad, y lo descartado va aparte con su motivo.
 import { lensesOf, opensRound, redact, where } from "./findings.ts";
 import { code, prose } from "./markdown.ts";
-import type { Discarded, Finding, Round, Unasked } from "./state.ts";
+import type { Discarded, Finding, PlanRound, Round, Unasked } from "./state.ts";
 import { clipText } from "./words.ts";
 
 export const ROUND_MARKER = (number: number) => `<!-- omi-flow:round:${number} -->`;
+/** El comentario de una ronda de `plan` (#177) y el de cada versión del plan: marcadores propios, así que ninguno es el de una ronda de `pr`. Llevan el id del flujo (los primeros 12
+ * caracteres hexa de `state.id`): un issue que ya tiene el «Plan v1» de otra ejecución del flujo (publicado por la misma cuenta) no se toma por el de ésta. */
+const flowTag = (flow: string): string => flow.replace(/[^0-9a-f]/gi, "").slice(0, 12).toLowerCase();
+export const PLAN_ROUND_MARKER = (flow: string, number: number) => `<!-- omi-flow:plan-round:${flowTag(flow)}:${number} -->`;
+export const PLAN_MARKER = (flow: string, version: number) => `<!-- omi-flow:plan:${flowTag(flow)}:${version} -->`;
 export const REPLY_MARKER = (key: string) => `<!-- omi-flow:reply:${key} -->`;
 const firstLine = (body: string) => body.split("\n", 1)[0] ?? "";
 /** Un comentario de OMI: su marcador está en la primera línea. */
@@ -67,7 +72,7 @@ export function lensTally(round: Pick<Round, "findings" | "reviewed">): string |
  * piden nada: no entran en la ronda.» */
 export const unaskedLine = (count: number): string => count === 1 ? "1 comentario no pide nada: no entra en la ronda." : `${count} comentarios no piden nada: no entran en la ronda.`;
 // El link lo arma OMI con el repo y el id del comentario: si el estado trae otra cosa, va sin link.
-const COMMENT_URL = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(?:pull|issues)\/\d+#[a-z_-]+\d+$/;
+export const COMMENT_URL = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(?:pull|issues)\/\d+#[a-z_-]+\d+$/;
 /** Un comentario que no entró, como ítem de lista: quién, dónde, un extracto corto y la clase que le dio el modelo, así un error se ve.
  * Ej.: «- `@maria` · [comentario](https://github.com/o/r/pull/7#issuecomment-9) · «Corregido en abc1234…» · **informa**». */
 export const unaskedItem = (item: Unasked): string =>
@@ -86,21 +91,22 @@ export function unverifiedTail(round: Pick<Round, "findings">, short: boolean): 
 }
 const listed = (findings: readonly Finding[], budget: number): string[] => fit(findings.map(findingLine), budget, moreInState, MAX_LISTED);
 
-/** El comentario de una ronda: los hallazgos de todos los lentes (ya verificados: sin repetidos y con qué lentes los vieron) y de las
- * personas, lo que quedó anotado, lo que el verificador descartó, los comentarios que no piden nada (uno por línea) y los lentes sin resultado. Si el verificador no dio resultado, lo dice.
- * Con la última revisión no se corrige nada: lo que se mergea es lo que se revisó. */
-export function roundComment(round: Round, max: number): string {
+/** Lo que el comentario de una ronda dice distinto según el step: quién corrige (`fixer`), qué pasa con lo que queda sin corregir en la última revisión (`last`) y la firma (`footer`). */
+interface RoundWords { fixer: string; last: string; footer: string }
+/** Lo que una ronda de `pr` y una de `plan` tienen para contar. */
+type Reviewed = Pick<Round, "number" | "findings" | "missing" | "discarded" | "unasked" | "unverified" | "reviewed" | "notes">;
+
+/** El cuerpo del comentario de una ronda: los hallazgos de todos los lentes (ya verificados: sin repetidos y con qué lentes los vieron) y de las
+ * personas, lo que quedó anotado, lo que el verificador descartó, los comentarios que no piden nada (uno por línea) y los lentes sin resultado. Si el verificador no dio resultado, lo dice. */
+function roundLines(round: Reviewed, max: number, words: RoundWords): string[] {
 	// Cada lista tiene su parte de GITHUB_TEXT_LIMIT: 32 000 + 11 000 + 8 000 + 3 000 + 5 000 + 1 000 (las notas de los lentes de workflow) + 2 000 (los hallazgos por lente), más los títulos: el margen hasta el tope de GitHub lo cubre.
 	const opening = round.findings.filter(opensRound), noted = round.findings.filter((finding) => !opensRound(finding)), last = round.number >= max, dropped = round.discarded ?? [], unasked = round.unasked ?? [];
 	const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`, tally = lensTally(round);
 	return [
-		ROUND_MARKER(round.number),
-		`### Revisión de OMI Flow · ronda ${round.number} de ${max}`,
-		`Commit revisado: ${code(round.commit.slice(0, 7))}.`, "",
 		...(round.unverified ? [`**Sin verificar**: el verificador no dio resultado (${publishable(round.unverified, 300)}). ${unverifiedTail(round, false)}`, ""] : []),
 		...(opening.length
-			? [last ? `**${plural(opening.length, "hallazgo queda", "hallazgos quedan")} sin corregir**: es la última revisión y sólo anota, así lo que se mergea es lo que se revisó.`
-				: `**${plural(opening.length, "hallazgo abre", "hallazgos abren")} ronda**: el Implementador ${opening.length === 1 ? "lo corrige" : "los corrige"}.`, ...listed(opening, 32_000), ""]
+			? [last ? `**${plural(opening.length, "hallazgo queda", "hallazgos quedan")} sin corregir**: ${words.last}`
+				: `**${plural(opening.length, "hallazgo abre", "hallazgos abren")} ronda**: ${words.fixer} ${opening.length === 1 ? "lo corrige" : "los corrige"}.`, ...listed(opening, 32_000), ""]
 			: ["No hay hallazgos que abran ronda.", ""]),
 		...(noted.length ? ["**Anotados** (no abren ronda):", ...listed(noted, 11_000), ""] : []),
 		...(dropped.length ? ["**Descartados por el verificador** (no abren ronda):", ...discardedList(dropped), ""] : []),
@@ -108,17 +114,48 @@ export function roundComment(round: Round, max: number): string {
 		...(tally ? [`**Hallazgos por lente** (los de arriba, ya verificados): ${tally}.`, ""] : []),
 		...(round.missing.length ? ["**Lentes sin resultado** (no frenan la revisión):", ...fit(round.missing.map((miss) => `- ${code(miss.lens)}: ${publishable(miss.reason, 300)}`), 5_000, moreInState), ""] : []),
 		...(round.notes?.length ? ["**Notas de los lentes de workflow** (el resultado vale):", ...fit(round.notes.map((note) => `- ${code(note.lens)}: ${publishable(note.text, 300)}`), 1_000, moreInState), ""] : []),
-		"<sub>Revisión de OMI Flow, con los lentes de `pr`.</sub>",
+		words.footer,
+	];
+}
+
+/** El comentario de una ronda de `pr`. Con la última revisión no se corrige nada: lo que se mergea es lo que se revisó. */
+export function roundComment(round: Round, max: number): string {
+	return [
+		ROUND_MARKER(round.number),
+		`### Revisión de OMI Flow · ronda ${round.number} de ${max}`,
+		`Commit revisado: ${code(round.commit.slice(0, 7))}.`, "",
+		...roundLines(round, max, {
+			fixer: "el Implementador", last: "es la última revisión y sólo anota, así lo que se mergea es lo que se revisó.",
+			footer: "<sub>Revisión de OMI Flow, con los lentes de `pr`.</sub>",
+		}),
+	].join("\n");
+}
+
+/** El comentario de una ronda de `plan` en el issue (#177): lo mismo que el de `pr`, sobre la versión del plan que se revisó. Con la última revisión no se corrige nada: el
+ * Implementador recibe el plan como se revisó, con lo que quedó anotado. */
+export function planRoundComment(round: Pick<PlanRound, "number" | "version"> & Reviewed, max: number, flow: string): string {
+	return [
+		PLAN_ROUND_MARKER(flow, round.number),
+		`### Revisión del plan de OMI Flow · ronda ${round.number} de ${max}`,
+		`Plan revisado: ${code(`Plan v${round.version}`)}.`, "",
+		...roundLines(round, max, {
+			fixer: "el Planificador", last: "es la última revisión del plan y sólo anota: el Implementador recibe el plan como se revisó, con lo que quedó anotado.",
+			footer: "<sub>Revisión de OMI Flow, con los lentes de `plan`.</sub>",
+		}),
 	].join("\n");
 }
 
 /** La respuesta a un comentario de una persona, con lo que se hizo. Ej.: «Corregido en `abc1234`.» o «No lo cambio porque …». */
-export function replyBody(finding: Finding, fixed: string | undefined): string {
+export const replyBody = (finding: Finding, fixed: string | undefined): string => replyWith(finding, fixed && code(fixed.slice(0, 7)));
+/** La respuesta a un comentario de una persona sobre un plan (#177). `version`: la versión que lo corrigió, si lo corrigió. Ej.: «Corregido en Plan v2.» o «No lo cambio porque …». */
+export const planReplyBody = (finding: Finding, version: number | undefined): string => replyWith(finding, version === undefined ? undefined : `Plan v${version}`);
+/** `fixed`: dónde se corrigió, ya listo para publicar. */
+function replyWith(finding: Finding, fixed: string | undefined): string {
 	const comment = finding.comment;
 	if (!comment) throw new Error("Sólo se responde a un comentario de una persona");
 	const note = finding.outcome?.note.trim().replace(/[.\s]+$/, "") ?? "";
 	const said = finding.outcome?.fixed && fixed
-		? `Corregido en ${code(fixed.slice(0, 7))}.${note ? ` ${publishable(note)}.` : ""}`
+		? `Corregido en ${fixed}.${note ? ` ${publishable(note)}.` : ""}`
 		: note ? `No lo cambio porque ${publishable(note)}.` : "No lo cambio.";
 	// El hilo de una línea del diff ya muestra a quién se responde; un comentario general, no.
 	const quote = comment.kind === "line" ? [] : [`En respuesta a ${code(`@${comment.author}`)}: «${publishable(finding.text, 160)}»`, ""];

@@ -3,6 +3,7 @@
 // que hoy no se muestra queda guardado para el step que la vuelva a usar.
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
+import { OMI_LENSES } from "../flow/config.ts";
 
 /** Una fila de la tabla: su clave de texto (`orchestrator`, `implementer`, `pr.security`) y cómo se llama en pantalla. */
 export interface ProfileRowDef { key: string; label: string }
@@ -18,11 +19,22 @@ export const PR_LENS_ROWS: readonly ProfileRowDef[] = PR_LENSES.map((lens) => ({
 /** El verificador de las rondas de `pr` (#150): junta los hallazgos repetidos de los lentes, revisa su severidad y descarta lo que el
  * material contradice. Fila nueva: no viene de ninguna vieja (no es un lente) y, vacía, usa el modelo del Orquestador. */
 export const PR_VERIFIER_ROW: ProfileRowDef = { key: "pr.verificador", label: "pr · verificador" };
+/** El Planificador de `plan` en OMI Flow (#133, Fase 5): una llamada aislada que lee el repo en la base fijada y escribe el plan. Vacía, usa el modelo del Orquestador. */
+export const PLANNER_ROW: ProfileRowDef = { key: "planner", label: "Planificador" };
+/** Los lentes de `plan` (#177): todos los que acepta `.omi/flow.json`, no sólo los del default. Cada uno tiene su fila `plan · <lens>`; sin celda, usa el modelo del Orquestador. */
+export const PLAN_LENSES: readonly string[] = OMI_LENSES;
+export const PLAN_LENS_ROWS: readonly ProfileRowDef[] = PLAN_LENSES.map((lens) => ({ key: `plan.${lens}`, label: `plan · ${lens}` }));
+/** El verificador de las rondas de `plan` (#177): lo mismo que `pr · verificador`, sobre el plan. Fila nueva: no viene de ninguna vieja y, vacía, usa el modelo del Orquestador. */
+export const PLAN_VERIFIER_ROW: ProfileRowDef = { key: "plan.verificador", label: "plan · verificador" };
 /** Cada fila nueva de OMI Flow toma su valor de la vieja equivalente, así no hay que volver a elegir. Una vieja puede alimentar a
  * varias nuevas: se copia a todas de una vez y recién después se borra, así ninguna se queda sin su valor. Se mueve una sola vez:
  * si quedara, vaciar la nueva la volvería a copiar.
- * Ej.: `implement` (Implementar) → `implementer` (Implementador); `explore` (Explorar) → `explorer` (Exploración); `reviewLocal` (Review local) → `pr.security`, `pr.quality`… */
-const ROW_ORIGINS: Readonly<Record<string, string>> = { implementer: "implement", [EXPLORER_ROW.key]: "explore", ...Object.fromEntries(PR_LENS_ROWS.map((row) => [row.key, "reviewLocal"])) };
+ * Ej.: `implement` (Implementar) → `implementer` (Implementador); `explore` (Explorar) → `explorer` (Exploración); `reviewLocal` (Review local) → `pr.security`, `pr.quality`…;
+ * `plan` (Planificar) → `planner` (Planificador); `verify` (Verificar) → `plan.security`, `plan.completeness`… */
+const ROW_ORIGINS: Readonly<Record<string, string>> = {
+	implementer: "implement", [EXPLORER_ROW.key]: "explore", [PLANNER_ROW.key]: "plan",
+	...Object.fromEntries(PR_LENS_ROWS.map((row) => [row.key, "reviewLocal"])), ...Object.fromEntries(PLAN_LENS_ROWS.map((row) => [row.key, "verify"])),
+};
 /** Filas que ya no existen: «Clasificar» (`classify`) la hace el Orquestador en el triage. Si un perfil la tiene, se borra al leerlo. */
 const RETIRED_ROWS: readonly string[] = ["classify"];
 function withRowOrigins(profile: ModelProfile): ModelProfile {
@@ -57,7 +69,10 @@ PROFILE_THINKING_LEVELS satisfies readonly Static<typeof Thinking>[];
  * Van en lower_snake_case; `reviewLocal` es la única del formato anterior que no lo cumple y sigue leyéndose. `orchestrator`
  * no va acá: es el modelo del chat y tiene su propio campo. */
 export const PROFILE_ROW_KEY = "^(?!orchestrator$)(?:reviewLocal|[a-z][a-z0-9_]{0,63}(?:\\.[a-z][a-z0-9_]{0,63})?)$";
-const Models = Type.Record(Type.String({ pattern: PROFILE_ROW_KEY }), Cell, { additionalProperties: false, maxProperties: 64 });
+/** Cuántas filas guarda un perfil, como mucho. Una fila vieja puede alimentar a varias nuevas (`verify` → siete `plan · <lente>`, `reviewLocal` → cinco `pr · <lente>`) y la migración las suma antes
+ * de borrarla: el tope deja lugar para que un perfil válido que ya tenía muchas filas siga siendo válido después de migrarse (y, guardado así, se pueda volver a leer). */
+const MAX_ROWS = 128;
+const Models = Type.Record(Type.String({ pattern: PROFILE_ROW_KEY }), Cell, { additionalProperties: false, maxProperties: MAX_ROWS });
 const Profile = Type.Object({ name: Name, orchestrator: Type.Optional(Cell), models: Models }, { additionalProperties: false });
 export type ModelProfile = Static<typeof Profile>;
 const Catalog = Type.Object({

@@ -1,19 +1,24 @@
 // Qué hace esta versión con cada step de `.omi/flow.json`. Cada fase de #133 suma los suyos; hasta entonces, un step que
 // todavía no existe se saltea con un aviso y queda anotado, así un flow.json escrito para después no frena el flujo.
+// `plan` (Fase 5) corre si el triage dijo «con plan» (o si el flujo no tiene triage: sin él nadie dijo que no); con «sin plan» se saltea y lo dice.
 import type { FlowConfig, FlowStep } from "./config.ts";
 import type { FlowState } from "./state.ts";
 
 /** agent: lo hace un agente en la sesión; host: lo hace OMI. */
 export type StepRun = { kind: "agent" } | { kind: "host" } | { kind: "skip"; reason: string };
-const LATER: Record<string, number> = { plan: 5, ship: 6 };
+const LATER: Record<string, number> = { ship: 6 };
 
-/** `state`: el triage ya decidió y `plan` (que llega en la Fase 5) lo dice al saltearse. */
-export function stepRun(step: FlowStep, state?: Pick<FlowState, "triage">): StepRun {
+/** `state`: el triage ya decidió. Con «sin plan», `plan` se saltea y dice lo que decidió el triage. */
+export function stepRun(step: FlowStep, state?: Pick<FlowState, "triage" | "plan">): StepRun {
 	if (step.kind !== "omi") return { kind: "skip", reason: "los steps propios llegan en la Fase 6 de OMI Flow" };
 	if (step.id === "implementation") return { kind: "agent" };
 	if (step.id === "disambiguation" || step.id === "triage" || step.id === "pr" || step.id === "merge") return { kind: "host" };
-	const triage = step.id === "plan" ? state?.triage : undefined;
-	return { kind: "skip", reason: `${step.id} llega en la Fase ${LATER[step.id] ?? "siguiente"} de OMI Flow${triage ? ` (el triage dijo ${triage.plan ? "con plan" : "sin plan"}: ${triage.reason})` : ""}`.slice(0, 500) };
+	if (step.id === "plan") {
+		// Un plan que ya se escribió se retoma aunque el triage no lo pida: nunca se pierde por una relectura.
+		const triage = state?.triage;
+		return !triage || triage.plan || state?.plan ? { kind: "host" } : { kind: "skip", reason: `el triage dijo sin plan: ${triage.reason}`.slice(0, 500) };
+	}
+	return { kind: "skip", reason: `${step.id} llega en la Fase ${LATER[step.id] ?? "siguiente"} de OMI Flow` };
 }
 
 export function stepOf(config: FlowConfig, id: string): FlowStep {

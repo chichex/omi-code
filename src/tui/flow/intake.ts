@@ -26,8 +26,8 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
 
 /** Una llamada aislada: qué es (para el motivo si no hay resultado), qué muestra el panel, de qué fila de Perfiles sale su modelo (sin fila, el Orquestador) y
  * lo que se le manda. Sin resultado tras los reintentos, tira: el flujo pausa con el motivo y no crea nada. */
-interface Spec<T> { what: string; label: string; detail: string; row?: ProfileRowDef; system: string; user: string; tools?: ToolKit; parse(raw: string): Done<T> }
-async function modelCall<T>(session: FlowSession, ctx: ExtensionContext, signal: AbortSignal, spec: Spec<T>): Promise<T> {
+export interface Spec<T> { what: string; label: string; detail: string; row?: ProfileRowDef; system: string; user: string; tools?: ToolKit; parse(raw: string): Done<T> }
+export async function modelCall<T>(session: FlowSession, ctx: ExtensionContext, signal: AbortSignal, spec: Spec<T>): Promise<T> {
 	const { profile } = resolveSessionProfile(await session.profiles.readCatalog(), sessionProfileName(ctx));
 	const model = rowModel(ctx, profile, spec.row);
 	session.working(ctx, spec.label, spec.detail);
@@ -92,12 +92,13 @@ async function askInference(session: FlowSession, ctx: ExtensionContext, signal:
 const BODY_MAX = 65_000;
 /** Reescribe la sección de OMI del issue sobre el cuerpo que tiene ahora, leído tal cual (sin controles sacados): lo de afuera no se toca. Antes de escribir vuelve a leer: si
  * alguien editó el issue mientras tanto, arma la sección de nuevo sobre su cuerpo y no lo pisa (queda una ventana mínima entre esa lectura y la escritura: GitHub no deja
- * escribir condicionado a la versión). Devuelve el cuerpo escrito. */
-async function writeSection(session: FlowSession, signal: AbortSignal, block: string): Promise<string> {
+ * escribir condicionado a la versión). Devuelve el cuerpo escrito. `limit` en false (el plan, #177): no se mide el cuerpo contra los 65 536 de GitHub, que no es el tope real:
+ * se intenta y, si GitHub lo rechaza por largo, lo ve quien llama (`bodyTooLong`). */
+export async function writeSection(session: FlowSession, signal: AbortSignal, block: string, limit = true): Promise<string> {
 	const state = session.current(), gh = { runner: session.runner, signal }, number = state.issue.number;
 	for (let attempt = 1; ; attempt++) {
 		const issue = await readIssue(gh, state.mainRoot, state.repo, number, { raw: true }), body = withSection(issue.body, block);
-		if (body.length > BODY_MAX) throw new Error(`El cuerpo del issue #${number} no tiene lugar para la sección de OMI: GitHub no acepta más de 65 536 caracteres.`);
+		if (limit && body.length > BODY_MAX) throw new Error(`El cuerpo del issue #${number} no tiene lugar para la sección de OMI: GitHub no acepta más de 65 536 caracteres.`);
 		if (body === issue.body) return body;
 		if ((await readIssue(gh, state.mainRoot, state.repo, number, { raw: true })).body === issue.body) { await editIssueBody(gh, state.mainRoot, state.repo, number, body); return body; }
 		if (attempt >= 3) throw new Error(`El issue #${number} sigue cambiando mientras OMI escribe su sección: no lo pisé. /omi-flow lo reintenta.`);

@@ -1,6 +1,7 @@
-// La sección de OMI en el cuerpo del issue (#133, Fase 4): va al final, entre marcadores, y lleva las inferencias con lo que se contestó o decidió y el
-// triage. Se reescribe entera cada vez. El pedido de arriba no se toca: queda byte a byte, también con lo que la persona escribió después. Un marcador
+// La sección de OMI en el cuerpo del issue (#133, Fase 4): va al final, entre marcadores, y lleva las inferencias con lo que se contestó o decidió, el
+// triage y, con `plan` (Fase 5), el plan vigente (o el link a su comentario si no entra en el cuerpo). Se reescribe entera cada vez. El pedido de arriba no se toca: queda byte a byte, también con lo que la persona escribió después. Un marcador
 // dentro de un bloque de código del pedido no es el de OMI. Todo dato que se publica pasa por el tapado de secretos y por markdown.ts. Lógica pura.
+import { planSection } from "./plan-text.ts";
 import { fit, moreInState, publishable } from "./review-comment.ts";
 import type { FlowState, Inference } from "./state.ts";
 import { terminalSafe } from "./terminal.ts";
@@ -69,14 +70,15 @@ function inferenceLine(inference: Inference): string {
 /** Cuánto ocupan, como mucho, las inferencias de la sección: con el triage y el título, la sección entera queda en unos 12 000 caracteres y el pedido de un issue nuevo
  * (`ISSUE_REQUEST_MAX`) deja lugar de sobra bajo el tope de GitHub. Lo que no entra lo dice la última línea. */
 const INFERENCES_BUDGET = 9_000;
-/** La sección de OMI, entera, con sus marcadores: las inferencias con su respuesta y el triage, si ya corrió. */
-export function sectionBlock(state: Pick<FlowState, "intake" | "triage">): string {
-	const inferences = state.intake?.inferences ?? [], { triage } = state;
+/** La sección de OMI, entera, con sus marcadores: las inferencias con su respuesta, el triage, si ya corrió, y el plan vigente, si `plan` ya lo escribió. */
+export function sectionBlock(state: Pick<FlowState, "intake" | "triage" | "plan">): string {
+	const inferences = state.intake?.inferences ?? [], { triage } = state, version = state.plan?.versions.at(-1);
 	return [
 		SECTION_BEGIN, "## OMI Flow", "",
 		"_OMI escribe esta sección y la reescribe entera en cada step. El pedido, arriba, no se toca: si lo editás, OMI lo toma como un comentario tuyo._", "",
 		"### Inferencias", ...(inferences.length ? fit(inferences.map(inferenceLine), INFERENCES_BUDGET, moreInState) : ["El pedido estaba claro: OMI no tuvo nada que suponer."]),
 		...(triage ? ["", "### Triage", `**${triage.plan ? "Con plan" : "Sin plan"}** · ${publishable(triage.reason, 600)}`] : []),
+		...(version ? ["", ...planSection(version)] : []),
 		SECTION_END,
 	].join("\n");
 }

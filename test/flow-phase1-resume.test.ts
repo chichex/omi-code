@@ -145,8 +145,8 @@ test("flow_fase1: un .omi/flow.json inválido no arranca nada; sin archivo vale 
 	await d.settle();
 	await until(async () => (await d.state())?.status === "done", "el flujo termina");
 	const state = (await d.state())!;
-	assert.deepEqual(state.skipped.map((s) => s.step), ["plan", "ship"], "triage ya existe: corre y dice sin plan; plan y ship llegan después");
-	assert.match(state.skipped[0]!.reason, /Fase 5.*el triage dijo sin plan: es un cambio chico y acotado/); assert.match(state.skipped[1]!.reason, /Fase 6/);
+	assert.deepEqual(state.skipped.map((s) => s.step), ["plan", "ship"], "triage ya existe: corre y dice sin plan, así que plan se saltea; ship llega después");
+	assert.match(state.skipped[0]!.reason, /^el triage dijo sin plan: es un cambio chico y acotado$/); assert.match(state.skipped[1]!.reason, /Fase 6/);
 	assert.deepEqual(state.triage, { plan: false, reason: "es un cambio chico y acotado", published: true });
 	assert.deepEqual(state.rounds!.map((round) => [round.number, round.skipped]), [[1, true]], "No deja la revisión sin hacer, anotada en el estado");
 	assert.ok(state.merge, "el default mergea");

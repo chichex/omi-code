@@ -81,6 +81,9 @@ export async function createIssue(g: GitHub, root: string, repo: string, draft: 
 	return { number, url: `https://github.com/${repo}/issues/${number}` };
 }
 
+/** GitHub rechazó un cuerpo o un comentario por largo («Body is too long (maximum is 65536 characters)»). El tope real no es el de la documentación: se intenta y se mira qué dice GitHub. */
+export const bodyTooLong = (error: unknown): boolean => error instanceof Error && /too long|maximum is [\d,. ]+ characters|exceeds the maximum/i.test(error.message);
+
 /** El cuerpo del issue, reemplazado. */
 export async function editIssueBody(g: GitHub, root: string, repo: string, number: number, body: string): Promise<void> {
 	if (!Number.isSafeInteger(number) || number < 1) throw new Error("Número de issue inválido");
