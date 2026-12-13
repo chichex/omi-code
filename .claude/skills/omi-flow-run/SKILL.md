@@ -35,11 +35,21 @@ rex window new omi-flow-N -c /home/chiche/workspace/omi-code --interactive --jso
 
 ## 3. Vigilar
 
-Corré `scripts/watch.sh BLOCK N` en background. Avisa cuando el flujo pide una decisión, se pausa o termina, y deja
-el estado y la pantalla. Abrir el PR no lo corta: no hay nada que hacer ahí. No mires la pantalla a cada rato: sólo gasta contexto. Después de contestar, volvé a correr `watch.sh`.
+Corré `scripts/watch.sh BLOCK N` en background. Avisa cuando el flujo pide una decisión, publica el comentario de una ronda, se pausa
+o termina, y deja el estado y la pantalla. Abrir el PR no lo corta: no hay nada que hacer ahí. No mires la pantalla a cada rato: sólo gasta contexto. Después de contestar, volvé a correr `watch.sh`.
+
+- **El comentario de una ronda** (de `plan` o de `pr`) no pide nada. Mirá en `flow-state.py N` los hallazgos y si `claude_review` quedó
+  «sin revisar» (paso 5), anotá lo raro y volvé a correr `watch.sh`. Ejemplo: en #178, `claude_review` falló en la ronda 1 y recién se
+  vio al final.
+- **El campo de una indicación («c comenta») también lo corta:** mientras está abierto, el pie dice «Esperando decisión», como en una
+  pregunta. Mandá la indicación y volvé a correr `watch.sh`.
+- **Con `merge.auto` en `true` no hay tiempo de pausar antes del merge.** El merge sale segundos después del comentario de la última
+  ronda (en #178, 12 s). Si esa ronda deja un `high` o un `critical` sin corregir, decíselo a la persona en el reporte. Si quiere
+  verlo antes del merge, la perilla es `merge.auto: false`, y esa decisión es suya.
 
 Mientras vigilás, anotá en una bitácora lo que veas raro de OMI, con su evidencia: qué pasó, dónde se ve (estado, pantalla, PR) y
-qué esperabas. Es la materia prima del paso 7.
+qué esperabas. Es la materia prima del paso 7. Guardala en `.git/omi/bitacora-N.md` del repo principal: no se commitea y sobrevive a
+un reinicio. La del flujo de #177 estaba en `/tmp` y se perdió con un corte de luz.
 
 ## 4. Qué hacer en cada parada
 
@@ -148,9 +158,15 @@ evidencia en un comentario. Un issue nuevo sigue el formato de la casa, como #14
 
 1. **Confirmá el merge:** `gh pr view <PR> --json state,mergeCommit` y el estado `done` del flujo. El flujo ya borró su worktree.
 2. **El release:** esperá el workflow `Release` de `main` y anotá la versión (`gh release list --limit 1`).
-3. **Los comentarios del PR no se responden a mano.** OMI responde cada comentario de una persona dentro de la ronda («Corregido en `abc1234`»
-   o «No lo cambio porque …»), y los hallazgos de `claude_review` salen en el comentario de la ronda, no como comentarios sueltos. Mirá que
-   estén respondidos (`gh pr view <PR> --json comments`); si falta alguno, anótalo en la bitácora (paso 7) en vez de contestarlo vos: una
+3. **Los comentarios del PR no se responden a mano.** OMI trata dentro de la ronda los comentarios de las personas con permiso de
+   escritura. A un pedido le contesta «Corregido en `abc1234`» o «No lo cambio porque …». No contesta los que sólo informan o aprueban,
+   como un «LGTM», ni los de personas sin escritura. Los hallazgos de `claude_review` salen en el comentario de la ronda, no como
+   comentarios sueltos. Un pedido puede estar en tres lugares, y OMI lee los tres (`src/flow/github-comments.ts`):
+   - los comentarios generales: `gh pr view <PR> --json comments`;
+   - los comentarios en líneas del diff: `gh api repos/chichex/omi-code/pulls/<PR>/comments`;
+   - el texto de las reviews: `gh api repos/chichex/omi-code/pulls/<PR>/reviews`.
+
+   Si un pedido de una persona con escritura quedó sin respuesta, anótalo en la bitácora (paso 7) en vez de contestarlo vos: una
    respuesta tuya duplicaría la de OMI o diría «Corregido» de algo que la ronda decidió no cambiar.
 4. **Limpieza:**
    - La rama del flujo, local y en GitHub, si su commit es el head del PR mergeado (`git branch -D`, `git push origin --delete`).
