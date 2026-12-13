@@ -707,7 +707,7 @@ test("finish: el recibo lleva el motivo y los conteos de review, y distingue res
 
 test("review + finish con el runner de verdad: un SDK colgado se corta por plazo y deja motivo y turnos, y finish escribe el recibo aunque la señal de review ya venció", async (t) => {
 	const f = await stageFixture(t), log: string[] = [], events = [said("m1", reads("Read")), said("m1", { type: "text" }), said("m2")];
-	const stage = stageDeps({ signal: () => AbortSignal.timeout(15), run: (input) => runReadonlyGhaReview({ ...input, query: () => sdkStream(events, "hang", log), exitWaitMs: 10 }) });
+	const stage = stageDeps({ signal: () => { const cut = new AbortController(); setTimeout(() => cut.abort(new DOMException("plazo", "TimeoutError")), 15); return cut.signal; }, run: (input) => runReadonlyGhaReview({ ...input, query: () => sdkStream(events, "hang", log), exitWaitMs: 10 }) });
 	assert.equal(await reviewStage({ directory: f.directory, prRoot: f.prRoot, env: { REVIEW_STARTED_AT: MARK } }, stage.deps), false);
 	assert.equal(stage.lines.length, 1); assert.match(stage.lines[0]!, /^Reviewer sin resultado: aborted \(2 de 80 turnos, \d+ s\)$/);
 	assert.deepEqual(log, ["close", "return"]); assert.equal(await exists(join(f.prRoot, ".git")), true);
