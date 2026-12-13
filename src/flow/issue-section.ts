@@ -60,10 +60,15 @@ export function withSection(body: string, block: string): string {
 }
 
 const WHO = { person: "la persona contestó", omi: "OMI decidió" } as const;
-/** Ej.: «- **Qué** (75 %): ¿El botón va en el header? → la persona contestó: En el header (Arriba, junto al logo)». */
+/** Cuánto de la cita con la que el pedido resolvió una inferencia se muestra en la sección; el estado la guarda entera. Así varias citas largas no dejan afuera inferencias enteras. */
+const QUOTE_SHOWN = 300;
+/** Ej.: «- **Qué** (75 %): ¿El botón va en el header? → la persona contestó: En el header (Arriba, junto al logo)». Si lo resolvió el pedido, con la frase que lo dice (si la tiene):
+ * «- **Cómo** (55 %): ¿Las filas nuevas heredan las claves viejas? → Lo dice el pedido: Claves viejas plan/verify — "Las filas nuevas heredan el valor de las viejas"». */
 function inferenceLine(inference: Inference): string {
 	const { resolution } = inference;
-	const chosen = resolution ? `${WHO[resolution.by]}: ${publishable(resolution.choice, 400)}${resolution.description ? ` (${publishable(resolution.description, 200)})` : ""}` : "sin resolver";
+	const chosen = !resolution ? "sin resolver"
+		: resolution.by === "request" ? `Lo dice el pedido: ${publishable(resolution.choice, 400)}${resolution.quote ? ` — "${publishable(resolution.quote, QUOTE_SHOWN)}"` : ""}`
+		: `${WHO[resolution.by]}: ${publishable(resolution.choice, 400)}${resolution.description ? ` (${publishable(resolution.description, 200)})` : ""}`;
 	return `- **${inference.kind === "what" ? "Qué" : "Cómo"}** (${inference.confidence} %): ${publishable(inference.text, 400)} → ${chosen}`;
 }
 

@@ -81,10 +81,18 @@ no existen (`ship` y los steps propios) se saltean con un aviso y quedan anotado
   3. **Inferencias.** Otra llamada aislada, con el modelo del Orquestador, recibe el pedido y la exploración y devuelve lo que hay que suponer. Cada
      inferencia lleva su tipo (`what`, qué; o `how`, cómo), el texto, la confianza (de 0 a 100) y las opciones que evaluó, la recomendada primero. El prompt
      trae una guía de puntuación: lo que el pedido dice explícitamente vale 100, una convención que el repo ya sigue en todos lados vale más de 90, y algo
-     irreversible o de seguridad baja la confianza del cómo. Una confianza con decimales se redondea hacia abajo (79,6 contra un umbral de 80 pregunta).
-  4. **Preguntas.** OMI pregunta las que están **bajo el umbral** (`settings.confidence.what` o `.how`, según el tipo), de a una, con sus opciones y
+     irreversible o de seguridad baja la confianza del cómo: una duda de ese tipo no pasa de 60 mientras el pedido no la responda (si el pedido da la respuesta, el tope no rige y vale 100).
+     Una confianza con decimales se redondea hacia abajo (79,6 contra un umbral de 80 pregunta). **Lo que el pedido decide no se pregunta**: una sección «Decisiones (vetables)» del pedido son decisiones
+     tomadas («vetable» quiere decir que la persona puede cambiarlas después, no que estén abiertas), y su respuesta vale 100 aunque toque datos o seguridad. Una inferencia que el pedido responde trae,
+     además, `quote` (opcional): la frase del pedido que la responde, copiada tal cual (de un comentario, sin los escapes de JSON con que el modelo lo lee).
+  4. **Preguntas.** Primero OMI comprueba las citas, sin fiarse del puntaje: busca cada `quote` en lo que vio el modelo, normalizando sólo los espacios. Cuentan el título del issue y su cuerpo
+     (cada uno por separado, hasta donde entra en la llamada y sin la marca de corte) y el texto de cada comentario que cuenta (tal cual o con los escapes de JSON, `\"` y `\n`, con que lo ve el
+     modelo), sin cruzar de un texto a otro; no cuentan la exploración, los avisos de OMI ni los autores. La cita tiene que tener al menos tres palabras, estar de corrido tal cual (en un párrafo o en un
+     encabezado, con el Markdown como está) y, ya limpia (en una línea, sin controles y con los secretos tapados), medir hasta 1 000 caracteres: si pasa, se ignora, no se recorta. Con una cita así la
+     inferencia queda **resuelta por el pedido** con la recomendada, sin preguntar y sin mirar su confianza (que queda como la dio el modelo); la cita se guarda en la resolución y la sección del
+     issue la muestra. Sin cita, o con una que no está en el pedido, la cita se ignora y **vale el umbral**: OMI pregunta las que están **bajo el umbral** (`settings.confidence.what` o `.how`, según el tipo), de a una, con sus opciones y
      «Escribir otra respuesta», como `omi_ask`; **Esc** pausa. Las que están en el umbral o arriba las decide OMI con la recomendada y las anota. Un pedido sin
-     nada bajo el umbral no pregunta; igual anota en la sección lo que decidió OMI. La respuesta lleva, de la opción elegida, lo que implicaba (con un
+     nada bajo el umbral no pregunta; igual anota en la sección lo que decidió OMI o lo que ya decía el pedido, y el aviso cuenta por separado unas y otras. La respuesta lleva, de la opción elegida, lo que implicaba (con un
      label corto, «Sí», se perdería), tanto en la sección como en lo que reciben los steps que siguen; lo que la persona escribe con sus palabras se guarda con los
      secretos tapados.
 
@@ -92,9 +100,10 @@ no existen (`ship` y los steps propios) se saltean con un aviso y quedan anotado
      |---|---|---|
      | ¿El botón va en el header? (qué) | 75 % | Pregunta |
      | ¿Uso zod o typebox? (cómo) | 75 % | Decide y lo anota |
+     | ¿Las filas nuevas heredan las claves viejas? (cómo), con una cita que está en el pedido | 55 % | Lo decide el pedido, sin preguntar |
 
   5. **El issue.** Al terminar, si el pedido no era un issue, **recién ahí lo crea**, con el pedido arriba, tal cual. Si era un issue, actualiza su sección de OMI.
-     En los dos casos la sección lleva cada inferencia con lo que contestó la persona o lo que decidió OMI (ver [La sección de OMI en el issue](#la-sección-de-omi-en-el-issue)).
+     En los dos casos la sección lleva cada inferencia con lo que contestó la persona, lo que ya decía el pedido o lo que decidió OMI (ver [La sección de OMI en el issue](#la-sección-de-omi-en-el-issue)).
   6. **Los steps que siguen** (`triage`, el Implementador, los lentes y el verificador) reciben el pedido, los comentarios y las inferencias resueltas.
 
   Para escribir la sección de OMI (en `disambiguation` y en `triage`) OMI **no mide el cuerpo del issue contra un tope supuesto**: intenta la edición y, si GitHub la rechaza por largo, el flujo pausa con el motivo que dio GitHub (sin controles de terminal y con los secretos tapados). Nada se da por publicado: `/omi-flow` la reintenta, sin repetir las llamadas que ya quedaron guardadas.
@@ -194,6 +203,7 @@ _OMI escribe esta sección y la reescribe entera en cada step. El pedido, arriba
 ### Inferencias
 - **Qué** (75 %): ¿El botón va en el header? → la persona contestó: En el header (Arriba, junto al logo)
 - **Cómo** (75 %): ¿Uso zod o typebox? → OMI decidió: typebox (Lo que ya usa el repo)
+- **Cómo** (55 %): ¿Las filas nuevas heredan las claves viejas? → Lo dice el pedido: Claves viejas plan/verify — "Las filas nuevas heredan el valor de las viejas"
 
 ### Triage
 **Sin plan** · es un cambio de una línea en `README.md`
@@ -201,6 +211,8 @@ _OMI escribe esta sección y la reescribe entera en cada step. El pedido, arriba
 ```
 
 Con plan, la sección suma `### Plan vN · M pasos` después del triage, con el plan vigente (ver [Rondas de `plan`](#rondas-de-plan)).
+
+Una inferencia que resolvió el pedido dice «Lo dice el pedido», la opción y, entre comillas, la frase que la respalda (sin ella, sin el separador). La frase sale con los secretos tapados y nada activo, y se muestra hasta unos 300 caracteres; el estado la guarda entera (hasta 1 000).
 
 - **El pedido de arriba no se toca**: queda byte a byte, también con lo que la persona escribió después y aunque termine en un salto (OMI siempre agrega y saca el mismo
   hueco de dos saltos antes de la sección). La sección se **reescribe entera** cada vez, sobre el cuerpo que tiene el issue en ese momento, leído tal cual (sin sacarle un `\r`);
@@ -617,7 +629,7 @@ El de este repo:
 }
 ```
 
-El umbral de confianza sale de `settings.confidence` (`what` y `how`, 80 por defecto): `disambiguation` pregunta lo que está bajo él y el Implementador decide si pregunta con `omi_ask`. Como el archivo se lee de
+El umbral de confianza sale de `settings.confidence` (`what` y `how`, 80 por defecto): `disambiguation` pregunta lo que está bajo él, salvo lo que el pedido ya responde con una cita que está en lo que vio el modelo (sin una cita así, vale el umbral, que no cambia), y el Implementador decide si pregunta con `omi_ask`. Como el archivo se lee de
 `origin/main` fijado al arrancar, un cambio rige recién en el flujo siguiente.
 
 ## Estado
@@ -626,7 +638,7 @@ Vive en `<git-common-dir>/omi/flow/<N>.json`, con lock y revisión: un guardado 
 `disambiguation`: su estado es **provisorio**, con un id propio (`draft-<id>.json`, con `issue.number` en 0), y pasa a `<N>.json` (revisión 0) cuando se crea el issue; la sesión lo
 retoma con `/omi-flow`. El provisorio guarda el número del issue apenas GitHub lo confirma: si falla algo después, `/omi-flow` sigue con ese issue y no crea otro, y pasarlo a `<N>.json`
 es idempotente (un corte entre guardar `<N>.json` y borrar el provisorio no pisa lo que ese flujo ya avanzó). El ancla de la sesión pasa al issue apenas se guarda. Guarda el pedido que tomó
-`disambiguation` (de dónde vino, el texto tal cual, los comentarios del issue que cuentan, la exploración y las inferencias con su respuesta), los archivos que el repo principal
+`disambiguation` (de dónde vino, el texto tal cual, los comentarios del issue que cuentan, la exploración y las inferencias con su respuesta; una resuelta por el pedido lleva `by: "request"` y su cita en la resolución: una versión anterior de OMI no lee un estado así), los archivos que el repo principal
 traía sin commitear al arrancar un pedido sin issue, el triage, el plan (cada versión, con su comentario y si la sección del issue la muestra o la enlaza, y las rondas de `plan`, con la misma forma que las de `pr`, sin commit ni push), el issue, la base fijada,
 el worktree, el step, los gates de base, el commit, las indicaciones, el PR, las rondas de `pr` (el commit revisado, los hallazgos, lo que
 se hizo con cada uno, los lentes que lo vieron, lo que descartó el verificador, los comentarios que no pedían nada, los lentes que dieron resultado, los lentes sin resultado, las notas de los lentes de workflow y lo ya publicado), los comentarios procesados, la clase de los que `merge` clasificó y todavía no entraron en una ronda, y el commit del merge. Un flujo que corre en otro OMI vivo no se toma

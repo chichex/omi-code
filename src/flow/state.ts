@@ -28,13 +28,19 @@ const CommentSchema = Type.Object({
 }, { additionalProperties: false });
 /** Cuántas inferencias guarda el estado, como mucho. */
 export const MAX_INFERENCES = 12;
+/** Cuántos caracteres tiene, como mucho, la cita con la que el pedido resuelve una inferencia (`resolution.quote`). */
+export const QUOTE_MAX = 1000;
 /** Algo que OMI tiene que suponer para hacer el pedido (Fase 4, `disambiguation`): `what` (qué se quiere) o `how` (cómo hacerlo), con su confianza
- * (0 a 100), las opciones que evaluó (la recomendada primero) y, ya resuelta, quién la resolvió (`person`: lo que contestó; `omi`: la recomendada) y qué eligió. */
+ * (0 a 100), las opciones que evaluó (la recomendada primero) y, ya resuelta, quién la resolvió (`person`: lo que contestó; `omi`: la recomendada; `request`: el pedido ya la respondía y OMI
+ * comprobó la cita) y qué eligió. Un estado con `by: "request"` no lo lee una versión anterior de OMI. */
 const InferenceSchema = Type.Object({
 	id: Text(16), kind: Type.Union([Type.Literal("what"), Type.Literal("how")]), text: Text(1000), confidence: Type.Integer({ minimum: 0, maximum: 100 }),
 	options: Type.Array(Type.Object({ label: Text(200), description: Text(600) }, { additionalProperties: false }), { minItems: 1, maxItems: 4 }),
 	// `description`: lo que implicaba la opción elegida (con un label corto, «Sí», sin esto se pierde); una respuesta escrita por la persona no la tiene.
-	resolution: Type.Optional(Type.Object({ by: Type.Union([Type.Literal("person"), Type.Literal("omi")]), choice: Text(4000), description: Type.Optional(Text(600)) }, { additionalProperties: false })),
+	// `quote`: con `by: "request"`, la frase del pedido que la responde, ya comprobada contra lo que vio el modelo, en una línea y con los secretos tapados; sólo vive en la resolución que justifica.
+	resolution: Type.Optional(Type.Object({
+		by: Type.Union([Type.Literal("person"), Type.Literal("omi"), Type.Literal("request")]), choice: Text(4000), description: Type.Optional(Text(600)), quote: Type.Optional(Text(QUOTE_MAX)),
+	}, { additionalProperties: false })),
 }, { additionalProperties: false });
 export type Inference = Static<typeof InferenceSchema>;
 /** El pedido que tomó `disambiguation` y lo que sacó de él: de dónde vino (`source`), el pedido tal cual (para un issue, su cuerpo sin la sección de OMI),
