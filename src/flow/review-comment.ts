@@ -27,7 +27,7 @@ const MAX_LISTED = 60;
 /** La última línea de una lista que no entró entera: cuántos faltan y dónde están todos. El estado local del flujo (`omi/flow/<issue>.json` en el
  * directorio común de Git) guarda cada hallazgo, descartado y comentario de la ronda: lo que el comentario o el cuerpo del PR no listan no se pierde. */
 export const moreInState = (left: number): string => `- … y ${left} más, en el estado local del flujo`;
-/** GitHub rechaza un comentario o un cuerpo de más de 65 536 caracteres: lo que OMI publica queda debajo de esto. */
+/** El presupuesto de OMI para lo que publica en un comentario o en un cuerpo: queda debajo de los 65 536 caracteres que documenta GitHub. Es un límite propio de OMI, no un máximo garantizado por GitHub. */
 export const GITHUB_TEXT_LIMIT = 60_000;
 /** Qué lentes vieron algo. Ej.: ["security"] → «`security`»; dos o más → «lo vieron `consistency`, `quality`». */
 const seenBy = (lenses: readonly string[]) => lenses.length > 1 ? `lo vieron ${lenses.map(code).join(", ")}` : code(lenses[0] ?? "?");
@@ -131,13 +131,31 @@ export function roundComment(round: Round, max: number): string {
 	].join("\n");
 }
 
+/** Una hora como la guarda `PlanRound.readAt`: local y con su desfase respecto de UTC (ISO 8601). Ej.: las 19:30 en Buenos Aires → «2026-12-13T19:30:00-03:00». */
+export function localIso(date: Date): string {
+	const pad = (value: number) => String(value).padStart(2, "0"), offset = -date.getTimezoneOffset(), minutes = Math.abs(offset);
+	return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${offset < 0 ? "-" : "+"}${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
+}
+const READ_AT = /^\d{4}-\d{2}-\d{2}T(\d{2}:\d{2}):\d{2}(?:Z|([+-])(\d{2}):(\d{2}))$/;
+/** `readAt` como lo lee una persona: la hora y su desfase. Ej.: «2026-12-13T19:30:00-03:00» → «19:30 (UTC-3)»; «…+05:30» → «… (UTC+5:30)»; sin desfase («Z» o «+00:00») → «… (UTC)». undefined si no tiene la forma. */
+export function readStamp(readAt: string | undefined): string | undefined {
+	const found = readAt === undefined ? null : READ_AT.exec(readAt);
+	if (!found) return undefined;
+	const [, time, sign, hours, minutes] = found;
+	if (!sign || (Number(hours) === 0 && Number(minutes) === 0)) return `${time} (UTC)`;
+	return `${time} (UTC${sign}${Number(hours)}${minutes === "00" ? "" : `:${minutes}`})`;
+}
+
 /** El comentario de una ronda de `plan` en el issue (#177): lo mismo que el de `pr`, sobre la versión del plan que se revisó. Con la última revisión no se corrige nada: el
- * Implementador recibe el plan como se revisó, con lo que quedó anotado. */
-export function planRoundComment(round: Pick<PlanRound, "number" | "version"> & Reviewed, max: number, flow: string): string {
+ * Implementador recibe el plan como se revisó, con lo que quedó anotado. Con `readAt`, dice a qué hora leyó OMI los comentarios de personas: el corte. Es la hora local de quien corre OMI y su desfase de UTC,
+ * y el comentario puede ser público. */
+export function planRoundComment(round: Pick<PlanRound, "number" | "version" | "readAt"> & Reviewed, max: number, flow: string): string {
+	const stamp = readStamp(round.readAt);
 	return [
 		PLAN_ROUND_MARKER(flow, round.number),
 		`### Revisión del plan de OMI Flow · ronda ${round.number} de ${max}`,
-		`Plan revisado: ${code(`Plan v${round.version}`)}.`, "",
+		`Plan revisado: ${code(`Plan v${round.version}`)}.`,
+		...(stamp ? [`Comentarios leídos a las ${stamp}. Los que llegaron después van en la próxima revisión.`] : []), "",
 		...roundLines(round, max, {
 			fixer: "el Planificador", last: "es la última revisión del plan y sólo anota: el Implementador recibe el plan como se revisó, con lo que quedó anotado.",
 			footer: "<sub>Revisión de OMI Flow, con los lentes de `plan`.</sub>",

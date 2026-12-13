@@ -4,7 +4,10 @@
 // revisar y corregir; la última revisión sólo anota, así lo que se mergea es lo que se revisó. Con `max_rounds: 2`: revisar → corregir →
 // revisar y anotar → `merge`. Si una revisión no deja nada que corregir, `pr` termina.
 // El estado es la verdad: cada parte de la ronda (revisar, comentar, corregir, empujar, responder) queda guardada, y `/omi-flow`
-// sigue en la que estaba sin repetir lo ya publicado: antes de publicar, OMI busca su marcador en GitHub.
+// sigue en la que estaba sin repetir lo ya publicado: antes de publicar, OMI busca su marcador en GitHub (y si hay uno y no sabe qué cuenta usa `gh`, pausa: ver `ownComment`).
+// Los comentarios del PR se leen en cada ronda. Los del issue, sólo en la ronda 1, salvo en un flujo con plan (#177): ahí también en las rondas siguientes y en `merge` (ver `issueScope`),
+// así lo que una revisión del plan no trató (trata hasta 150) y lo que no cabe en el lote de 50 de una ronda no se pierde.
+// Sólo `handled` dice qué comentarios ya se trataron.
 // Las rondas de `plan` (#177, plan.ts) usan lo mismo que no es del diff, el push ni el PR: el verificador (`verifyRound`), la clasificación de comentarios (`classifyComments`), el tope
 // de llamadas a la vez (`pooled`), los comentarios de OMI con su marcador (`ownComment`) y cada hallazgo de una persona (`asFinding`). Con `run.step.id === "plan"`, el verificador usa
 // las filas `plan · <lens>` y sus prompts para un plan.
@@ -13,7 +16,7 @@ import { DEFAULTS, type FlowStep } from "../../flow/config.ts";
 import { intakeMaterial } from "../../flow/disambiguation.ts";
 import { numbered, opensRound, PERSON, redact, safePath } from "../../flow/findings.ts";
 import { assertBranch, headOf, pushBranch, readCommitDiff, remoteHead } from "../../flow/git.ts";
-import { editBody, issueComments, lineComments, postComment, replyInThread, resolveThread, unreachable, viewer, type RemoteComment } from "../../flow/github-comments.ts";
+import { editBody, issueComments, lineComments, postComment, postedId, replyInThread, resolveThread, unreachable, viewer, type RemoteComment } from "../../flow/github-comments.ts";
 import { readPull } from "../../flow/github.ts";
 import { classifierSystem, classifierUser, cutMarked, LENS_MAX_PARTS, lensParts, lensSystem, lensUser, readableByVerifier, verifierDiff, verifierSystem, verifierUser } from "../../flow/lenses.ts";
 import { planContextOf } from "../../flow/plan.ts";
@@ -22,6 +25,7 @@ import { pullRequestBody } from "../../flow/pr-body.ts";
 import { hasMarker, REPLY_MARKER, replyBody, ROUND_MARKER, roundComment } from "../../flow/review-comment.ts";
 import type { Discarded, Finding, FlowState, Round, Unasked } from "../../flow/state.ts";
 import { moveOn } from "../../flow/steps.ts";
+import { terminalSafe } from "../../flow/terminal.ts";
 import { applyVerdict, MAX_VERIFIED, VERIFIER } from "../../flow/verifier.ts";
 import { runWorkflowLens, workflowLenses, type WorkflowLens } from "../../flow/workflow-lens.ts";
 import { shorten } from "../../flow/words.ts";
@@ -44,15 +48,32 @@ export function roundOf(state: FlowState, number: number): Round {
 	return round;
 }
 export const gitOf = (run: Run) => ({ runner: run.session.runner, signal: run.signal });
-/** El comentario de OMI con ese marcador: su marcador en la primera línea y escrito por quien usa `gh` (`me`). El marcador es HTML oculto y
- * cualquiera puede escribirlo: el de otro autor no cuenta, así no le impide a OMI publicar una ronda o una respuesta. Sin login (GitHub no lo
- * dijo) no se sabe de quién es: vale el marcador solo para saber que ya se publicó, pero quien quiera cambiarlo no puede (ver `ownedBy`). Es la
- * única regla de qué comentario con marcador es de OMI: la usan `published` y la edición de la ronda (late.ts). */
-export const ownComment = (comments: readonly RemoteComment[], marker: string, me: string | undefined): RemoteComment | undefined =>
-	comments.find((comment) => hasMarker(comment.body, marker) && (me === undefined || comment.author === me));
-/** OMI puede editar ese comentario: sabe quién es (`me`) y es suyo. Sin identidad comprobable no se edita ninguno con marcador. */
-export const ownedBy = (comment: RemoteComment | undefined, me: string | undefined): comment is RemoteComment => comment !== undefined && me !== undefined && comment.author === me;
-export const published = (comments: readonly RemoteComment[], marker: string, me: string | undefined) => ownComment(comments, marker, me) !== undefined;
+/** Dónde mira OMI un marcador y qué iba a publicar, para el mensaje de pausa: `where` (ej.: «El issue #42», «El PR #100»), `what` (ej.: «la ronda 2 del plan») y `flow`, el issue del flujo (para «/omi-flow #N»). */
+export interface Marked { where: string; what: string; flow: number }
+/** Lo que va a la pausa sale sin controles de terminal, con los secretos tapados y corto: puede traer texto de un comentario (un autor, una clave). */
+const safe = (value: string, max = 160): string => shorten(redact(terminalSafe(value)), max);
+/** El motivo de la pausa cuando ya hay un comentario con el marcador de OMI y GitHub no dice qué cuenta usa `gh` (`viewer` sin valor: el token de una app, o la consulta falló): no se puede comprobar de quién
+ * es. Es uno solo para la ronda del plan, la de `pr`, las respuestas y la edición tardía de la ronda, y tiene las tres salidas. */
+export const unknownAccount = (at: Marked): string =>
+	`${safe(at.where)} ya tiene un comentario con el marcador de ${safe(at.what)} y GitHub no dice quién es la cuenta que usa gh: OMI no puede comprobar que sea suyo. Si el comentario no es de OMI, borralo y retomá con /omi-flow #${at.flow}. Si es de OMI, usá una credencial de gh que informe la cuenta. Si fue un error pasajero, /omi-flow #${at.flow} reintenta.`;
+/** El error de `ownComment`: hay un comentario con el marcador y no se sabe quién es OMI. No es un fallo de GitHub que se avise y siga: el flujo pausa con el mensaje. */
+export class UnknownAccount extends Error {}
+/** El comentario de OMI con ese marcador: su marcador en la primera línea y escrito por quien usa `gh` (`me`). El marcador es HTML oculto y cualquiera puede escribirlo (y se puede predecir):
+ * el de otro autor no cuenta, así no le impide a OMI publicar una ronda o una respuesta. Sin login (`me` sin valor) no se sabe de quién es un comentario que ya está: **tira** (el flujo pausa, ver
+ * `unknownAccount`) en vez de creerle al marcador y darlo por publicado, o por editable. Sin ningún comentario con ese marcador no hay nada que atribuir: devuelve undefined y se puede publicar. Es la
+ * única regla de qué comentario con marcador es de OMI: la usan `published`, el comentario del plan y la edición de la ronda (late.ts). */
+export function ownComment(comments: readonly RemoteComment[], marker: string, me: string | undefined, at: Marked): RemoteComment | undefined {
+	const marked = comments.filter((comment) => hasMarker(comment.body, marker));
+	if (!marked.length) return undefined;
+	if (me === undefined) throw new UnknownAccount(unknownAccount(at));
+	return marked.find((comment) => comment.author === me);
+}
+export const published = (comments: readonly RemoteComment[], marker: string, me: string | undefined, at: Marked) => ownComment(comments, marker, me, at) !== undefined;
+/** De dónde lee comentarios del issue una ronda de `pr` y la comprobación tardía de `merge` (`peopleComments`): la ronda 1 (`first`) siempre; con un plan guardado, también las siguientes y `merge`: una revisión
+ * del plan trata hasta 150 comentarios y una ronda de `pr`, hasta `LOT`, y lo que no entró queda sin marcar en `handled` para la próxima lectura. Sin plan, el issue se lee sólo en la ronda 1, como siempre. */
+export function issueScope(state: FlowState, first: boolean): { issue?: { number: number; since: string; request?: string } } {
+	return first || state.plan ? { issue: { number: state.issue.number, since: state.createdAt, ...(state.intake ? { request: state.intake.request } : {}) } } : {};
+}
 const finish = (run: Run) => run.session.save((s) => moveOn(s, run.session.config(s)));
 /** Los lentes de OMI de `pr`; los propios `.sh` y `.md` llegan en la Fase 6 (los de workflow, ver `workflowLenses`, ya corren). */
 export const omiLenses = (step: FlowStep): string[] => step.lenses.filter((lens) => lens.kind === "omi").map((lens) => lens.id);
@@ -282,7 +303,7 @@ async function review(run: Run, round: Round): Promise<boolean> {
 	const models = run.lenses.map((lens) => ({ lens, model: lensModel(ctx, profile, lens) }));
 	// Los lentes y el verificador leen el repo en el commit revisado, con un tope de llamadas por lente y por parte.
 	const tools = readKit({ runner: session.runner, worktree: state.worktree, commit: round.commit });
-	const people = await peopleComments(git, state.mainRoot, state.repo, { pr: pr.number, ...(round.number === 1 ? { issue: { number: state.issue.number, since: state.createdAt, ...(state.intake ? { request: state.intake.request } : {}) } } : {}), handled: state.handled ?? [] });
+	const people = await peopleComments(git, state.mainRoot, state.repo, { pr: pr.number, ...issueScope(state, round.number === 1), handled: state.handled ?? [] });
 	const calls = models.flatMap(({ lens, model }) => parts.map((part, index) => ({ lens, model, part, index })));
 	// Los lentes de workflow se disparan junto con los de OMI y la ronda espera al último. Un lente de workflow nunca tira por un fallo suyo: sin resultado, queda anotado.
 	const waiting = Promise.all(run.workflows.map((lens) => runWorkflowLens({ runner: session.runner, signal, root: state.mainRoot, repo: state.repo, lens, flow: state.issue.number, round: round.number, pr: pr.number, sha: round.commit, base: state.base.commit, clock: session.ci })));
@@ -334,8 +355,12 @@ async function decide(run: Run, round: Round, yes: boolean): Promise<"fix" | "no
 	const { session, ctx, signal } = run, state = session.current(), pr = state.pr!, git = gitOf(run);
 	if (!round.commented) {
 		session.working(ctx, `publicando la ronda ${round.number} en el PR #${pr.number}`);
-		const marker = ROUND_MARKER(round.number), me = await viewer(git, state.mainRoot);
-		if (!published(await issueComments(git, state.mainRoot, state.repo, pr.number), marker, me)) await postComment(git, state.mainRoot, state.repo, { kind: "pr", number: pr.number }, roundComment(round, run.max));
+		const marker = ROUND_MARKER(round.number), me = await viewer(git, state.mainRoot), at = { where: `El PR #${pr.number}`, what: `la ronda ${round.number} de pr`, flow: state.issue.number };
+		if (!published(await issueComments(git, state.mainRoot, state.repo, pr.number), marker, me, at)) {
+			// Sin la cuenta de OMI ni el link que imprime `gh` no hay cómo reconocer lo que se publicó: no se da por comentado. Al retomar, el marcador que ya está pausa en vez de repetirse.
+			const link = await postComment(git, state.mainRoot, state.repo, { kind: "pr", number: pr.number }, roundComment(round, run.max));
+			if (me === undefined && postedId(link) === undefined) throw new Error(`Publiqué el comentario de la ronda ${round.number} pero no pude reconocerlo en el PR #${pr.number}: /omi-flow lo vuelve a mirar antes de repetirlo.`);
+		}
 		await session.save((s) => { roundOf(s, round.number).commented = true; });
 		session.working(ctx, undefined);
 	}
@@ -398,7 +423,8 @@ export async function answer(run: Run, round: Round): Promise<void> {
 			// Una edición del pedido se responde en el issue, como un comentario suyo.
 			const onIssue = comment.kind === "issue" || comment.kind === "edit";
 			const body = replyBody(finding, roundOf(session.current(), round.number).fix?.sha), target = onIssue ? state.issue.number : pr;
-			const already = published(await (comment.kind === "line" ? listed("line", () => lineComments(git, root, repo, pr)) : listed(`issue:${target}`, () => issueComments(git, root, repo, target))), marker, me);
+			const at = { where: onIssue ? `El issue #${target}` : `El PR #${pr}`, what: `su respuesta al comentario ${comment.key}`, flow: state.issue.number };
+			const already = published(await (comment.kind === "line" ? listed("line", () => lineComments(git, root, repo, pr)) : listed(`issue:${target}`, () => issueComments(git, root, repo, target))), marker, me, at);
 			try {
 				if (!already && comment.kind === "line") await replyInThread(git, root, repo, pr, thread, body);
 				else if (!already) await postComment(git, root, repo, { kind: onIssue ? "issue" : "pr", number: target }, body);

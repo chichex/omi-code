@@ -7,12 +7,15 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { FlowConfig, FlowStep } from "../../flow/config.ts";
 import { decide, exploreSystem, exploreUser, inferSystem, inferUser, parseExploration, parseInferences, personResolution, type IssueRef } from "../../flow/disambiguation.ts";
 import { flowBranch, flowWorktreePath } from "../../flow/git.ts";
-import { createIssue, editIssueBody, readIssue } from "../../flow/github.ts";
+import { redact } from "../../flow/findings.ts";
+import { bodyTooLong, createIssue, editIssueBody, readIssue } from "../../flow/github.ts";
 import { sectionBlock, splitIssueBody, withSection } from "../../flow/issue-section.ts";
 import { cutMarked } from "../../flow/lenses.ts";
 import { issueRequestComments, markHandled } from "../../flow/people.ts";
 import { isDraft, issueTag, type FlowState, type Inference } from "../../flow/state.ts";
+import { terminalSafe } from "../../flow/terminal.ts";
 import { parseTriage, triageSystem, triageText, triageUser } from "../../flow/triage.ts";
+import { shorten } from "../../flow/words.ts";
 import { EXPLORER_ROW, type ProfileRowDef } from "../../profiles/catalog.ts";
 import { resolveSessionProfile, sessionProfileName } from "../../profiles/session.ts";
 import { askQuestions, canAsk } from "../questions/ask.ts";
@@ -88,20 +91,27 @@ async function askInference(session: FlowSession, ctx: ExtensionContext, signal:
 	return true;
 }
 
-/** GitHub rechaza un cuerpo de más de 65 536 caracteres. */
-const BODY_MAX = 65_000;
 /** Reescribe la sección de OMI del issue sobre el cuerpo que tiene ahora, leído tal cual (sin controles sacados): lo de afuera no se toca. Antes de escribir vuelve a leer: si
  * alguien editó el issue mientras tanto, arma la sección de nuevo sobre su cuerpo y no lo pisa (queda una ventana mínima entre esa lectura y la escritura: GitHub no deja
- * escribir condicionado a la versión). Devuelve el cuerpo escrito. `limit` en false (el plan, #177): no se mide el cuerpo contra los 65 536 de GitHub, que no es el tope real:
- * se intenta y, si GitHub lo rechaza por largo, lo ve quien llama (`bodyTooLong`). */
-export async function writeSection(session: FlowSession, signal: AbortSignal, block: string, limit = true): Promise<string> {
+ * escribir condicionado a la versión). Devuelve el cuerpo escrito. No mide el cuerpo contra un tope supuesto (GitHub aceptó uno de 72 361 caracteres): se intenta y, si GitHub lo rechaza
+ * por largo, lo ve quien llama (`bodyTooLong`). */
+export async function writeSection(session: FlowSession, signal: AbortSignal, block: string): Promise<string> {
 	const state = session.current(), gh = { runner: session.runner, signal }, number = state.issue.number;
 	for (let attempt = 1; ; attempt++) {
 		const issue = await readIssue(gh, state.mainRoot, state.repo, number, { raw: true }), body = withSection(issue.body, block);
-		if (limit && body.length > BODY_MAX) throw new Error(`El cuerpo del issue #${number} no tiene lugar para la sección de OMI: GitHub no acepta más de 65 536 caracteres.`);
 		if (body === issue.body) return body;
 		if ((await readIssue(gh, state.mainRoot, state.repo, number, { raw: true })).body === issue.body) { await editIssueBody(gh, state.mainRoot, state.repo, number, body); return body; }
 		if (attempt >= 3) throw new Error(`El issue #${number} sigue cambiando mientras OMI escribe su sección: no lo pisé. /omi-flow lo reintenta.`);
+	}
+}
+
+/** `writeSection` de `disambiguation` y `triage`: si GitHub rechaza el cuerpo por largo, el flujo pausa con lo que dijo GitHub (sin controles de terminal y con los secretos tapados: va a la pausa y al estado).
+ * Nada se da por publicado: `/omi-flow` lo reintenta. */
+async function writeIntakeSection(session: FlowSession, signal: AbortSignal, block: string): Promise<void> {
+	try { await writeSection(session, signal, block); }
+	catch (error) {
+		if (!bodyTooLong(error)) throw error;
+		throw new Error(`GitHub rechazó la sección de OMI del issue #${session.current().issue.number} por largo: ${shorten(redact(terminalSafe(message(error))), 400)}. OMI no mide el cuerpo contra un tope: lo intentó y GitHub dijo que no. Acortá el issue y /omi-flow lo reintenta.`, { cause: error });
 	}
 }
 
@@ -111,8 +121,8 @@ export async function writeSection(session: FlowSession, signal: AbortSignal, bl
 async function publish(session: FlowSession, ctx: ExtensionContext, signal: AbortSignal): Promise<void> {
 	const state = session.current(), gh = { runner: session.runner, signal }, block = sectionBlock(state);
 	if (!isDraft(state)) {
-		await writeSection(session, signal, block);
-		// `intake.request` sigue siendo el pedido que vieron las llamadas: si alguien lo editó mientras tanto, la primera ronda de `pr` lo cuenta como un comentario suyo.
+		await writeIntakeSection(session, signal, block);
+		// `intake.request` sigue siendo el pedido que vieron las llamadas: si alguien lo editó mientras tanto, la próxima revisión que lea comentarios (una ronda de `plan` o la primera de `pr`) lo cuenta como un comentario suyo.
 		await session.save((s) => { if (s.intake) s.intake.published = true; });
 		ctx.ui.notify(`Flujo ${issueTag(state.issue.number)} · actualicé la sección de OMI del issue.`, "info");
 		return;
@@ -190,7 +200,7 @@ export async function triage(session: FlowSession, ctx: ExtensionContext, step: 
 		await session.save((s) => { s.triage = decided; });
 	}
 	if (!session.current().triage?.published) {
-		await writeSection(session, signal, sectionBlock(session.current()));
+		await writeIntakeSection(session, signal, sectionBlock(session.current()));
 		await session.save((s) => { if (s.triage) s.triage.published = true; });
 	}
 	const result = session.current().triage!, text = triageText(result);

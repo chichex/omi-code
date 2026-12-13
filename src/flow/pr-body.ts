@@ -56,7 +56,7 @@ export function pullRequestBody(state: FlowState): string {
 		"## Gates", "Lo que corrió OMI sobre el commit, antes del push.", "", ...gates(state),
 		...(indications.length ? ["", "## Indicaciones de la persona", ...indications.map((i) => `- ${prose(i.text)}`)] : [])];
 	const tail = ["", `<sub>Base ${code(state.base.commit.slice(0, 12))} de origin/main · rama ${code(state.branch)}.</sub>`];
-	// GitHub rechaza un cuerpo de más de 65 536 caracteres: las rondas usan lo que queda, así sumarlas no lo pasa.
+	// El presupuesto de OMI para el cuerpo (`GITHUB_TEXT_LIMIT`, un límite propio bajo los 65 536 que documenta GitHub): las rondas usan lo que queda, así sumarlas no lo pasa.
 	const room = GITHUB_TEXT_LIMIT - [...head, ...tail].join("\n").length;
 	return [...head, ...rounds(state, room), ...tail].map((line, index) => index === 0 ? line : defang(line)).join("\n");
 }

@@ -1588,24 +1588,67 @@ test("flow_fase3 (#164 h6 de #165): un comentario que no pide nada queda como le
 	assert.doesNotMatch(rounds(always.f)[0]!.body, /no pide nada/, "el comentario de la ronda no se pudo editar");
 });
 
-test("flow_fase3 (#164 h9 de #165): sin identidad comprobable (gh no dice quién es), OMI no edita un comentario con marcador que puede ser de otro: publica uno nuevo y el de la otra persona queda como estaba", async (t) => {
+/** El mensaje de pausa de un marcador que ya está cuando GitHub no dice quién es OMI (#180): único para la ronda de `plan` y la de `pr`, las respuestas y la edición tardía de la ronda. */
+const UNKNOWN_ACCOUNT = (where: string, what: string) => new RegExp(`${where} ya tiene un comentario con el marcador de ${what} y GitHub no dice quién es la cuenta que usa gh: OMI no puede comprobar que sea suyo\\. Si el comentario no es de OMI, borralo y retomá con /omi-flow #42\\. Si es de OMI, usá una credencial de gh que informe la cuenta\\. Si fue un error pasajero, /omi-flow #42 reintenta\\.`);
+
+test("flow_fase3 (#164 h9 de #165, #180 A1): sin identidad comprobable (gh no dice quién es), la edición tardía de la ronda no edita ni publica otro comentario: pausa sin mergear; al recuperar la identidad edita el propio, marca lo anotado y sigue", async (t) => {
 	const f = await flowFixture(t, { flow: withLenses({ max_rounds: 1 }), model: MODEL });
 	person(f, "maria", "maintain");
-	// Un tercero escribió el marcador de la ronda 1 antes que OMI, y gh no puede decir quién es OMI (un token de una app).
-	f.world.comments.push({ id: 6400, kind: "pr", number: 100, login: "curioso", body: "<!-- omi-flow:round:1 -->\noculto" });
+	// gh no puede decir quién es OMI (el token de una app). La ronda 1 se publica y se reconoce por el link que imprime gh; después llega un comentario que informa.
+	f.world.noViewer = true;
 	let late = false;
-	f.world.onCall = (args) => {
-		if (args[0] === "api" && args[1] === "user") throw new Error("gh: Resource not accessible by integration (HTTP 403)");
-		if (!late && args[0] === "pr" && args[1] === "edit") { late = true; f.world.comments.push({ id: 6100, kind: "pr", number: 100, login: "maria", body: INFORMS }); }
-	};
+	f.world.onCall = (args) => { if (!late && args[0] === "pr" && args[1] === "edit") { late = true; f.world.comments.push({ id: 6100, kind: "pr", number: 100, login: "maria", body: INFORMS }); } };
 	f.world.lens = (call) => call.lens === "verificador" ? classified(call) : NONE;
 	const d = drive(f);
 	await implement(f, d);
+	await status(d, "paused");
+	const stuck = (await d.state())!;
+	assert.match(stuck.reason!, UNKNOWN_ACCOUNT("El PR #100", "la ronda 1 de pr"));
+	assert.equal(puts(f).length, 0, "no mergea"); assert.ok(!(stuck.handled ?? []).includes("pr:6100"), "lo anotado no se marca como leído: nadie lo ve en el PR");
+	assert.deepEqual([rounds(f).length, f.world.calls.some((args) => args[0] === "api" && args.includes("PATCH"))], [1, false], "no publicó otra ronda ni editó la que estaba");
+	assert.doesNotMatch(rounds(f)[0]!.body, /no pide nada/);
+	// Con la cuenta conocida, el comentario es suyo: lo edita, marca lo anotado y merge sigue, sin volver a clasificar ni repetir lo anotado.
+	f.world.noViewer = false;
+	await d.command("");
 	await status(d, "done"); await finished(f);
-	assert.equal(f.world.comments.find((c) => c.id === 6400)!.body, "<!-- omi-flow:round:1 -->\noculto", "el comentario del tercero no se tocó");
-	const own = rounds(f).filter((c) => c.login === f.world.me);
-	assert.equal(own.length, 1, "OMI publicó uno nuevo"); assert.match(own[0]!.body, /1 comentario no pide nada: no entra en la ronda\./);
-	assert.deepEqual((await d.state())!.handled, ["pr:6100"]);
+	const state = (await d.state())!;
+	assert.deepEqual([rounds(f).length, state.handled, state.rounds![0]!.unasked!.length, verifierCalls(f).length, puts(f).length], [1, ["pr:6100"], 1, 1, 1]);
+	assert.match(rounds(f)[0]!.body, /1 comentario no pide nada: no entra en la ronda\./);
+
+	// Un comentario con el marcador que es de otro (y la cuenta desconocida): tampoco se lo toma por suyo al publicar la ronda 1.
+	const h = await flowFixture(t, { flow: withLenses({ max_rounds: 1 }), model: MODEL });
+	h.world.noViewer = true;
+	h.world.comments.push({ id: 6400, kind: "pr", number: 100, login: "curioso", body: "<!-- omi-flow:round:1 -->\noculto" });
+	h.world.lens = () => NONE;
+	const x = drive(h);
+	await implement(h, x);
+	await status(x, "paused");
+	assert.match((await x.state())!.reason!, UNKNOWN_ACCOUNT("El PR #100", "la ronda 1 de pr"));
+	assert.deepEqual([(await x.state())!.rounds![0]!.commented, rounds(h).map((c) => c.login)], [undefined, ["curioso"]], "no cree el marcador ni publica otra ronda");
+	// Con la cuenta, el marcador del tercero no cuenta: OMI publica la suya.
+	h.world.noViewer = false;
+	await x.command("");
+	await status(x, "done");
+	assert.deepEqual([rounds(h).map((c) => c.login), (await x.state())!.rounds![0]!.commented], [["curioso", "omi-user"], true]);
+
+	// Si gh no imprime el link de la ronda y no se sabe la cuenta, no se da por comentada: falla como el comentario del plan.
+	const i = await flowFixture(t, { flow: withLenses({ max_rounds: 1 }), model: MODEL });
+	i.world.noViewer = true; i.world.noLink = (comment) => comment.body.startsWith("<!-- omi-flow:round:");
+	i.world.lens = () => NONE;
+	const y = drive(i);
+	await implement(i, y);
+	await status(y, "paused");
+	assert.match((await y.state())!.reason!, /Publiqué el comentario de la ronda 1 pero no pude reconocerlo en el PR #100: \/omi-flow lo vuelve a mirar antes de repetirlo/);
+	assert.deepEqual([(await y.state())!.rounds![0]!.commented, rounds(i).length], [undefined, 1]);
+	await y.command("");
+	await until(async () => /ya tiene un comentario con el marcador de la ronda 1 de pr/.test((await y.state())?.reason ?? ""), "la pausa por el marcador que ya está", 30000, y.diagnose);
+	await status(y, "paused");
+	assert.equal(rounds(i).length, 1, "retomar sin la cuenta no duplica la ronda");
+	i.world.noViewer = false;
+	await y.command("");
+	await status(y, "done");
+	assert.deepEqual([rounds(i).length, (await y.state())!.rounds![0]!.commented], [1, true]);
+
 	// Con identidad, edita el suyo y no el de un tercero (la regla es la misma que usa `published`).
 	const g = await flowFixture(t, { flow: withLenses({ max_rounds: 1 }), model: MODEL });
 	person(g, "maria", "maintain");
@@ -1619,6 +1662,55 @@ test("flow_fase3 (#164 h9 de #165): sin identidad comprobable (gh no dice quién
 	assert.equal(g.world.comments.find((c) => c.id === 6400)!.body, "<!-- omi-flow:round:1 -->\noculto");
 	const mine = rounds(g).filter((c) => c.login === g.world.me);
 	assert.equal(mine.length, 1, "OMI publicó su ronda y después la editó"); assert.match(mine[0]!.body, /1 comentario no pide nada/);
+});
+
+test("flow_fase3 (#180 A1): sin identidad comprobable, una respuesta cuyo marcador ya está pausa y no cierra su hilo; al retomar con la cuenta, publica la suya y cierra el hilo", async (t) => {
+	const g = await flowFixture(t, { flow: withLenses({}, { merge: false }), model: MODEL });
+	person(g, "maria", "write"); g.world.noViewer = true;
+	g.world.comments.push(
+		{ id: 6002, kind: "line", number: 100, login: "maria", body: "este valor viene de afuera", path: "value.txt", line: 1 },
+		// Un tercero escribió el marcador de la respuesta en el hilo, y gh no puede decir quién es OMI.
+		{ id: 6403, kind: "line", number: 100, login: "curioso", body: "<!-- omi-flow:reply:line:6002 -->\noculto", path: "value.txt", line: 1, root: 6002 },
+	);
+	g.world.lens = () => NONE;
+	const e = drive(g);
+	await implement(g, e);
+	await correct(g, e, 2, [{ id: "h1", fixed: true, severity: "medium", note: "Validé" }]);
+	await status(e, "paused");
+	const stuck = (await e.state())!, pending = stuck.rounds![0]!.findings[0]!;
+	assert.match(stuck.reason!, UNKNOWN_ACCOUNT("El PR #100", "su respuesta al comentario line:6002"));
+	assert.deepEqual([stuck.rounds![0]!.stage, pending.replied, pending.resolved, replies(g).map((c) => c.login)], ["pushed", undefined, undefined, ["curioso"]], "ni responde ni da la respuesta por hecha");
+	assert.equal(g.world.comments.find((c) => c.id === 6002)!.resolved, undefined, "y el hilo sigue abierto mientras la respuesta está pendiente");
+	// Con la cuenta conocida el marcador del tercero no cuenta: responde en el hilo y, como se corrigió, lo cierra.
+	g.world.noViewer = false;
+	await e.command("");
+	await status(e, "done");
+	const done = (await e.state())!.rounds![0]!.findings[0]!;
+	assert.deepEqual(replies(g).map((c) => c.login), ["curioso", "omi-user"]); assert.ok(replies(g)[1]!.body.includes("Corregido en"));
+	assert.deepEqual([done.replied, done.resolved, g.world.comments.find((c) => c.id === 6002)!.resolved], [true, true, true]);
+});
+
+test("flow_fase3 (#180 A1): una respuesta tardía que pausa después de guardar el hallazgo se completa al retomar merge: sin perderla por `handled`, sin duplicar el hallazgo ni darla por hecha antes de tiempo", async (t) => {
+	const f = await flowFixture(t, { flow: withLenses({ max_rounds: 1 }), model: MODEL });
+	person(f, "maria", "write"); f.world.noViewer = true;
+	let late = false;
+	f.world.onCall = (args) => {
+		if (!late && args[0] === "pr" && args[1] === "edit") { late = true; f.world.comments.push({ id: 6200, kind: "pr", number: 100, login: "maria", body: "falta documentar el cambio" }, { id: 6201, kind: "pr", number: 100, login: "curioso", body: "<!-- omi-flow:reply:pr:6200 -->\noculto" }); }
+	};
+	f.world.lens = () => NONE;
+	const d = drive(f);
+	await implement(f, d);
+	await status(d, "paused");
+	const stuck = (await d.state())!;
+	assert.match(stuck.reason!, UNKNOWN_ACCOUNT("El PR #100", "su respuesta al comentario pr:6200"));
+	// El hallazgo ya está anotado y el comentario, en `handled`: la lectura de merge no lo vuelve a traer. La respuesta, todavía no.
+	assert.deepEqual([stuck.rounds![0]!.findings.map((item) => [item.comment?.key, item.replied]), stuck.handled?.includes("pr:6200"), puts(f).length, replies(f).map((c) => c.login)], [[["pr:6200", undefined]], true, 0, ["curioso"]]);
+	f.world.noViewer = false;
+	await d.command("");
+	await status(d, "done"); await finished(f);
+	const state = (await d.state())!;
+	assert.deepEqual([state.rounds![0]!.findings.map((item) => [item.comment?.key, item.replied]), state.rounds!.length, puts(f).length], [[["pr:6200", true]], 1, 1], "un solo hallazgo, ya respondido");
+	assert.deepEqual(replies(f).map((c) => c.login), ["curioso", "omi-user"]); assert.match(replies(f)[1]!.body, /No lo cambio porque no entró en ninguna ronda y no quedan rondas \(max_rounds: 1\)/);
 });
 
 test("test helper (#164 h7 de #165): `reached(\"paused\")` falla con el diagnóstico si la sesión sigue creyendo que el flujo corre, en vez de dejar que el test espere un `done` que no llega", async (t) => {

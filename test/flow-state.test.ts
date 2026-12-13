@@ -39,6 +39,22 @@ test("flow_state: un lock de un proceso muerto de este host se retira; uno vivo,
 	assert.ok(await readFile(lock, "utf8"), "el lock vivo sigue ahí");
 });
 
+test("flow_state (#180): una ronda de plan sin `readAt` (de antes) se lee igual; con `readAt` válido sobrevive a guardar y leer; uno con otra forma o de más largo se rechaza", async (t) => {
+	const commonDir = join(await realpath(await tempDir(t)), ".git"); await mkdir(commonDir);
+	const version = { number: 1, steps: [{ files: ["a.ts"], text: "x" }], tests: [{ files: ["a.test.ts"], text: "y" }], decisions: [] };
+	const withRound = (extra: Record<string, unknown>, revision: number): FlowState => ({ ...initial(commonDir), revision, plan: { versions: [version], rounds: [{ number: 1, version: 1, stage: "done", findings: [], missing: [], ...extra }] } } as unknown as FlowState);
+	// Un estado guardado antes de este campo sigue siendo legible.
+	await updateFlowState(commonDir, 42, undefined, () => withRound({}, 0));
+	assert.equal((await readFlowState(commonDir, 42))!.plan!.rounds[0]!.readAt, undefined);
+	// Con la hora de lectura (local y con su desfase), se guarda y se vuelve a leer tal cual.
+	await updateFlowState(commonDir, 42, 0, () => withRound({ readAt: "2026-12-13T19:30:00-03:00" }, 1));
+	assert.equal((await readFlowState(commonDir, 42))!.plan!.rounds[0]!.readAt, "2026-12-13T19:30:00-03:00");
+	for (const bad of ["ayer a la tarde", "2026-12-13 19:30", "2026-12-13T19:30:00-03:00 y algo más", "<!-- omi-flow:round:1 -->", `2026-12-13T19:30:00-03:00${"0".repeat(40)}`]) {
+		await assert.rejects(updateFlowState(commonDir, 42, 1, () => withRound({ readAt: bad }, 2)), /inválido/, bad);
+	}
+	assert.equal((await readFlowState(commonDir, 42))!.revision, 1, "lo inválido no se guardó");
+});
+
 test("flow_state: no sigue symlinks ni acepta un estado inválido", async (t) => {
 	const home = await realpath(await tempDir(t)); const commonDir = join(home, ".git");
 	await mkdir(join(home, "elsewhere"), { recursive: true }); await mkdir(commonDir); await symlink(join(home, "elsewhere"), join(commonDir, "omi"));

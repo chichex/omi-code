@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { access, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { decide, needsAnswer, parseInferences, personResolution, recommended, resolvedData } from "../src/flow/disambiguation.ts";
+import { decide, needsAnswer, parseInferences, personResolution, recommended, requestLines, resolvedData } from "../src/flow/disambiguation.ts";
 import { ISSUE_REQUEST_MAX, issueDraft } from "../src/flow/github.ts";
 import { sameRequest, SECTION_BEGIN, SECTION_END, sectionBlock, splitIssueBody, withSection } from "../src/flow/issue-section.ts";
 import { promoteFlowState, readFlowState, type FlowState, type Inference } from "../src/flow/state.ts";
@@ -736,6 +736,67 @@ test("flow_fase4: una indicación escrita con c mientras el pedido sin issue se 
 	type("usá zod");
 	await until(async () => (await d.state(43))!.indications.length === 1, "la indicación anotada");
 	assert.ok(!f.notes.some((n) => /no anoté/.test(n.message)), f.notes.map((n) => n.message).join("\n"));
+});
+
+// #180: el tope de 65 536 caracteres que OMI suponía para el cuerpo de un issue no es el de GitHub (aceptó uno de 72 361 en #133).
+test("flow_fase4 (#180 D): un issue existente de más de 65 000 caracteres pasa disambiguation y triage: la sección se escribe sin medir el cuerpo, el pedido queda tal cual y llega entero a cada llamada", async (t) => {
+	const f = await flowFixture(t, { flow: flow() });
+	const sentinel = "REQUISITO-FINAL: el valor termina en 2.", request = `${"relleno ".repeat(9050)}\n${sentinel}`;
+	assert.ok(request.length >= 72_361);
+	f.world.issues.get(42)!.body = request;
+	f.world.intake = replies();
+	const d = drive(f);
+	await d.command("#42");
+	await started(f);
+	assert.deepEqual(errors(f), []);
+	const body = f.world.issues.get(42)!.body;
+	assert.equal(splitIssueBody(body).request, request, "el pedido de arriba queda byte a byte");
+	assert.ok(body.length > 65_536, "el cuerpo pasa los 65 536 que documenta GitHub y OMI lo intenta igual"); assert.match(body.slice(request.length), /### Triage\n\*\*Sin plan\*\*/);
+	for (const lens of ["exploración", "inferencias", "triage"]) {
+		const call = calls(f, lens)[0]!;
+		assert.ok(call.user.includes(sentinel), `${lens}: el final del pedido llega`); assert.ok(!/… \(\+\d+ caracteres\)/.test(call.user), `${lens}: sin marca de corte`);
+	}
+	assert.deepEqual((await d.state())!.intake!.published, true);
+});
+
+test("flow_fase4 (#180 D): si GitHub rechaza la edición por largo, disambiguation y triage pausan con el motivo de GitHub sin dar la sección por publicada; retomar la reintenta sin repetir las llamadas", async (t) => {
+	// disambiguation: GitHub rechaza la primera edición.
+	const f = await flowFixture(t, { flow: flow() });
+	f.world.intake = replies(); f.world.maxBody = 50;
+	const d = drive(f);
+	await d.command("#42");
+	await d.reached("paused");
+	const first = (await d.state())!;
+	assert.match(first.reason!, /GitHub rechazó la sección de OMI del issue #42 por largo: GitHub no pudo completar gh issue edit: GraphQL: Body is too long \(maximum is 65536 characters\)/);
+	assert.deepEqual([first.intake!.published, first.intake!.exploration !== undefined, first.intake!.inferences !== undefined, f.world.issues.get(42)!.body], [undefined, true, true, "El valor tiene que ser 2."], "se intentó y no se escribió nada");
+	delete f.world.maxBody;
+	await d.command("");
+	await started(f);
+	assert.deepEqual([calls(f, "exploración").length, calls(f, "inferencias").length, (await d.state())!.intake!.published], [1, 1, true], "retomar reintenta la edición sin explorar ni inferir de nuevo");
+	assert.match(f.world.issues.get(42)!.body, /<!-- omi-flow:section -->/);
+
+	// triage: la sección de disambiguation entra y la del triage, no.
+	const g = await flowFixture(t, { flow: flow() });
+	g.world.intake = (call) => { if (call.lens === "triage") g.world.maxBody = 1; return replies()(call); };
+	const e = drive(g);
+	await e.command("#42");
+	await e.reached("paused");
+	const stuck = (await e.state())!;
+	assert.match(stuck.reason!, /GitHub rechazó la sección de OMI del issue #42 por largo: .*Body is too long/);
+	assert.deepEqual([stuck.triage!.plan, stuck.triage!.published, calls(g, "triage").length], [false, undefined, 1], "el triage quedó guardado y no se dio por publicado");
+	assert.doesNotMatch(g.world.issues.get(42)!.body, /### Triage/);
+	delete g.world.maxBody;
+	await e.command("");
+	await started(g);
+	assert.deepEqual([calls(g, "triage").length, (await e.state())!.triage!.published], [1, true], "retomar no vuelve a llamar al triage");
+	assert.match(g.world.issues.get(42)!.body, /### Triage\n\*\*Sin plan\*\*/);
+});
+
+test("disambiguation (#180 D): el pedido entra entero hasta 120 000 caracteres y lo que pasa lleva la marca; el pedido de un issue nuevo sigue topado en 50 000", () => {
+	const at = (size: number) => requestLines({ source: "issue", request: "relleno ".repeat(Math.ceil(size / 8)).slice(0, size), comments: [] }, { number: 42 }).join("\n");
+	assert.ok(!/… \(\+\d+ caracteres\)/.test(at(72_361)), "uno de 72 361 va entero"); assert.ok(!/… \(\+\d+ caracteres\)/.test(at(119_000)));
+	assert.ok(/… \(\+\d+ caracteres\)/.test(at(130_000)), "uno de 130 000 lleva la marca de lo que falta");
+	assert.equal(issueDraft("x".repeat(ISSUE_REQUEST_MAX)).request.length, 50_000); assert.throws(() => issueDraft("x".repeat(ISSUE_REQUEST_MAX + 1)), /demasiado largo/);
 });
 
 test("disambiguation: qué va a pregunta según el umbral de su tipo, y cómo se lee una inferencia", () => {

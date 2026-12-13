@@ -62,7 +62,8 @@ export async function readIssue(g: GitHub, root: string, repo: string, number: n
 	return { number: issue.number, title: issue.title, body: issue.body, url: issue.url };
 }
 
-/** Cuánto puede medir el pedido de un issue nuevo: GitHub rechaza un cuerpo de más de 65 536 caracteres y OMI le suma su sección (issue-section.ts, de hasta unos 12 000). */
+/** Cuánto puede medir el pedido de un issue nuevo: un tope propio de OMI, no el de GitHub (que aceptó un cuerpo de 72 361 caracteres en #133). Deja lugar para la sección de OMI (issue-section.ts,
+ * de hasta unos 12 000) bajo los 65 536 que documenta GitHub, así un issue nuevo entra siempre. Un issue que ya existe no se mide contra esto: OMI intenta la edición y mira qué dice GitHub (`bodyTooLong`). */
 export const ISSUE_REQUEST_MAX = 50_000;
 /** El título sale de la primera línea del pedido (o es `title`, si ya lo tiene); el pedido es el texto tal cual: se valida con una copia recortada y se guarda el original,
  * así el cuerpo del issue lo lleva byte a byte. Ej.: «arreglá el login\n…» → «arreglá el login». */
@@ -81,7 +82,7 @@ export async function createIssue(g: GitHub, root: string, repo: string, draft: 
 	return { number, url: `https://github.com/${repo}/issues/${number}` };
 }
 
-/** GitHub rechazó un cuerpo o un comentario por largo («Body is too long (maximum is 65536 characters)»). El tope real no es el de la documentación: se intenta y se mira qué dice GitHub. */
+/** GitHub rechazó un cuerpo o un comentario por largo (ej.: «Body is too long (maximum is N characters)»). OMI no supone un tope: el de la documentación no es el real y puede cambiar. Se intenta y se mira qué dice GitHub. */
 export const bodyTooLong = (error: unknown): boolean => error instanceof Error && /too long|maximum is [\d,. ]+ characters|exceeds the maximum/i.test(error.message);
 
 /** El cuerpo del issue, reemplazado. */

@@ -68,7 +68,7 @@ function inferenceLine(inference: Inference): string {
 }
 
 /** Cuánto ocupan, como mucho, las inferencias de la sección: con el triage y el título, la sección entera queda en unos 12 000 caracteres y el pedido de un issue nuevo
- * (`ISSUE_REQUEST_MAX`) deja lugar de sobra bajo el tope de GitHub. Lo que no entra lo dice la última línea. */
+ * (`ISSUE_REQUEST_MAX`, un límite propio de OMI) deja lugar de sobra bajo los 65 536 caracteres que documenta GitHub. Lo que no entra lo dice la última línea. */
 const INFERENCES_BUDGET = 9_000;
 /** La sección de OMI, entera, con sus marcadores: las inferencias con su respuesta, el triage, si ya corrió, y el plan vigente, si `plan` ya lo escribió. */
 export function sectionBlock(state: Pick<FlowState, "intake" | "triage" | "plan">): string {

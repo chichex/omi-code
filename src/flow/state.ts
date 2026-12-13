@@ -121,12 +121,14 @@ const PlanVersionSchema = Type.Object({
 export type PlanVersion = Static<typeof PlanVersionSchema>;
 /** Una ronda de `plan`: los lentes revisan la versión `version` del plan y, si no es la última, el Planificador la corrige. `stage`: `review` (los lentes corren), `found` (hallazgos
  * guardados; falta publicar el comentario y decidir), `fixing` (corrige el Planificador), `fixed` (falta publicar la versión nueva, si salió, y responder) y `done`. `fixed`: la
- * versión que salió de esta ronda; sin ella, la ronda no cambió el plan. */
+ * versión que salió de esta ronda; sin ella, la ronda no cambió el plan. `readAt`: cuándo leyó OMI los comentarios de personas de esta ronda, en hora local y con su desfase (ISO 8601, ej.:
+ * «2026-12-13T19:30:00-03:00», validado y con tope de largo): es el corte, lo que llega después va en la próxima revisión, y el comentario de la ronda lo muestra. Una ronda anterior a este campo no lo tiene. */
 const PlanRoundSchema = Type.Object({
 	number: Type.Integer({ minimum: 1 }), version: Type.Integer({ minimum: 1 }),
 	stage: Type.Union([Type.Literal("review"), Type.Literal("found"), Type.Literal("fixing"), Type.Literal("fixed"), Type.Literal("done")]),
 	...roundShared,
 	fixed: Type.Optional(Type.Integer({ minimum: 2 })),
+	readAt: Type.Optional(Type.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:Z|[+-]\\d{2}:\\d{2})$", maxLength: 25 })),
 }, { additionalProperties: false });
 export type PlanRound = Static<typeof PlanRoundSchema>;
 /** El plan del flujo (#177): sus versiones, en orden (la última es la vigente) y las rondas de revisión de `plan`. */

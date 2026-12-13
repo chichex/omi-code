@@ -20,9 +20,9 @@ export const intakeHeader = (call: keyof typeof INTAKE_CALLS): string => `OMI Fl
 export type Material = Pick<Intake, "source" | "request" | "comments" | "omitted">;
 /** El issue del pedido, si ya lo tiene: su número y su título (un issue puede traer el pedido en el título y el cuerpo vacío). */
 export interface IssueRef { number?: number | undefined; title?: string | undefined }
-/** Cuánto del pedido y de cada comentario entra en una llamada, en caracteres. El pedido entra entero: un issue nuevo no pasa de lo que acepta `issueDraft` y GitHub no guarda
- * un cuerpo de más de 65 536. Lo que pasa termina en «… (+N caracteres)»: quien lo recibe sabe que le falta. */
-const REQUEST_MAX = 60_000, COMMENT_MAX = 4_000;
+/** Cuánto del pedido y de cada comentario entra en una llamada, en caracteres. El pedido de un issue nuevo entra entero (no pasa de lo que acepta `issueDraft`) y también el de uno que ya existe y es largo: GitHub aceptó
+ * un cuerpo de 72 361 caracteres en #133, así que 120 000 deja lugar de sobra y no se supone un tope. Lo que pasa termina en «… (+N caracteres)»: quien lo recibe sabe que le falta. */
+const REQUEST_MAX = 120_000, COMMENT_MAX = 4_000;
 const WHERE = { text: "el texto de /omi-flow", issue: "el issue", chat: "el chat de esta sesión" } as const;
 
 /** Los comentarios como datos, con los secretos tapados. */
