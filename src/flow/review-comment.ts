@@ -5,7 +5,7 @@
 // qué cambió su severidad, y lo descartado va aparte con su motivo.
 import { lensesOf, opensRound, redact, where } from "./findings.ts";
 import { code, prose } from "./markdown.ts";
-import type { Discarded, Finding, PlanRound, Round, Unasked } from "./state.ts";
+import { isLocalIso, type Discarded, type Finding, type PlanRound, type Round, type Unasked } from "./state.ts";
 import { clipText } from "./words.ts";
 
 export const ROUND_MARKER = (number: number) => `<!-- omi-flow:round:${number} -->`;
@@ -131,15 +131,16 @@ export function roundComment(round: Round, max: number): string {
 	].join("\n");
 }
 
-/** Una hora como la guarda `PlanRound.readAt`: local y con su desfase respecto de UTC (ISO 8601). Ej.: las 19:30 en Buenos Aires → «2026-12-13T19:30:00-03:00». */
+/** Una hora como la guarda `PlanRound.readAt`: local y con su desfase respecto de UTC (ISO 8601). Ej.: las 19:30:05 en Buenos Aires → «2026-12-13T19:30:05-03:00». */
 export function localIso(date: Date): string {
 	const pad = (value: number) => String(value).padStart(2, "0"), offset = -date.getTimezoneOffset(), minutes = Math.abs(offset);
 	return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${offset < 0 ? "-" : "+"}${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
 }
-const READ_AT = /^\d{4}-\d{2}-\d{2}T(\d{2}:\d{2}):\d{2}(?:Z|([+-])(\d{2}):(\d{2}))$/;
-/** `readAt` como lo lee una persona: la hora y su desfase. Ej.: «2026-12-13T19:30:00-03:00» → «19:30 (UTC-3)»; «…+05:30» → «… (UTC+5:30)»; sin desfase («Z» o «+00:00») → «… (UTC)». undefined si no tiene la forma. */
+const READ_AT = /^\d{4}-\d{2}-\d{2}T(\d{2}:\d{2}:\d{2})(?:Z|([+-])(\d{2}):(\d{2}))$/;
+/** `readAt` como lo lee una persona: la hora con segundos (dentro del mismo minuto se distingue qué quedó antes y qué después) y su desfase. Ej.: «2026-12-13T19:30:05-03:00» → «19:30:05 (UTC-3)»; «…+05:30» → «… (UTC+5:30)»;
+ * sin desfase («Z» o «+00:00») → «… (UTC)». undefined si no es una hora válida (`isLocalIso`): lo que el estado guardó mal no se publica. */
 export function readStamp(readAt: string | undefined): string | undefined {
-	const found = readAt === undefined ? null : READ_AT.exec(readAt);
+	const found = readAt === undefined || !isLocalIso(readAt) ? null : READ_AT.exec(readAt);
 	if (!found) return undefined;
 	const [, time, sign, hours, minutes] = found;
 	if (!sign || (Number(hours) === 0 && Number(minutes) === 0)) return `${time} (UTC)`;
@@ -147,7 +148,7 @@ export function readStamp(readAt: string | undefined): string | undefined {
 }
 
 /** El comentario de una ronda de `plan` en el issue (#177): lo mismo que el de `pr`, sobre la versión del plan que se revisó. Con la última revisión no se corrige nada: el
- * Implementador recibe el plan como se revisó, con lo que quedó anotado. Con `readAt`, dice a qué hora leyó OMI los comentarios de personas: el corte. Es la hora local de quien corre OMI y su desfase de UTC,
+ * Implementador recibe el plan como se revisó, con lo que quedó anotado. Con `readAt`, dice a qué hora terminó OMI de leer los comentarios de personas: el corte. Lo que llegó después no se leyó en esta revisión. Es la hora local de quien corre OMI y su desfase de UTC,
  * y el comentario puede ser público. */
 export function planRoundComment(round: Pick<PlanRound, "number" | "version" | "readAt"> & Reviewed, max: number, flow: string): string {
 	const stamp = readStamp(round.readAt);
@@ -155,7 +156,7 @@ export function planRoundComment(round: Pick<PlanRound, "number" | "version" | "
 		PLAN_ROUND_MARKER(flow, round.number),
 		`### Revisión del plan de OMI Flow · ronda ${round.number} de ${max}`,
 		`Plan revisado: ${code(`Plan v${round.version}`)}.`,
-		...(stamp ? [`Comentarios leídos a las ${stamp}. Los que llegaron después van en la próxima revisión.`] : []), "",
+		...(stamp ? [`Comentarios leídos a las ${stamp}. Los que llegaron después no entraron en esta revisión: van en la próxima, si la hay.`] : []), "",
 		...roundLines(round, max, {
 			fixer: "el Planificador", last: "es la última revisión del plan y sólo anota: el Implementador recibe el plan como se revisó, con lo que quedó anotado.",
 			footer: "<sub>Revisión de OMI Flow, con los lentes de `plan`.</sub>",

@@ -334,9 +334,15 @@ async function review(run: Run, round: Round): Promise<boolean> {
 	if (unread) ctx.ui.notify(`Flujo #${state.issue.number} · el diff del PR tiene ${all.length} partes y cada lente revisa hasta ${LENS_MAX_PARTS}: ${unread} quedan sin revisar, y la ronda lo dice.`, "warning");
 	const asked = people.slice(0, LOT), checked = await verify(run, round, sent, asked, all, profile, tools), lensFindings = checked.findings;
 	const { enter, quiet } = sortByClass(asked, checked.classes);
+	// Lo que pasa del lote de `LOT` queda sin marcar y lo lee la próxima lectura: otra ronda (si ésta abre una corrección y quedan) o la comprobación de `merge`. Sin ninguna de las dos, nadie lo lee después (un flujo
+	// con `plan` y `pr` pero sin `merge`, o la última ronda): la ronda lo dice, en vez de dejarlo sin tratar sin avisar.
+	const leftover = people.length - asked.length, one = leftover === 1;
+	const later = (round.number < run.max && (lensFindings.some(opensRound) || enter.length > 0)) || session.config(state).steps.some((step) => step.id === "merge");
+	const nobody = leftover > 0 && !later ? [{ lens: "todos", reason: `${leftover} ${one ? "comentario" : "comentarios"} de personas, los más nuevos: una ronda de pr trata hasta ${LOT} y ${one ? "queda" : "quedan"} sin tratar ni marcar: no hay otra ronda ni merge que ${one ? "lo lea" : "los lea"}` }] : [];
+	if (nobody.length) ctx.ui.notify(`Flujo #${state.issue.number} · hay ${people.length} comentarios de personas por tratar y una ronda de pr trata hasta ${LOT}: ${leftover} ${one ? "queda" : "quedan"} sin tratar ni marcar (no hay otra ronda ni merge que ${one ? "lo lea" : "los lea"}), y la ronda lo dice.`, "warning");
 	await session.save((s) => {
 		const open = roundOf(s, round.number), unasked = unaskedOf(s, quiet, checked.classes);
-		open.findings = [...lensFindings, ...enter.map((person, index) => asFinding(person, `h${lensFindings.length + index + 1}`))]; open.missing = missing.slice(0, 50); open.stage = "found";
+		open.findings = [...lensFindings, ...enter.map((person, index) => asFinding(person, `h${lensFindings.length + index + 1}`))]; open.missing = [...missing, ...nobody].slice(0, 50); open.stage = "found";
 		if (notes.length) open.notes = notes.slice(0, 20);
 		if (reviewed.length) open.reviewed = reviewed.slice(0, 40);
 		// Hasta LOT (50) comentarios en la lectura de una ronda, sin lista previa: nunca pasan del tope de `unasked` del estado.

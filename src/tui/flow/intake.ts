@@ -42,7 +42,7 @@ export async function modelCall<T>(session: FlowSession, ctx: ExtensionContext, 
 }
 
 /** El issue del pedido para las llamadas: su número y, si el pedido es el issue, su título (puede ser lo único que dice qué se pidió). */
-const issueRef = (state: FlowState): IssueRef => ({ number: state.issue.number || undefined, title: state.intake?.source === "issue" ? state.issue.title : undefined });
+const issueRef = (state: FlowState): IssueRef => ({ number: state.issue.number || undefined, title: state.intake?.source === "issue" ? state.issue.title : undefined, cut: state.issue.cut });
 
 /** Cuántos comentarios del issue guarda el estado, como mucho (los más nuevos), y cuánto de cada uno: lo que pasa se corta con su marca, así lo que ven los steps
  * es lo que quedó guardado y lo que queda afuera se dice. */
@@ -54,7 +54,8 @@ async function gather(session: FlowSession, signal: AbortSignal): Promise<void> 
 	const issue = await readIssue(gh, state.mainRoot, state.repo, state.issue.number);
 	const all = await issueRequestComments(gh, state.mainRoot, state.repo, issue.number), kept = all.slice(-MAX_COMMENTS), request = splitIssueBody(issue.body).request;
 	await session.save((s) => {
-		s.issue = { ...s.issue, title: issue.title, body: request, url: issue.url };
+		// `cut`: lo que la lectura dejó afuera del cuerpo (pasaba los 200 000 que guarda el estado): el pedido que ven los modelos lo cuenta en su marca de corte.
+		s.issue = { number: s.issue.number, title: issue.title, body: request, url: issue.url, ...(issue.cut ? { cut: issue.cut } : {}) };
 		s.intake = {
 			source: "issue", request, comments: kept.map((comment) => ({ id: comment.id, author: comment.author.slice(0, 100), text: cutMarked(comment.text, COMMENT_STORED, comment.cut) })),
 			...(all.length > kept.length ? { omitted: all.length - kept.length } : {}),

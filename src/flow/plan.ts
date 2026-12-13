@@ -55,7 +55,7 @@ export function plannerSystem(fixing: boolean): string {
 const retryLines = (reason: string): string[] => ["", "## Tu respuesta anterior no sirvió", `OMI no pudo leerla: ${reason}. Escribí la respuesta de nuevo, completa y en el formato pedido.`];
 
 /** Lo que recibe el Planificador en las dos llamadas: el pedido (el issue), sus comentarios y las inferencias resueltas (`material`, ver `intakeMaterial`), el triage y las indicaciones ya entregadas. */
-interface Brief { issue: { number: number; title: string; body: string }; material: readonly string[]; triage?: Pick<Triage, "plan" | "reason"> | undefined; indications: readonly Indication[]; base: string }
+interface Brief { issue: { number: number; title: string; body: string; cut?: number | undefined }; material: readonly string[]; triage?: Pick<Triage, "plan" | "reason"> | undefined; indications: readonly Indication[]; base: string }
 function briefLines(brief: Brief): string[] {
 	const { issue, material, triage, indications, base } = brief;
 	return [

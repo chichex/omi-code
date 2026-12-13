@@ -3,7 +3,7 @@ import { mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises"
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { FlowStateConflictError, flowStatePath, readFlowState, updateFlowState, type FlowState } from "../src/flow/state.ts";
+import { FlowStateConflictError, flowStatePath, isLocalIso, readFlowState, updateFlowState, type FlowState } from "../src/flow/state.ts";
 import { tempDir } from "./helpers/io.ts";
 
 // #133: el estado de cada flujo vive en un archivo local con lock y revisión.
@@ -47,9 +47,13 @@ test("flow_state (#180): una ronda de plan sin `readAt` (de antes) se lee igual;
 	await updateFlowState(commonDir, 42, undefined, () => withRound({}, 0));
 	assert.equal((await readFlowState(commonDir, 42))!.plan!.rounds[0]!.readAt, undefined);
 	// Con la hora de lectura (local y con su desfase), se guarda y se vuelve a leer tal cual.
-	await updateFlowState(commonDir, 42, 0, () => withRound({ readAt: "2026-12-13T19:30:00-03:00" }, 1));
-	assert.equal((await readFlowState(commonDir, 42))!.plan!.rounds[0]!.readAt, "2026-12-13T19:30:00-03:00");
-	for (const bad of ["ayer a la tarde", "2026-12-13 19:30", "2026-12-13T19:30:00-03:00 y algo más", "<!-- omi-flow:round:1 -->", `2026-12-13T19:30:00-03:00${"0".repeat(40)}`]) {
+	await updateFlowState(commonDir, 42, 0, () => withRound({ readAt: "2026-12-13T19:30:05-03:00" }, 1));
+	assert.equal((await readFlowState(commonDir, 42))!.plan!.rounds[0]!.readAt, "2026-12-13T19:30:05-03:00");
+	// También con los rangos de cada parte y una fecha que existe: una forma válida con valores imposibles (mes 99, 24 h, un 30 de febrero, un desfase de 15 h) no pasa.
+	for (const ok of ["2026-12-13T19:30:05Z", "2028-02-29T00:00:00+05:30", "2026-12-31T23:59:59-14:00"]) { assert.equal(isLocalIso(ok), true, ok); }
+	for (const bad of ["ayer a la tarde", "2026-12-13 19:30", "2026-12-13T19:30:00-03:00 y algo más", "<!-- omi-flow:round:1 -->", `2026-12-13T19:30:00-03:00${"0".repeat(40)}`,
+		"2026-99-99T99:99:99+99:99", "2026-13-01T10:00:00Z", "2026-02-30T10:00:00-03:00", "2027-02-29T10:00:00Z", "2026-04-31T10:00:00Z", "2026-12-13T24:00:00Z", "2026-12-13T19:60:00Z", "2026-12-13T19:30:60Z", "2026-12-13T19:30:00+15:00", "2026-12-13T19:30:00-03:60"]) {
+		assert.equal(isLocalIso(bad), false, bad);
 		await assert.rejects(updateFlowState(commonDir, 42, 1, () => withRound({ readAt: bad }, 2)), /inválido/, bad);
 	}
 	assert.equal((await readFlowState(commonDir, 42))!.revision, 1, "lo inválido no se guardó");

@@ -119,16 +119,27 @@ const PlanVersionSchema = Type.Object({
 	published: Type.Optional(Type.Literal(true)), link: Type.Optional(Type.Literal(true)),
 }, { additionalProperties: false });
 export type PlanVersion = Static<typeof PlanVersionSchema>;
+/** Una hora como la guarda `PlanRound.readAt`: ISO 8601 local con su desfase (ej.: «2026-12-13T19:30:05-03:00») y con los rangos de cada parte (mes 01-12, día 01-31, hora 00-23, minuto y segundo 00-59,
+ * desfase hasta 14 h). El día se comprueba contra el mes en `isLocalIso`: un patrón no sabe que febrero no tiene 30. */
+const LOCAL_ISO = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:Z|[+-](?:0\d|1[0-4]):[0-5]\d)$/;
+/** La hora es una fecha que existe y tiene la forma de `LOCAL_ISO`. Ej.: «2026-12-13T19:30:05-03:00» sí; «2026-02-30T10:00:00Z» y «2026-12-13T24:00:00Z» no. */
+export function isLocalIso(value: string): boolean {
+	const found = LOCAL_ISO.exec(value);
+	if (!found) return false;
+	const last = new Date(0);
+	last.setUTCFullYear(Number(found[1]), Number(found[2]), 0);
+	return Number(found[3]) <= last.getUTCDate();
+}
 /** Una ronda de `plan`: los lentes revisan la versión `version` del plan y, si no es la última, el Planificador la corrige. `stage`: `review` (los lentes corren), `found` (hallazgos
  * guardados; falta publicar el comentario y decidir), `fixing` (corrige el Planificador), `fixed` (falta publicar la versión nueva, si salió, y responder) y `done`. `fixed`: la
- * versión que salió de esta ronda; sin ella, la ronda no cambió el plan. `readAt`: cuándo leyó OMI los comentarios de personas de esta ronda, en hora local y con su desfase (ISO 8601, ej.:
- * «2026-12-13T19:30:00-03:00», validado y con tope de largo): es el corte, lo que llega después va en la próxima revisión, y el comentario de la ronda lo muestra. Una ronda anterior a este campo no lo tiene. */
+ * versión que salió de esta ronda; sin ella, la ronda no cambió el plan. `readAt`: cuándo terminó OMI de leer los comentarios de personas de esta ronda, en hora local y con su desfase (ISO 8601, ej.:
+ * «2026-12-13T19:30:05-03:00», validado con `LOCAL_ISO` y con tope de largo): es el corte, lo que llega después no entró en esta revisión y va en la próxima, y el comentario de la ronda lo muestra. Una ronda anterior a este campo no lo tiene. */
 const PlanRoundSchema = Type.Object({
 	number: Type.Integer({ minimum: 1 }), version: Type.Integer({ minimum: 1 }),
 	stage: Type.Union([Type.Literal("review"), Type.Literal("found"), Type.Literal("fixing"), Type.Literal("fixed"), Type.Literal("done")]),
 	...roundShared,
 	fixed: Type.Optional(Type.Integer({ minimum: 2 })),
-	readAt: Type.Optional(Type.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:Z|[+-]\\d{2}:\\d{2})$", maxLength: 25 })),
+	readAt: Type.Optional(Type.String({ pattern: LOCAL_ISO.source, maxLength: 25 })),
 }, { additionalProperties: false });
 export type PlanRound = Static<typeof PlanRoundSchema>;
 /** El plan del flujo (#177): sus versiones, en orden (la última es la vigente) y las rondas de revisión de `plan`. */
@@ -138,7 +149,8 @@ const StateSchema = Type.Object({
 	version: Type.Literal(1), id: Text(64), revision: Type.Integer({ minimum: 0 }),
 	repo: Type.String({ pattern: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", maxLength: 200 }),
 	/** `number` 0: todavía no hay issue (estado provisorio); `title` y `body` son los del pedido. */
-	issue: Type.Object({ number: Type.Integer({ minimum: 0 }), title: Text(2000), body: Text(200000), url: Text(2048) }, { additionalProperties: false }),
+	/** `cut`: cuántos caracteres del cuerpo del issue no entraron en `body` (la lectura guarda hasta 200 000): los modelos lo ven en la marca de corte del pedido. */
+	issue: Type.Object({ number: Type.Integer({ minimum: 0 }), title: Text(2000), body: Text(200000), url: Text(2048), cut: Type.Optional(Type.Integer({ minimum: 1 })) }, { additionalProperties: false }),
 	/** Lo que sacó `disambiguation` del pedido (ver `IntakeSchema`) y lo que decidió `triage`. */
 	intake: Type.Optional(IntakeSchema), triage: Type.Optional(TriageSchema),
 	/** Los archivos que el repo principal tenía sin commitear cuando arrancó un pedido sin issue: son los únicos que se llevan al worktree, que sale recién con el issue. */
@@ -219,6 +231,8 @@ export function flowStatePath(commonDir: string, key: FlowKey): string {
 
 export function parseFlowState(value: unknown): FlowState {
 	if (!Value.Check(StateSchema, value)) throw new Error("Estado del flujo inválido; no se adivina nada: revisalo a mano");
+	// El patrón de `readAt` no sabe cuántos días tiene cada mes: una fecha que no existe tampoco vale.
+	if (value.plan?.rounds.some((round) => round.readAt !== undefined && !isLocalIso(round.readAt))) throw new Error("Estado del flujo inválido; no se adivina nada: revisalo a mano");
 	return value;
 }
 

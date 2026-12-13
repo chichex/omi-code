@@ -195,10 +195,11 @@ async function review(run: Run, round: PlanRound): Promise<boolean> {
 	const { profile } = resolveSessionProfile(await session.profiles.readCatalog(), sessionProfileName(ctx));
 	const models = run.lenses.map((lens) => ({ lens, model: lensModel(ctx, profile, lens, "plan") }));
 	const tools = readKit({ runner: session.runner, worktree: state.mainRoot, commit: state.base.commit });
-	// Cada ronda lee los comentarios del issue que ninguna ronda trató y si editaron el pedido, una sola vez y antes de llamar a los lentes: ese momento es el corte (`readAt`, que la ronda publica). Lo que llega
-	// después, mientras corren los lentes o más tarde, y lo que pasa de `PLAN_PEOPLE`, queda sin marcar y entra en la próxima revisión que lea comentarios: otra ronda de `plan` o la ronda de `pr`.
-	const clock = new Date(session.now()), readAt = Number.isNaN(clock.getTime()) ? undefined : localIso(clock);
+	// Cada ronda lee los comentarios del issue que ninguna ronda trató y si editaron el pedido, una sola vez y antes de llamar a los lentes: ese momento es el corte. `readAt` es la hora en que terminó la lectura (no
+	// en que empezó: la lectura son varias llamadas a GitHub, y uno que llega durante ella puede entrar): lo que llega después no pudo entrar, y la ronda lo publica así. Eso, y lo que pasa de `PLAN_PEOPLE`, queda sin
+	// marcar y entra en la próxima revisión que lea comentarios (otra ronda de `plan` o la ronda de `pr`), si la hay.
 	const people = await peopleComments(git, state.mainRoot, state.repo, { ...issueScope(state, true), handled: state.handled ?? [] });
+	const clock = new Date(session.now()), readAt = Number.isNaN(clock.getTime()) ? undefined : localIso(clock);
 	const results = await pooled(models, LENS_CALLS_AT_ONCE, async ({ lens, model }) => ({
 		lens, result: await callLens(ctx, { lens, model, system: planLensSystem(lens), user: planLensUser({ issue: state.issue, material: intakeMaterial(state), indications: state.indications, base: state.base.commit, plan }), tools, plan: true }, signal, session.lens),
 	}));
@@ -212,12 +213,6 @@ async function review(run: Run, round: PlanRound): Promise<boolean> {
 	const ranked = numbered(results.flatMap(({ result }) => result.ok ? result.findings : [])), sent = ranked.slice(0, MAX_VERIFIED), left = ranked.length - sent.length;
 	const reviewed = run.lenses.filter((lens) => results.some((item) => item.lens === lens && item.result.ok));
 	const asked = people.slice(0, PLAN_PEOPLE), waiting = people.length - asked.length, brief = briefOf(state);
-	const missing = [
-		...(left ? [{ lens: "todos", reason: `${left} ${left === 1 ? "hallazgo" : "hallazgos"} de los lentes, los menos graves, ${left === 1 ? "queda afuera" : "quedan afuera"} de la ronda: pasa el tope de ${MAX_VERIFIED}` }] : []),
-		...(waiting ? [{ lens: "todos", reason: `${waiting} ${waiting === 1 ? "comentario" : "comentarios"} de personas, los más nuevos, ${waiting === 1 ? "espera" : "esperan"} a la próxima revisión: una revisión del plan trata hasta ${PLAN_PEOPLE}` }] : []),
-		...results.flatMap(({ lens, result }) => result.ok ? [] : [{ lens, reason: result.reason.slice(0, 500) }]),
-	];
-	if (waiting) ctx.ui.notify(`Flujo #${state.issue.number} · hay ${people.length} comentarios de personas por tratar y una revisión del plan trata hasta ${PLAN_PEOPLE}: ${waiting} esperan a la próxima revisión (otra ronda del plan o la de pr), y la ronda lo dice.`, "warning");
 	// El primer lote lo clasifica el verificador junto con los hallazgos de los lentes; los demás, de a `LOT`, en llamadas propias.
 	const checked = await verifyRound(run, round.number, sent, asked.slice(0, LOT), {
 		where: `del ${planTitle(version)} (issue #${state.issue.number})`, system: planVerifierSystem(),
@@ -231,6 +226,20 @@ async function review(run: Run, round: PlanRound): Promise<boolean> {
 		if (done.failed) unverified ??= done.failed.slice(0, 500);
 	}
 	const { enter, quiet } = sortByClass(asked, classes), found = checked.findings;
+	// Lo que no entró espera a la próxima revisión que lea comentarios, y el aviso dice cuál es: otra ronda del plan (si ésta abre una corrección y quedan rondas) o la ronda de `pr` (si el flujo la revisa con lentes). Sin ninguna
+	// de las dos, nadie los lee después: el aviso lo dice y no promete otra revisión.
+	const prStep = session.config(state).steps.find((step) => step.id === "pr");
+	const next = round.number < run.max && (found.some(opensRound) || enter.length > 0) ? "otra ronda del plan" : prStep && hasLenses(prStep) ? "la ronda de pr" : undefined;
+	const one = waiting === 1;
+	const fate = next
+		? `${one ? "espera" : "esperan"} a la próxima revisión (${next})`
+		: `${one ? "queda" : "quedan"} sin tratar ni marcar: no hay otra ronda del plan ni lentes en pr que ${one ? "lo lea" : "los lean"}`;
+	const missing = [
+		...(left ? [{ lens: "todos", reason: `${left} ${left === 1 ? "hallazgo" : "hallazgos"} de los lentes, los menos graves, ${left === 1 ? "queda afuera" : "quedan afuera"} de la ronda: pasa el tope de ${MAX_VERIFIED}` }] : []),
+		...(waiting ? [{ lens: "todos", reason: `${waiting} ${one ? "comentario" : "comentarios"} de personas, los más nuevos: una revisión del plan trata hasta ${PLAN_PEOPLE} y ${fate}` }] : []),
+		...results.flatMap(({ lens, result }) => result.ok ? [] : [{ lens, reason: result.reason.slice(0, 500) }]),
+	];
+	if (waiting) ctx.ui.notify(`Flujo #${state.issue.number} · hay ${people.length} comentarios de personas por tratar y una revisión del plan trata hasta ${PLAN_PEOPLE}: ${waiting} ${fate}, y la ronda lo dice.`, "warning");
 	await session.save((s) => {
 		const open = roundOf(s, round.number), unasked = unaskedOf(s, quiet, classes);
 		open.findings = [...found, ...enter.map((person, index) => asFinding(person, `h${found.length + index + 1}`))]; open.missing = missing.slice(0, 50); open.stage = "found";

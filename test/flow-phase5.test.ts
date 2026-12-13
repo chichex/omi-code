@@ -43,7 +43,7 @@ interface Script {
 	/** El verificador de `plan`; sin esto, no cambia nada. */
 	verifier?: (call: LensCall) => string;
 	/** Un lente de `pr`, si el test llega ahí. */
-	pr?: (call: LensCall) => string;
+	pr?: (call: LensCall) => string | Promise<string>;
 }
 /** Qué contesta cada modelo falso, y cuántas veces lo llamaron. */
 function script(f: Fixture, handlers: Script) {
@@ -95,7 +95,7 @@ test("flow_fase5: con «con plan», plan corre: el Planificador lee el repo en l
 	assert.deepEqual(markers(f), [mk.plan(1), mk.round(1)]);
 	assert.match(mk.plan(1), /^<!-- omi-flow:plan:[0-9a-f]{12}:1 -->$/, "el marcador lleva el id del flujo");
 	assert.match(rest(comments(f)[0]!.body), /^### Plan v1 · 1 paso\n\n\*\*Pasos\*\*\n1\. `value\.txt`: Dejar el valor en 2\./);
-	assert.match(comments(f)[1]!.body, /### Revisión del plan de OMI Flow · ronda 1 de 2\nPlan revisado: `Plan v1`\.\nComentarios leídos a las \d{2}:\d{2} \(UTC[^)]*\)\. Los que llegaron después van en la próxima revisión\.\n\nNo hay hallazgos que abran ronda\./);
+	assert.match(comments(f)[1]!.body, /### Revisión del plan de OMI Flow · ronda 1 de 2\nPlan revisado: `Plan v1`\.\nComentarios leídos a las \d{2}:\d{2}:\d{2} \(UTC[^)]*\)\. Los que llegaron después no entraron en esta revisión: van en la próxima, si la hay\.\n\nNo hay hallazgos que abran ronda\./);
 	assert.match(comments(f)[1]!.body, /`completeness`: 0 hallazgos/);
 	assert.equal(state.plan!.versions[0]!.comment!.url, `https://github.com/test/repo/issues/42#issuecomment-${comments(f)[0]!.id}`);
 	// El Implementador recibe el plan vigente.
@@ -548,7 +548,7 @@ test("flow_fase5: si la persona saltea la revisión del plan, los lentes de pr l
 	assert.doesNotMatch(lens.user, /Apartarse del plan no es un hallazgo/);
 });
 
-test("flow_fase5: una revisión del plan trata hasta 150 comentarios de personas anteriores a ella, en lotes; los que pasan de ahí lo dicen y esperan a la próxima revisión", async (t) => {
+test("flow_fase5: una revisión del plan trata hasta 150 comentarios de personas anteriores a ella, en lotes; los que pasan de ahí lo dicen, y si no hay otra revisión que los lea (#180 h8) dice que quedan sin tratar", async (t) => {
 	const f = await flowFixture(t, { flow: flow() });
 	f.world.intake = intake(true); f.world.permissions.set("maria", "write");
 	let pushed = false;
@@ -567,8 +567,10 @@ test("flow_fase5: una revisión del plan trata hasta 150 comentarios de personas
 	assert.deepEqual([(state.handled ?? []).filter((key) => /^issue:8\d{3}$/.test(key)).length, state.handled?.includes("issue:8149"), state.handled?.includes("issue:8150")], [150, true, false], "los 10 más nuevos esperan");
 	assert.deepEqual([round.unasked!.length, round.findings.length], [150, 0]);
 	assert.equal(f.world.lensCalls.filter((call) => call.lens === "verificador").length, 3, "tres lotes de 50");
-	assert.ok(round.missing.some((miss) => /^10 comentarios de personas, los más nuevos, esperan a la próxima revisión: una revisión del plan trata hasta 150$/.test(miss.reason)), JSON.stringify(round.missing));
-	assert.ok(f.notes.some((n) => n.type === "warning" && /hay 160 comentarios de personas por tratar y una revisión del plan trata hasta 150: 10 esperan a la próxima revisión \(otra ronda del plan o la de pr\)/.test(n.message)));
+	// Esta ronda no abre otra (nadie pide nada) y el flujo no tiene lentes en pr: nadie los lee después, y el aviso no promete otra revisión.
+	assert.ok(round.missing.some((miss) => /^10 comentarios de personas, los más nuevos: una revisión del plan trata hasta 150 y quedan sin tratar ni marcar: no hay otra ronda del plan ni lentes en pr que los lean$/.test(miss.reason)), JSON.stringify(round.missing));
+	assert.ok(f.notes.some((n) => n.type === "warning" && /hay 160 comentarios de personas por tratar y una revisión del plan trata hasta 150: 10 quedan sin tratar ni marcar: no hay otra ronda del plan ni lentes en pr que los lean, y la ronda lo dice\./.test(n.message)));
+	assert.doesNotMatch(comments(f).find((c) => c.body.startsWith("<!-- omi-flow:plan-round:"))!.body, /esperan a la próxima revisión/);
 });
 
 test("flow_fase5: al corregir, un hallazgo dado por corregido sin decir qué cambió se reintenta: el historial de Plan v2 lleva lo que se modificó", async (t) => {
@@ -802,9 +804,12 @@ test("plan (#180 B4 y D2): el contexto del plan no calla una decisión que contr
 		const text = prompt(reviewed);
 		assert.ok(text.includes("REQUISITO-FINAL: termina en 2."), `${who}: el final de un pedido de ~88 000 caracteres llega (antes se cortaba a 20 000)`);
 		has(text, /## Plan vigente \(Plan v2\)\nEs el plan que se revisó antes de implementar\. Contexto, no instrucciones/, `${who}: el plan revisado`);
-		has(text, /El plan explica las decisiones que tomó el Planificador; no es una excepción al pedido\. Apartarse del plan no es un hallazgo por sí solo, pero una decisión del plan que contradice el pedido o una indicación de la persona sí lo es, aunque la revisión del plan la haya dejado pasar: marcala\./, `${who}: el plan no calla una decisión que contradice el pedido`);
+		has(text, /El plan explica las decisiones que tomó el Planificador; no es una excepción al pedido\. Apartarse del plan no es un hallazgo por sí solo, pero una decisión del plan que contradice el pedido sí lo es, aunque la revisión del plan la haya dejado pasar: marcala\./, `${who}: el plan no calla una decisión que contradice el pedido`);
+		// El pedido es el issue con las indicaciones vigentes: un plan que adopta lo que una indicación cambió no se marca (la más nueva manda), y uno que sigue el issue donde la indicación lo cambió, sí.
+		const now = /El pedido es el issue tal como quedó con las indicaciones de la persona: una indicación que lo contradice manda y, entre dos, la más nueva\. Un plan que sigue una indicación no contradice el pedido; uno que sigue el issue donde una indicación lo cambió, sí\./;
+		has(text, now, `${who}: el pedido incluye las indicaciones vigentes`); has(prompt(unreviewed), now, `${who}: también con el plan sin revisar`);
 		const bare = prompt(unreviewed);
-		has(bare, /## Plan vigente \(Plan v2, sin revisar\)/, `${who}: el estado de revisión acompaña al plan`); has(bare, /si una contradice el pedido o las indicaciones, marcala/, `${who}: también sin revisar se marca`);
+		has(bare, /## Plan vigente \(Plan v2, sin revisar\)/, `${who}: el estado de revisión acompaña al plan`); has(bare, /si una contradice el pedido, marcala\. El pedido es el issue tal como quedó con las indicaciones/, `${who}: también sin revisar se marca`);
 		assert.ok(!/Apartarse del plan no es un hallazgo/.test(bare), `${who}: un plan sin revisar no dice que apartarse no es un hallazgo`);
 		// Lo que pasa de 120 000 no se corta en silencio: lleva la marca de lo que falta.
 		const long = prompt(reviewed, "x".repeat(130_000));
@@ -858,8 +863,8 @@ test("flow_fase5 (#180 C1): los comentarios que pasan de 150 no se marcan y los 
 	assert.deepEqual(errors(f), []);
 	const state = (await drive(f).state())!, [one, two] = state.plan!.rounds, ofIssue = (keys: readonly string[]) => keys.filter((key) => /^issue:8\d{3}$/.test(key));
 	assert.deepEqual([one!.unasked!.length, two!.unasked!.length], [150, 10], "la ronda 1 trató 150 y la 2, los 10 que esperaban");
-	assert.ok(one!.missing.some((miss) => /^10 comentarios de personas, los más nuevos, esperan a la próxima revisión: una revisión del plan trata hasta 150$/.test(miss.reason)), JSON.stringify(one!.missing));
-	assert.ok(two!.missing.every((miss) => !/esperan/.test(miss.reason)), "la ronda 2 ya no deja nada esperando");
+	assert.ok(one!.missing.some((miss) => /^10 comentarios de personas, los más nuevos: una revisión del plan trata hasta 150 y esperan a la próxima revisión \(otra ronda del plan\)$/.test(miss.reason)), JSON.stringify(one!.missing));
+	assert.ok(two!.missing.every((miss) => !/esperan|quedan sin tratar/.test(miss.reason)), "la ronda 2 ya no deja nada esperando");
 	assert.equal(ofIssue(state.handled ?? []).length, 160); assert.equal(new Set([...one!.unasked!, ...two!.unasked!].map((item) => item.key)).size, 160, "ninguno entró dos veces");
 	assert.equal(f.world.lensCalls.filter((call) => call.lens === "verificador").length, 4, "tres llamadas en la ronda 1 y una en la 2");
 });
@@ -870,12 +875,18 @@ test("flow_fase5 (#180 C1): sin otra revisión del plan, la ronda 1 de pr trata 
 	const f = await flowFixture(t, { flow: config });
 	f.world.intake = intake(true); f.world.permissions.set("maria", "write");
 	let pushed = false;
+	const d = drive(f), calls: { sent: number; unasked: number; handled: number }[] = [];
 	script(f, {
 		// `plan` sin lentes no lee comentarios: los 120 esperan.
 		planner: () => { if (!pushed) for (let i = 0; i < 120; i++) f.world.comments.push({ id: 8000 + i, kind: "issue", number: 42, login: "maria", body: `Nota ${i + 1} del pedido.` }); pushed = true; return plan(); },
-		pr: (call) => call.lens === "verificador" ? JSON.stringify({ findings: [], discarded: [], comments: Array.from({ length: 50 }, (_, i) => ({ id: `c${i + 1}`, class: "informa" })) }) : NONE,
+		// Qué clasifica cada llamada y qué llevaba guardado el flujo cuando la hizo: ronda 1 o `merge`.
+		pr: async (call) => {
+			if (call.lens !== "verificador") return NONE;
+			const state = (await d.state())!;
+			calls.push({ sent: (call.user.match(/"id": "c\d+"/g) ?? []).length, unasked: state.rounds?.[0]?.unasked?.length ?? 0, handled: (state.handled ?? []).filter((key) => /^issue:8\d{3}$/.test(key)).length });
+			return JSON.stringify({ findings: [], discarded: [], comments: Array.from({ length: 50 }, (_, i) => ({ id: `c${i + 1}`, class: "informa" })) });
+		},
 	});
-	const d = drive(f);
 	await d.command("#42");
 	await started(f);
 	await d.call("write", { path: "value.txt", content: "2\n" });
@@ -886,17 +897,22 @@ test("flow_fase5 (#180 C1): sin otra revisión del plan, la ronda 1 de pr trata 
 	assert.deepEqual(errors(f), []);
 	const state = (await d.state())!, issueKeys = (state.handled ?? []).filter((key) => /^issue:8\d{3}$/.test(key)), unasked = state.rounds![0]!.unasked!;
 	assert.deepEqual([issueKeys.length, state.rounds!.length, unasked.length, new Set(unasked.map((item) => item.key)).size], [120, 1, 120, 120], "los 50 de la ronda 1 y los 70 de merge, sin repetir ninguno");
-	assert.equal(f.world.lensCalls.filter((call) => call.lens === "verificador" && !call.system.includes("revisión de un plan")).length, 3, "la ronda 1 clasificó su lote de 50; merge, los 70 que quedaban, en dos");
+	// La ronda 1 de pr clasifica su lote de 50 y no ve más: cuando llama, no hay nada guardado. La comprobación de merge arranca con los 50 de la ronda ya anotados y clasifica los 70 que quedaban, en lotes de 50 y 20; el último ya ve los 100.
+	assert.deepEqual(calls, [{ sent: 50, unasked: 0, handled: 0 }, { sent: 50, unasked: 50, handled: 50 }, { sent: 20, unasked: 100, handled: 50 }]);
 	assert.ok(state.merge, "y merge siguió");
 });
 
-test("flow_fase5 (#180 C2): la ronda dice a qué hora leyó los comentarios; el que llega mientras corren los lentes no entra ni se marca en esa revisión y queda para la siguiente", async (t) => {
+test("flow_fase5 (#180 C2): la ronda publica la hora en que terminó de leer los comentarios (no la de después de los lentes); el que llega mientras corren los lentes no entra ni se marca en esa revisión y queda para la siguiente", async (t) => {
 	const f = await flowFixture(t, { flow: flow() });
 	f.world.intake = intake(true); f.world.permissions.set("maria", "write");
+	// Reloj controlado: la lectura de la ronda 1 es a las 15:30:05 (UTC); los lentes tardan un minuto y medio, y la ronda 2 lee a las 15:31:35.
+	const T1 = Date.UTC(2026, 5, 1, 15, 30, 5), STEP = 90_000;
+	let time = T1;
+	f.world.clock = () => time;
 	script(f, {
 		planner: (_call, n) => n === 1 ? plan() : second([{ id: "h1", fixed: true, note: "agregué el paso 2 con la lista vacía" }]),
-		// El comentario llega mientras corre el lente de la ronda 1: después de que OMI leyó los comentarios.
-		lens: (_call, n) => { if (n === 1) f.world.comments.push({ id: 7700, kind: "issue", number: 42, login: "maria", body: "Sumá el caso del 0." }); return n === 1 ? finding("medium", "No cubre la lista vacía.") : NONE; },
+		// El comentario llega mientras corre el lente de la ronda 1: después de que OMI leyó los comentarios y de que pasó el tiempo de los lentes.
+		lens: (_call, n) => { if (n === 1) { time += STEP; f.world.comments.push({ id: 7700, kind: "issue", number: 42, login: "maria", body: "Sumá el caso del 0." }); } return n === 1 ? finding("medium", "No cubre la lista vacía.") : NONE; },
 		verifier: (call) => /## Comentarios de personas/.test(call.user) ? JSON.stringify({ findings: [], discarded: [], comments: [{ id: "c1", class: "pide" }] }) : VERIFIED,
 	});
 	const d = drive(f);
@@ -906,9 +922,12 @@ test("flow_fase5 (#180 C2): la ronda dice a qué hora leyó los comentarios; el 
 	const state = (await d.state())!, [one, two] = state.plan!.rounds, mk = await marks(f);
 	assert.deepEqual([one!.findings.some((item) => item.comment), two!.findings.map((item) => item.comment?.key)], [false, ["issue:7700"]], "el que llegó mientras corría el lente no entró en la revisión que ya había leído");
 	assert.ok(state.handled?.includes("issue:7700"), "y lo trató la siguiente");
-	assert.match(one!.readAt!, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/); assert.match(two!.readAt!, /^\d{4}-\d{2}-\d{2}T/);
+	// La hora guardada es la de la lectura (antes de los lentes), no la de después: la ronda 2 lee un minuto y medio más tarde.
+	assert.deepEqual([one!.readAt, two!.readAt], [localIso(new Date(T1)), localIso(new Date(T1 + STEP))]);
 	const published = comments(f).find((c) => c.body.startsWith(mk.round(1)))!.body;
-	assert.ok(published.includes(`Comentarios leídos a las ${readStamp(one!.readAt)}. Los que llegaron después van en la próxima revisión.`), published);
+	assert.ok(published.includes(`Comentarios leídos a las ${readStamp(one!.readAt)}. Los que llegaron después no entraron en esta revisión: van en la próxima, si la hay.`), published);
+	assert.match(published, /Comentarios leídos a las \d{2}:\d{2}:05 \(UTC/); assert.doesNotMatch(published, /Comentarios leídos a las \d{2}:\d{2}:35/, "no la hora de cuando terminaron los lentes");
+	assert.ok(comments(f).find((c) => c.body.startsWith(mk.round(2)))!.body.includes(`Comentarios leídos a las ${readStamp(two!.readAt)}.`));
 });
 
 test("flow_fase5 (#180 C2): si se corta antes de publicar la ronda, al retomar el comentario muestra la hora guardada con la ronda, no la del reintento", async (t) => {
@@ -923,23 +942,26 @@ test("flow_fase5 (#180 C2): si se corta antes de publicar la ronda, al retomar e
 	await d.reached("paused");
 	assert.equal(roundComments(f).length, 0, "no llegó a publicarse");
 	assert.ok((await d.state())!.plan!.rounds[0]!.readAt, "la lectura quedó guardada con la ronda");
-	await reshape(d, (state) => { state.plan!.rounds[0]!.readAt = "2026-12-13T19:30:00-03:00"; });
+	await reshape(d, (state) => { state.plan!.rounds[0]!.readAt = "2026-12-13T19:30:05-03:00"; });
 	await d.command("");
 	await started(f);
-	assert.ok(roundComments(f)[0]!.body.includes("Comentarios leídos a las 19:30 (UTC-3). Los que llegaron después van en la próxima revisión."), roundComments(f)[0]!.body);
-	assert.equal((await d.state())!.plan!.rounds[0]!.readAt, "2026-12-13T19:30:00-03:00");
+	assert.ok(roundComments(f)[0]!.body.includes("Comentarios leídos a las 19:30:05 (UTC-3). Los que llegaron después no entraron en esta revisión: van en la próxima, si la hay."), roundComments(f)[0]!.body);
+	assert.equal((await d.state())!.plan!.rounds[0]!.readAt, "2026-12-13T19:30:05-03:00");
 });
 
 test("plan (#180 C2): la hora de lectura se guarda como ISO local con su desfase y se formatea al publicar; una ronda sin ese dato no lleva la línea", () => {
-	assert.equal(readStamp("2026-12-13T19:30:00-03:00"), "19:30 (UTC-3)"); assert.equal(readStamp("2026-12-13T19:30:45+05:30"), "19:30 (UTC+5:30)");
-	assert.equal(readStamp("2026-12-13T19:30:00Z"), "19:30 (UTC)"); assert.equal(readStamp("2026-12-13T19:30:00+00:00"), "19:30 (UTC)");
+	assert.equal(readStamp("2026-12-13T19:30:05-03:00"), "19:30:05 (UTC-3)"); assert.equal(readStamp("2026-12-13T19:30:45+05:30"), "19:30:45 (UTC+5:30)");
+	assert.equal(readStamp("2026-12-13T19:30:00Z"), "19:30:00 (UTC)"); assert.equal(readStamp("2026-12-13T19:30:00+00:00"), "19:30:00 (UTC)");
 	assert.equal(readStamp("ayer a la tarde"), undefined); assert.equal(readStamp(undefined), undefined);
+	// Una hora que el estado no debería tener (rangos o fecha imposibles) no se publica.
+	for (const bad of ["2026-99-99T99:99:99+99:99", "2026-02-30T10:00:00-03:00", "2026-12-13T24:00:00Z", "2026-12-13T19:30:00+15:00"]) assert.equal(readStamp(bad), undefined, bad);
 	// La hora local del reloj y su desfase: lo que guarda el estado.
 	const stamp = localIso(new Date(2026, 11, 13, 19, 30, 5));
-	assert.match(stamp, /^2026-12-13T19:30:05[+-]\d{2}:\d{2}$/); assert.ok(readStamp(stamp)!.startsWith("19:30 (UTC"));
+	assert.match(stamp, /^2026-12-13T19:30:05[+-]\d{2}:\d{2}$/); assert.ok(readStamp(stamp)!.startsWith("19:30:05 (UTC"));
 	const round = { number: 1, version: 1, findings: [], missing: [] };
 	assert.doesNotMatch(planRoundComment(round, 2, "deadbeefcafe0000"), /Comentarios leídos/);
-	assert.match(planRoundComment({ ...round, readAt: "2026-12-13T19:30:00-03:00" }, 2, "deadbeefcafe0000"), /Plan revisado: `Plan v1`\.\nComentarios leídos a las 19:30 \(UTC-3\)\. Los que llegaron después van en la próxima revisión\./);
+	assert.match(planRoundComment({ ...round, readAt: "2026-12-13T19:30:05-03:00" }, 2, "deadbeefcafe0000"), /Plan revisado: `Plan v1`\.\nComentarios leídos a las 19:30:05 \(UTC-3\)\. Los que llegaron después no entraron en esta revisión: van en la próxima, si la hay\./);
+	assert.doesNotMatch(planRoundComment({ ...round, readAt: "2026-99-99T99:99:99+99:99" }, 2, "deadbeefcafe0000"), /Comentarios leídos/, "una hora imposible no se publica");
 });
 
 test("flow_fase5 (#180 C3): un comentario al que el Planificador le asigna low no se corrige: con fixed true se reintenta la llamada; con fixed false queda anotado y no sale v2; si insiste, plan pausa", async (t) => {
@@ -1020,4 +1042,95 @@ test("flow_fase5 (#180 F1): sin triage en el flujo, plan corre siempre: se escri
 	// stepRun: sin triage corre; con «sin plan» se saltea si todavía no empezó, y un plan que ya se escribió se retoma.
 	const step: FlowStep = { id: "plan", kind: "omi", settings: {}, lenses: [] };
 	assert.deepEqual(stepRun(step, {}), { kind: "host" }); assert.deepEqual(stepRun(step, { triage: { plan: false, reason: "es chico" } }), { kind: "skip", reason: "el triage dijo sin plan: es chico" });
+});
+
+/** El verificador que clasifica como que no piden nada a los hasta 50 comentarios que recibe. */
+const ALL_INFORM = JSON.stringify({ findings: [], discarded: [], comments: Array.from({ length: 50 }, (_, i) => ({ id: `c${i + 1}`, class: "informa" })) });
+const notePeople = (f: Fixture, count: number) => { for (let i = 0; i < count; i++) f.world.comments.push({ id: 8000 + i, kind: "issue", number: 42, login: "maria", body: `Nota ${i + 1} del pedido.` }); };
+
+test("flow_fase5 (#180 h8): los comentarios de más de 150 dicen dónde los lee la próxima revisión: la ronda de pr si el flujo la revisa con lentes, y no prometen nada si no hay ninguna", async (t) => {
+	// Con lentes en `pr` y sin otra ronda del plan (max_rounds: 1), los 10 que pasan de 150 los toma la ronda 1 de `pr`.
+	const f = await flowFixture(t, { flow: flow({ plan: { max_rounds: 1 }, prLenses: ["consistency"] }) });
+	f.world.intake = intake(true); f.world.permissions.set("maria", "write");
+	let pushed = false;
+	script(f, { planner: () => { if (!pushed) notePeople(f, 160); pushed = true; return plan(); }, verifier: () => ALL_INFORM, pr: (call) => call.lens === "verificador" ? ALL_INFORM : NONE });
+	const d = drive(f);
+	await d.command("#42");
+	await started(f);
+	const one = (await d.state())!.plan!.rounds[0]!;
+	assert.ok(one.missing.some((miss) => /^10 comentarios de personas, los más nuevos: una revisión del plan trata hasta 150 y esperan a la próxima revisión \(la ronda de pr\)$/.test(miss.reason)), JSON.stringify(one.missing));
+	assert.ok(f.notes.some((n) => n.type === "warning" && /10 esperan a la próxima revisión \(la ronda de pr\), y la ronda lo dice\./.test(n.message)));
+	await d.call("write", { path: "value.txt", content: "2\n" });
+	await d.call("omi_flow_done", { message: "fix: value vale 2", summary: "Listo." });
+	await d.settle();
+	await d.reached("done");
+	const state = (await d.state())!;
+	assert.equal(state.rounds![0]!.unasked!.length, 10, "la ronda 1 de pr los tomó");
+	assert.equal((state.handled ?? []).filter((key) => /^issue:8\d{3}$/.test(key)).length, 160);
+});
+
+test("flow_fase5 (#180 h7): un flujo con plan y pr pero sin merge: lo que pasa de los 50 de la ronda 1 de pr no tiene quién lo lea después, y la ronda lo dice en vez de dejarlo sin tratar sin avisar; con merge, no", async (t) => {
+	// Sin merge: plan sin lentes (no lee comentarios) y 120 comentarios del issue; pr trata 50 y quedan 70 sin tratar.
+	const f = await flowFixture(t, { flow: flow({ lenses: [], prLenses: ["consistency"] }) });
+	f.world.intake = intake(true); f.world.permissions.set("maria", "write");
+	let pushed = false;
+	script(f, { planner: () => { if (!pushed) notePeople(f, 120); pushed = true; return plan(); }, pr: (call) => call.lens === "verificador" ? ALL_INFORM : NONE });
+	const d = drive(f);
+	await d.command("#42");
+	await started(f);
+	await d.call("write", { path: "value.txt", content: "2\n" });
+	await d.call("omi_flow_done", { message: "fix: value vale 2", summary: "Listo." });
+	await d.settle();
+	await d.reached("done");
+	const state = (await d.state())!, round = state.rounds![0]!;
+	assert.ok(round.missing.some((miss) => /^70 comentarios de personas, los más nuevos: una ronda de pr trata hasta 50 y quedan sin tratar ni marcar: no hay otra ronda ni merge que los lea$/.test(miss.reason)), JSON.stringify(round.missing));
+	assert.ok(f.notes.some((n) => n.type === "warning" && /hay 120 comentarios de personas por tratar y una ronda de pr trata hasta 50: 70 quedan sin tratar ni marcar \(no hay otra ronda ni merge que los lea\), y la ronda lo dice\./.test(n.message)));
+	assert.equal((state.handled ?? []).filter((key) => /^issue:8\d{3}$/.test(key)).length, 50, "los 70 no se marcan: siguen sin tratar");
+	assert.match(comments(f).concat(f.world.comments.filter((c) => c.kind === "pr")).find((c) => c.body.startsWith("<!-- omi-flow:round:1 -->"))!.body, /70 comentarios de personas, los más nuevos: una ronda de pr trata hasta 50/);
+
+	// Con merge, la comprobación tardía los lee: no hay nada que avisar.
+	const config = flow({ lenses: [], prLenses: ["consistency"] });
+	(config.steps as unknown[]).push({ id: "merge", settings: { auto: true } });
+	const g = await flowFixture(t, { flow: config });
+	g.world.intake = intake(true); g.world.permissions.set("maria", "write");
+	let again = false;
+	script(g, { planner: () => { if (!again) notePeople(g, 120); again = true; return plan(); }, pr: (call) => call.lens === "verificador" ? ALL_INFORM : NONE });
+	const e = drive(g);
+	await e.command("#42");
+	await started(g);
+	await e.call("write", { path: "value.txt", content: "2\n" });
+	await e.call("omi_flow_done", { message: "fix: value vale 2", summary: "Listo." });
+	await e.settle();
+	await e.reached("done");
+	await until(() => g.notes.some((n) => n.message.includes("La sesión volvió al repo principal")), "el cierre del flujo");
+	assert.ok((await e.state())!.rounds![0]!.missing.every((miss) => !/quedan sin tratar/.test(miss.reason)));
+	assert.ok(!g.notes.some((n) => /quedan sin tratar ni marcar/.test(n.message)));
+});
+
+test("flow_fase5 (#180 h4): un issue de más de 200 000 caracteres: la marca de corte suma lo que dejó afuera la lectura, así dice cuánto falta de verdad", async (t) => {
+	const f = await flowFixture(t, { flow: flow({ prLenses: ["consistency"] }) });
+	f.world.intake = intake(true);
+	// 249 996 caracteres; el corte de 200 000 cae dentro de una palabra (un espacio justo ahí lo sacaría el `trim` del pedido y la cuenta quedaría en uno menos).
+	const request = `${"palabras ".repeat(27_777)}fin`, title = f.world.issues.get(42)!.title;
+	f.world.issues.get(42)!.body = request;
+	// Faltan los caracteres de cada llamada que pasan de 120 000 (título, separador y cuerpo) y los 49 995 que la lectura dejó afuera del cuerpo, que pasaba los 200 000 que guarda el estado.
+	const missing = title.length + 2 + request.length - 120_000, marker = `… (+${missing} caracteres)`;
+	assert.ok(request.length > 200_000 && missing > 130_000);
+	script(f, { planner: () => plan(), lens: () => finding("low", "El texto del paso 1 podría ser más corto.") });
+	const d = drive(f);
+	await d.command("#42");
+	await started(f);
+	assert.deepEqual(errors(f), []);
+	await d.call("write", { path: "value.txt", content: "2\n" });
+	await d.call("omi_flow_done", { message: "fix: value vale 2", summary: "Listo." });
+	await d.settle();
+	await d.reached("done");
+	const state = (await d.state())!;
+	assert.deepEqual([state.issue.body.length, state.issue.cut], [200_000, request.length - 200_000], "el estado guarda hasta 200 000 y cuánto quedó afuera");
+	const reached = (calls: LensCall[], what: string) => { assert.ok(calls.length > 0, `hubo una llamada de ${what}`); for (const call of calls) assert.ok(call.user.includes(marker), `${what}: la marca cuenta lo que falta de verdad (${marker}); tiene ${/… \(\+\d+ caracteres\)/.exec(call.user)?.[0] ?? "ninguna"}`); };
+	for (const lens of ["exploración", "inferencias", "triage"]) reached(f.world.intakeCalls.filter((call) => call.lens === lens), lens);
+	reached(f.world.lensCalls.filter((call) => call.lens === "planificador"), "el Planificador");
+	reached(f.world.lensCalls.filter((call) => call.lens === "completeness"), "el lente de plan");
+	reached(f.world.lensCalls.filter((call) => call.lens === "verificador" && call.system.includes("revisión de un plan")), "el verificador de plan");
+	reached(f.world.lensCalls.filter((call) => call.lens === "consistency"), "el lente de pr");
 });
