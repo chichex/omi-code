@@ -6,7 +6,7 @@ import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { jsonOf, lensesOf, redact, safePath, where } from "./findings.ts";
 import type { Handled } from "./handled.ts";
-import { fence, indicationsSection, PLAN_TOOLS, requestFence, type Indication, type PlanContext } from "./lenses.ts";
+import { fence, indicationsSection, PLAN_MARK_DEPARTS, PLAN_MARK_EXPANDS, PLAN_TOOLS, requestFence, type Indication, type PlanContext } from "./lenses.ts";
 import { planMarkdown, PLAN_MAX, planPlain, planTitle, type PlanBody } from "./plan-text.ts";
 import type { Finding, Plan, PlanItem, PlanVersion, Triage } from "./state.ts";
 import { terminalSafe } from "./terminal.ts";
@@ -24,7 +24,10 @@ const PLAN_FORMAT = [
 	'{"steps":[{"files":["ruta/relativa.ts"],"text":"qué se hace en este paso"}],"tests":[{"files":["test/ruta.test.ts"],"text":"qué caso prueba"}],"decisions":["lo que decidiste vos, con el porqué"]}',
 	`- \`steps\` (obligatorio): los pasos, en orden, de 1 a ${PLAN_ITEMS_MAX}. Cada uno con al menos un archivo que toca (\`files\`: rutas relativas del repo de hasta ${PLAN_FILE_MAX} caracteres, hasta ${PLAN_FILES_MAX} por paso; un archivo nuevo también va) y qué se hace.`,
 	`- \`tests\` (obligatorio): los tests que prueban el cambio, de 1 a ${PLAN_ITEMS_MAX}, cada uno con al menos su archivo (\`files\`) y el caso que prueba.`,
-	"- `decisions`: lo que decidiste solo y la persona podría querer cambiar, cada una con su porqué. Una lista vacía si no decidiste nada.",
+	"- `decisions`: lo que decidiste solo y la persona podría querer cambiar, cada una con su porqué. Una lista vacía si no decidiste nada. Dos clases de decisión llevan una marca fija, al comienzo del texto y sin nada antes (ni viñeta ni número): la persona las ve primero en «¿Implemento este plan?», y un lente marca como `medium` una ampliación o un apartamiento sin su marca.",
+	`  · «${PLAN_MARK_EXPANDS}»: una decisión que agranda lo que se pidió, porque suma algo que no piden el pedido (el issue y sus comentarios), las respuestas de las inferencias resueltas ni las indicaciones de la persona: un paso, un archivo, un mecanismo, un cambio de comportamiento. Dice qué suma y por qué. Lo que hace falta para cumplir el pedido (sus tests, la documentación que el cambio deja desactualizada) no amplía nada.`,
+	`  · «${PLAN_MARK_DEPARTS}»: una decisión que se aparta de lo que contestó la persona o de lo que el pedido ya decidía (en las inferencias resueltas, \`resolved_by\`: «la persona» o «el pedido»). iN es el \`id\` de esa inferencia, y entre paréntesis va lo que se contestó, con palabras, porque la persona no ve los ids. Ej.: «Se aparta de la respuesta a i2 («Todas las marcadas»): …». Dice por qué.`,
+	"  Lo que decidió OMI con la recomendada (`resolved_by`: «OMI») no es una respuesta: elegir otra cosa va en `decisions` con su porqué, sin marca. Una indicación de la persona que cambia una respuesta manda: seguirla no es apartarse. El resto de las decisiones no lleva marca.",
 	`El plan, ya armado, entra en ${PLAN_MAX} caracteres: sin relleno. Con más, no vale y lo escribís de nuevo.`,
 ].join("\n");
 
@@ -34,6 +37,11 @@ const FIX_FORMAT = [
 	"- `summary`: una frase que dice qué cambió en el plan y qué hallazgo o comentario lo motivó. Ej.: «sumé el caso de lista vacía (hallazgo de `completeness`)». Con ningún cambio, una frase igual.",
 	"- `handled`: un ítem por cada hallazgo que recibiste, con su `id`. `fixed` es true si el plan nuevo lo corrige; `note` es obligatorio en los dos casos: dice qué cambiaste en el plan (va en el historial de la versión nueva) o, si no lo corregiste, por qué (va en la respuesta a la persona como «No lo cambio porque …», así que escribilo sin ese «porque»). En el comentario de una persona, `severity` es la que le asignás (critical, high, medium, low o unknown): un low se anota y no se corrige.",
 	"- Un hallazgo que no vas a cambiar (porque está mal, el plan ya lo cubre o es low) se anota y se explica: no inventes un cambio. Si rechazás todos, devolvé el plan igual, con todos en `fixed` false.",
+	"Corregir es hacer el cambio mínimo que resuelve cada hallazgo: un plan que crece al corregir le llega a la persona más grande y más riesgoso que lo que se acordó, y la última revisión sólo anota, no lo corrige.",
+	"- Tocá sólo lo que el hallazgo señala. No rediseñés ni sumés pasos, archivos, tests o mecanismos que ese hallazgo no pide, ni cambiés lo que no hace falta cambiar.",
+	`- Lo que sumás al corregir y no piden el pedido, las respuestas ni las indicaciones de la persona también va en \`decisions\` con la marca «${PLAN_MARK_EXPANDS}», aunque lo haya pedido un lente. Una alternativa o un costo que no adoptás va en \`decisions\` con su porqué, sin marca.`,
+	`- Una respuesta de la persona (o lo que el pedido ya decidía) no se rodea. Si un hallazgo dice que trae un costo, cumplí la respuesta y anotá el costo en \`decisions\`, sin diseñar cómo evitarlo. Ej.: «Con la respuesta a i1, \`merge\` pausa si el token no informa la cuenta. Evitarlo pide guardar el id del comentario.» Si el hallazgo sólo se resuelve apartándote de la respuesta, o lo hacés y lo decís con «${PLAN_MARK_DEPARTS}» (la persona lo ve primero), o no lo corregís (\`fixed\` false, con el porqué en \`note\`): cumplirla es lo primero.`,
+	"- Las indicaciones de la persona siguen mandando sobre el issue y sus respuestas: seguir una no es apartarse.",
 ].join("\n");
 
 /** El prompt del sistema del Planificador: qué hace, que no pregunta ni edita, qué es dato y el formato. `fixing`: corrige un plan que revisaron los lentes. */
@@ -179,18 +187,26 @@ export function planNotes(plan: Plan | undefined): { round: number; version: num
 	return last && left.length ? { round: last.number, version: last.version, findings: left } : undefined;
 }
 
-/** Cuántos pasos y decisiones muestra, como mucho, la pregunta «¿Implemento este plan?» y cuánto de cada línea; el resto está en el plan entero, que enlaza. */
+/** Cuántos pasos muestra, como mucho, la pregunta «¿Implemento este plan?», hasta cuántas decisiones se completa y cuánto de cada línea; el resto está en el plan entero, que enlaza. `ASK_DECISIONS` es el cupo hasta el que se completa con
+ * decisiones sin marca, no un máximo: las marcadas entran todas, aunque pasen de 4 (ver `isMarked`). */
 const ASK_STEPS = 10, ASK_DECISIONS = 4, ASK_LINE = 110;
+/** Una decisión marcada: empieza, exacto, con «Amplía el pedido:» o con «Se aparta de la respuesta a i<número>:», y esa marca puede llevar entre paréntesis lo que se contestó («Se aparta de la respuesta a i2 («Todas las marcadas»): …»). Se lee sobre el texto ya limpio, sin cambiar lo que guarda el plan. */
+const MARKED = /^(?:Amplía el pedido|Se aparta de la respuesta a i\d+(?: \(.{1,300}?\))?):/;
+export const isMarked = (decision: string): boolean => MARKED.test(decision.trimStart());
 /** Lo que muestra la pregunta «¿Implemento este plan?»: el encabezado (ej.: «Plan v2 · 5 pasos · issue #42»), cada paso con sus archivos, los tests (la cantidad y sus archivos: el texto de cada test no entra), lo que decidió
- * el Planificador solo y el link al plan entero. Es corta: muestra hasta `ASK_STEPS` pasos y `ASK_DECISIONS` decisiones, con cada línea cortada a `ASK_LINE` caracteres. Sólo si algo de eso se cortó (pasos, decisiones o líneas),
- * una línea de aviso dice cuánto muestra y que los tests están resumidos (ej.: «Muestra 10 de 14 pasos y 4 de 6 decisiones; líneas cortadas a 110 caracteres; los tests están resumidos.»): reemplaza a un
- * «… y N más» por cada lista. Un plan que entra completo no lleva aviso. `issueUrl`: la dirección del issue, donde está la sección de OMI con el plan, si el plan no tiene su comentario. Texto del plan, que ya salió sin
+ * el Planificador solo y el link al plan entero. Es corta: muestra hasta `ASK_STEPS` pasos y, de las decisiones, primero **todas las marcadas** (`isMarked`: las que amplían el pedido o se apartan de una respuesta), en su orden, aunque pasen de
+ * `ASK_DECISIONS`; si queda cupo hasta ese número, lo completan las demás, también en su orden. Cada línea va cortada a `ASK_LINE` caracteres. Sólo si algo de eso se cortó (pasos, decisiones o líneas),
+ * una línea de aviso dice cuánto muestra y que los tests están resumidos (ej.: «Muestra 10 de 14 pasos y 4 de 6 decisiones; líneas cortadas a 110 caracteres; los tests están resumidos.»; con cinco marcadas entre siete
+ * decisiones, «Muestra 10 de 14 pasos y 5 de 7 decisiones; los tests están resumidos.»): las decisiones que cuenta son las que se muestran, y reemplaza a un
+ * «… y N más» por cada lista. Un plan que entra completo (o con todas sus decisiones, marcadas o no) no lleva aviso. `issueUrl`: la dirección del issue, donde está la sección de OMI con el plan, si el plan no tiene su comentario. Texto del plan, que ya salió sin
  * controles de terminal ni secretos. */
 export function planAsk(plan: PlanVersion, issue: number, issueUrl?: string): string {
 	let cut = false;
 	const clip = (raw: string, max = ASK_LINE) => { if (raw.replace(/\s+/g, " ").trim().length > max) cut = true; return shorten(raw, max); };
 	const line = (entry: PlanItem, mark: string) => clip(`${mark} ${entry.files.length ? `${entry.files.join(", ")}: ` : ""}${entry.text}`);
-	const steps = plan.steps.slice(0, ASK_STEPS).map((step, index) => line(step, `${index + 1}.`)), decisions = plan.decisions.slice(0, ASK_DECISIONS).map((decision) => clip(`- ${decision}`));
+	// Las marcadas primero y todas; las demás completan hasta el cupo, si sobra lugar. Cada grupo en su orden original.
+	const flagged = plan.decisions.filter(isMarked), plain = plan.decisions.filter((decision) => !isMarked(decision));
+	const steps = plan.steps.slice(0, ASK_STEPS).map((step, index) => line(step, `${index + 1}.`)), decisions = [...flagged, ...plain.slice(0, Math.max(0, ASK_DECISIONS - flagged.length))].map((decision) => clip(`- ${decision}`));
 	const tests = `Tests: ${plan.tests.length} · ${clip([...new Set(plan.tests.flatMap((test) => test.files))].join(", ") || "sin archivos", ASK_LINE - 12)}`;
 	const left = [plan.steps.length > steps.length && `${steps.length} de ${plan.steps.length} pasos`, plan.decisions.length > decisions.length && `${decisions.length} de ${plan.decisions.length} decisiones`].filter(Boolean);
 	const notice = left.length || cut ? [`${left.length ? `Muestra ${left.join(" y ")}` : "Muestra el plan recortado"}${cut ? `; líneas cortadas a ${ASK_LINE} caracteres` : ""}; los tests están resumidos.`] : [];

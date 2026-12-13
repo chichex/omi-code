@@ -45,8 +45,10 @@ const lastRound = (state: FlowState): PlanRound | undefined => state.plan?.round
 /** Cuántos comentarios de personas trata una revisión de `plan`, como mucho: 3 lotes de `LOT`. El estado tiene topes por ronda (500 hallazgos, 200 comentarios que no piden nada) y los de los lentes
  * (hasta `MAX_VERIFIED`) ya ocupan lugar. Los que pasan de esto esperan, sin marcar: la ronda lo dice y los toma la próxima revisión que lea comentarios, la ronda siguiente de `plan` si la hay o, si no, la de `pr`. */
 const PLAN_PEOPLE = 3 * LOT;
+/** El material del pedido de las llamadas de `plan` (el Planificador, los lentes y el verificador): con el `id` de cada inferencia resuelta, para que una decisión del plan pueda citar la respuesta de la que se aparta («Se aparta de la respuesta a i2…»). Los otros steps lo reciben sin ids. */
+const materialOf = (state: FlowState) => intakeMaterial(state, { ids: true });
 /** Lo que reciben el Planificador y los lentes del pedido: el issue, sus comentarios, las inferencias, el triage y las indicaciones ya entregadas. */
-const briefOf = (state: FlowState) => ({ issue: state.issue, material: intakeMaterial(state), triage: state.triage, indications: state.indications, base: state.base.commit });
+const briefOf = (state: FlowState) => ({ issue: state.issue, material: materialOf(state), triage: state.triage, indications: state.indications, base: state.base.commit });
 const issueUrl = (state: FlowState, comment: number) => `https://github.com/${state.repo}/issues/${state.issue.number}#issuecomment-${comment}`;
 
 /** `plan`. true: el step terminó (ya pasó al que sigue); false: el flujo quedó pausado o esperando una respuesta. `askFirst`: la perilla `auto` pide confirmación antes de escribir el
@@ -201,7 +203,7 @@ async function review(run: Run, round: PlanRound): Promise<boolean> {
 	const people = await peopleComments(git, state.mainRoot, state.repo, { ...issueScope(state, true), handled: state.handled ?? [] });
 	const clock = new Date(session.now()), readAt = Number.isNaN(clock.getTime()) ? undefined : localIso(clock);
 	const results = await pooled(models, LENS_CALLS_AT_ONCE, async ({ lens, model }) => ({
-		lens, result: await callLens(ctx, { lens, model, system: planLensSystem(lens), user: planLensUser({ issue: state.issue, material: intakeMaterial(state), indications: state.indications, base: state.base.commit, plan }), tools, plan: true }, signal, session.lens),
+		lens, result: await callLens(ctx, { lens, model, system: planLensSystem(lens), user: planLensUser({ issue: state.issue, material: materialOf(state), indications: state.indications, base: state.base.commit, plan }), tools, plan: true }, signal, session.lens),
 	}));
 	// Sin un solo resultado no hubo revisión: seguir sería implementar un plan que ningún lente leyó.
 	if (!results.some(({ result }) => result.ok)) {

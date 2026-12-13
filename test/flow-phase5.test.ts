@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { OMI_LENSES, type FlowStep } from "../src/flow/config.ts";
-import { lensUser, PLAN_INSTRUCTIONS, planContext, planLensSystem, planVerifierSystem, requestFence, verifierUser, type PlanContext } from "../src/flow/lenses.ts";
-import { implementationPlanLines, parsePlanReply, planAsk, planContextOf, planMarkdown, planNotes, PLAN_MAX } from "../src/flow/plan.ts";
+import { lensSystem, lensUser, PLAN_INSTRUCTIONS, planContext, planLensSystem, planVerifierSystem, requestFence, verifierSystem, verifierUser, type PlanContext } from "../src/flow/lenses.ts";
+import { implementationPlanLines, isMarked, parsePlanReply, planAsk, planContextOf, planMarkdown, planNotes, PLAN_MAX } from "../src/flow/plan.ts";
 import { localIso, PLAN_MARKER, PLAN_ROUND_MARKER, planRoundComment, readStamp } from "../src/flow/review-comment.ts";
 import { updateFlowState, type FlowState, type Plan, type PlanVersion } from "../src/flow/state.ts";
 import { stepRun } from "../src/flow/steps.ts";
@@ -145,6 +145,17 @@ test("flow_fase5: con max_rounds: 2, un hallazgo medium lleva el plan a v2 con s
 	// El Planificador recibe el plan vigente y los hallazgos al corregir, y los lentes de la ronda 2 revisan la v2.
 	const [writing, fixing] = planner(f);
 	assert.doesNotMatch(writing!.system, /Estás corrigiendo el plan/); assert.match(fixing!.system, /Estás corrigiendo el plan/);
+	// #184: la v1 y la corrección piden las dos marcas; sólo la corrección pide el cambio mínimo, cumplir la respuesta y anotar el costo en vez de diseñar una salida.
+	for (const call of [writing!, fixing!]) {
+		assert.match(call.system, /«Amplía el pedido:»: una decisión que agranda lo que se pidió/); assert.match(call.system, /«Se aparta de la respuesta a iN \(«lo que se contestó»\):»: una decisión que se aparta de lo que contestó la persona/);
+		assert.match(call.system, /Lo que decidió OMI con la recomendada \(`resolved_by`: «OMI»\) no es una respuesta: elegir otra cosa va en `decisions` con su porqué, sin marca/);
+	}
+	assert.doesNotMatch(writing!.system, /cambio mínimo/); assert.doesNotMatch(writing!.system, /no se rodea/);
+	assert.match(fixing!.system, /Corregir es hacer el cambio mínimo que resuelve cada hallazgo/); assert.match(fixing!.system, /Tocá sólo lo que el hallazgo señala\. No rediseñés ni sumés pasos/);
+	assert.match(fixing!.system, /Lo que sumás al corregir y no piden el pedido, las respuestas ni las indicaciones de la persona también va en `decisions` con la marca «Amplía el pedido:», aunque lo haya pedido un lente\. Una alternativa o un costo que no adoptás va en `decisions` con su porqué, sin marca\./);
+	assert.match(fixing!.system, /Una respuesta de la persona \(o lo que el pedido ya decidía\) no se rodea\. Si un hallazgo dice que trae un costo, cumplí la respuesta y anotá el costo en `decisions`, sin diseñar cómo evitarlo/);
+	assert.match(fixing!.system, /o lo hacés y lo decís con «Se aparta de la respuesta a iN \(«lo que se contestó»\):»[^\n]*o no lo corregís \(`fixed` false, con el porqué en `note`\)/);
+	assert.match(fixing!.system, /Las indicaciones de la persona siguen mandando sobre el issue y sus respuestas: seguir una no es apartarse\./);
 	assert.match(fixing!.user, /## Plan v1 \(el vigente/); assert.match(fixing!.user, /"id": "h1"[\s\S]*"from": "lente completeness"[\s\S]*"location": "Paso 1"[\s\S]*No cubre la lista vacía\./);
 	const lenses = f.world.lensCalls.filter((call) => call.lens === "completeness");
 	assert.match(lenses[0]!.system, /Completitud: que el plan cubra cada requisito del pedido y diga cómo se prueba/); assert.match(lenses[0]!.user, /## Plan v1, el que revisás/); assert.match(lenses[1]!.user, /## Plan v2, el que revisás[\s\S]*Cubrir la lista vacía\./);
@@ -1133,4 +1144,129 @@ test("flow_fase5 (#180 h4): un issue de más de 200 000 caracteres: la marca de 
 	reached(f.world.lensCalls.filter((call) => call.lens === "completeness"), "el lente de plan");
 	reached(f.world.lensCalls.filter((call) => call.lens === "verificador" && call.system.includes("revisión de un plan")), "el verificador de plan");
 	reached(f.world.lensCalls.filter((call) => call.lens === "consistency"), "el lente de pr");
+});
+
+// #184: lo que no piden el pedido ni las respuestas no entra al plan sin una marca, y una respuesta de la persona no se rodea. Sólo prompt y presentación: OMI no valida en código qué amplía el pedido.
+/** El pedido con dos inferencias que OMI decide con la recomendada (la confianza pasa el umbral): i1 y i2. */
+const decided = ({ lens }: LensCall) => lens === "exploración" ? "No hay nada que explorar: el pedido toca value.txt." : lens === "inferencias" ? JSON.stringify({ inferences: [
+	{ kind: "what", text: "¿Dónde se guarda el valor?", confidence: 95, options: [{ label: "En value.txt", description: "El único archivo" }] },
+	{ kind: "how", text: "¿Con un test nuevo?", confidence: 90, options: [{ label: "Sí", description: "Uno solo" }, { label: "No", description: "Sin test" }] },
+] }) : JSON.stringify({ plan: true, reason: "toca varias capas" });
+
+test("flow_fase5 (#184): el Planificador (v1 y corrección), los lentes y el verificador de `plan` reciben el id de cada inferencia resuelta, el que tiene y no su posición; el triage y el Implementador, sin ids", async (t) => {
+	const f = await flowFixture(t, { flow: flow() });
+	f.world.intake = decided;
+	const calls = script(f, {
+		// Las dos primeras respuestas no son un plan: el flujo pausa en `plan` y se retoma con el plan de verdad.
+		planner: (_call, n) => n <= 2 ? "esto no es un plan" : n === 3 ? plan() : second([{ id: "h1", fixed: true, note: "agregué el paso 2 con la lista vacía" }]),
+		lens: (_call, n) => n === 1 ? finding("medium", "No cubre la lista vacía.", "Paso 1") : NONE,
+	});
+	const d = drive(f);
+	await d.command("#42");
+	await d.reached("paused");
+	assert.deepEqual((await d.state())!.intake!.inferences!.map((one) => [one.id, one.resolution?.by]), [["i1", "omi"], ["i2", "omi"]]);
+	// Sin la primera, la que queda es la i2 pero ocupa el primer lugar de la lista: su id no es su posición.
+	await reshape(d, (state) => { state.intake!.inferences = state.intake!.inferences!.slice(1); });
+	await d.command("");
+	await started(f);
+	assert.equal(calls.planner, 4);
+	const [first, retry, writing, fixing] = planner(f);
+	for (const call of [first!, retry!]) assert.match(call.user, /"id": "i1"[\s\S]*"id": "i2"/, "con las dos, cada una con su id");
+	for (const call of [writing!, fixing!]) {
+		assert.match(call.user, /## Inferencias resueltas\n[^\n]*`id` es el número de la inferencia \(iN\): se la cita por él\./); assert.match(call.user, /"id": "i2"/); assert.doesNotMatch(call.user, /"id": "i1"/);
+	}
+	const lenses = f.world.lensCalls.filter((call) => call.lens === "completeness"), verifiers = f.world.lensCalls.filter((call) => call.lens === "verificador" && call.system.includes("revisión de un plan"));
+	assert.ok(lenses.length === 2 && verifiers.length >= 1, "los lentes de las dos rondas y el verificador de la primera");
+	for (const call of [...lenses, ...verifiers]) { assert.match(call.user, /"id": "i2"/); assert.doesNotMatch(call.user, /"id": "i1"/); }
+	// El triage (antes del corte) y el Implementador reciben las inferencias sin ids: el material de los otros steps no cambia.
+	const triage = f.world.intakeCalls.find((call) => call.lens === "triage")!;
+	assert.match(triage.user, /## Inferencias resueltas/); assert.doesNotMatch(triage.user, /"id": "i\d"/);
+	assert.match(f.sent[0]!.content, /## Inferencias resueltas/); assert.doesNotMatch(f.sent[0]!.content, /"id": "i\d"/);
+});
+
+test("plan (#184): los siete lentes de `plan` y su verificador saben la regla de las marcas, y los prompts de `pr` no la tienen", () => {
+	const rule = [
+		/«Amplía el pedido:» si suma algo que no piden el pedido \(el issue y sus comentarios\), las respuestas de las inferencias resueltas ni las indicaciones de la persona/,
+		/«Se aparta de la respuesta a iN \(«lo que se contestó»\):» \(iN es el `id` de la inferencia resuelta\) si se aparta de lo que contestó la persona o de lo que el pedido ya decidía \(`resolved_by`: «la persona» o «el pedido»\)/,
+		/Una ampliación o un apartamiento sin su marca es un hallazgo `medium`, también en la v1: el hallazgo se ubica en el paso o la sección \(`at`\) y dice qué excede el pedido vigente o qué respuesta contradice\./,
+		/Una marca hace visible la decisión, pero no la aprueba: si lo marcado es un problema de fondo, sigue siendo un hallazgo\./,
+		/Elegir otra cosa que lo que OMI decidió con la recomendada \(`resolved_by`: «OMI»\) no es un apartamiento: va en Decisiones con su porqué, sin marca, y no se marca como apartamiento\./,
+	];
+	for (const lens of OMI_LENSES) for (const part of rule) assert.match(planLensSystem(lens), part, lens);
+	// El verificador aplica el mismo criterio a los hallazgos que recibe: una marca ausente es un problema concreto, no algo que descartar ni bajar; no suma hallazgos propios.
+	const verifier = planVerifierSystem();
+	for (const part of rule) assert.match(verifier, part);
+	assert.match(verifier, /Un hallazgo que dice que una ampliación o un apartamiento no tiene su marca señala un problema concreto del plan: la marca que falta en «Decisiones»\. No lo descartes ni lo bajes a `low` por ser una marca ausente\./);
+	assert.match(verifier, /sólo verificás los hallazgos que recibiste: no sumés los tuyos\./);
+	assert.doesNotMatch(planLensSystem("completeness"), /Un hallazgo que dice que una ampliación/, "eso es del verificador");
+	// Los prompts de `pr` (los lentes, el verificador y el plan como contexto) no cambian: ninguno trae la regla ni las marcas.
+	const context = planContext({ number: 2, text: "Plan v2 · 1 paso", reviewed: true }).join("\n");
+	for (const system of [...OMI_LENSES.map((lens) => lensSystem(lens)), verifierSystem(), context]) {
+		for (const text of ["Amplía el pedido", "Se aparta de la respuesta", "sin su marca", "En «Decisiones» el Planificador", "apartamiento"]) assert.ok(!system.includes(text), `un prompt de pr trae «${text}»`);
+	}
+});
+
+test("plan (#184): una decisión está marcada sólo si empieza, exacto, con una de las dos marcas; la cita de lo que se contestó entre paréntesis la acepta", () => {
+	for (const marked of ["Amplía el pedido: suma un paso.", "Se aparta de la respuesta a i2: porque sí.", "Se aparta de la respuesta a i12 («Todas las marcadas»): porque sí.", "Se aparta de la respuesta a i2 («Todas (en orden)»): porque sí."]) assert.equal(isMarked(marked), true, marked);
+	for (const plain of [
+		"Decisión 1.", "Sin dependencias nuevas: no hacen falta.", "Esto amplía el pedido: suma un paso.", "Dice «Amplía el pedido:» en el medio.", "amplía el pedido: en minúsculas.", "Amplia el pedido: sin tilde.", "- Amplía el pedido: con una viñeta.",
+		"Se aparta de la respuesta a iX: el id no es un número.", "Se aparta de la respuesta a i: sin número.", "Se aparta de la respuesta a 2: sin la i.", "Se aparta de la respuesta a i2 sin los dos puntos.", "Se aparta de la respuesta a i2 y de otra: no es la marca.", "Se aparta de la respuesta a i2 («Todas» sin cerrar: porque sí.", "Se aparta de la respuesta: sin id.",
+	]) assert.equal(isMarked(plain), false, plain);
+});
+
+test("plan (#184): «¿Implemento este plan?» muestra primero todas las decisiones marcadas, en su orden, y completa con las demás hasta cuatro; con más de cuatro marcadas no entra ninguna común", () => {
+	const item = (n: number) => ({ files: [`src/paso${n}.ts`], text: `Paso ${n}.` });
+	const version = (decisions: string[], extra: Partial<PlanVersion> = {}): PlanVersion => ({ number: 2, steps: [item(1)], tests: [{ files: ["test/a.test.ts", "test/b.test.ts"], text: "Prueba A." }], decisions, ...extra });
+	const issue = "https://github.com/test/repo/issues/42", comment = { id: 5, url: `${issue}#issuecomment-5` };
+	const head = ["Plan v2 · 1 paso · issue #42", "1. src/paso1.ts: Paso 1.", "Tests: 1 · test/a.test.ts, test/b.test.ts", "Decisiones del Planificador:"];
+	// Dos marcadas, de las dos clases y entre comunes: salen primero, en su orden, y las comunes completan hasta cuatro, también en el suyo.
+	const mixed = ["Común 1.", "Amplía el pedido: suma un paso para la documentación.", "Común 2.", "Se aparta de la respuesta a i2 («Todas las marcadas»): porque sí.", "Común 3.", "Común 4."];
+	const before = structuredClone(version(mixed, { comment }));
+	assert.equal(planAsk(version(mixed, { comment }), 42, issue), [
+		...head, "- Amplía el pedido: suma un paso para la documentación.", "- Se aparta de la respuesta a i2 («Todas las marcadas»): porque sí.", "- Común 1.", "- Común 2.",
+		"Muestra 4 de 6 decisiones; los tests están resumidos.", `Plan entero: ${comment.url}`,
+	].join("\n"));
+	const unchanged = version(mixed, { comment }); planAsk(unchanged, 42, issue);
+	assert.deepEqual(unchanged, before, "mostrar el plan no lo cambia");
+	// Una frase con la marca en el medio, o con un id que no es un número, no gana prioridad: la única marcada sale primero.
+	const fakes = ["Dice «Amplía el pedido:» en el medio.", "Se aparta de la respuesta a iX: no es un número.", "Se aparta de la respuesta a i2 sin los dos puntos.", "Común.", "Amplía el pedido: la única de verdad."];
+	assert.equal(planAsk(version(fakes, { comment }), 42, issue), [
+		...head, "- Amplía el pedido: la única de verdad.", "- Dice «Amplía el pedido:» en el medio.", "- Se aparta de la respuesta a iX: no es un número.", "- Se aparta de la respuesta a i2 sin los dos puntos.",
+		"Muestra 4 de 5 decisiones; los tests están resumidos.", `Plan entero: ${comment.url}`,
+	].join("\n"));
+	// Cinco marcadas y dos comunes: entran las cinco, en su orden, ninguna común, y el aviso cuenta las que se muestran.
+	const five = ["Común A.", "Amplía el pedido: uno.", "Se aparta de la respuesta a i1: dos.", "Común B.", "Amplía el pedido: tres.", "Se aparta de la respuesta a i3 («otra cosa»): cuatro.", "Amplía el pedido: cinco."];
+	const many = planAsk(version(five, { comment }), 42, issue);
+	assert.equal(many, [
+		...head, "- Amplía el pedido: uno.", "- Se aparta de la respuesta a i1: dos.", "- Amplía el pedido: tres.", "- Se aparta de la respuesta a i3 («otra cosa»): cuatro.", "- Amplía el pedido: cinco.",
+		"Muestra 5 de 7 decisiones; los tests están resumidos.", `Plan entero: ${comment.url}`,
+	].join("\n"));
+	assert.doesNotMatch(many, /Común/);
+	// Con pasos de más, el aviso suma los dos recortes, como en el ejemplo del JSDoc.
+	assert.match(planAsk(version(five, { steps: Array.from({ length: 14 }, (_, i) => item(i + 1)), comment }), 42, issue), /\nMuestra 10 de 14 pasos y 5 de 7 decisiones; los tests están resumidos\.\n/);
+	// Sólo las cinco marcadas y nada más cortado: se muestran todas y no hay aviso.
+	const only = planAsk(version(five.filter(isMarked), { comment }), 42, issue);
+	assert.equal(only, [...head, "- Amplía el pedido: uno.", "- Se aparta de la respuesta a i1: dos.", "- Amplía el pedido: tres.", "- Se aparta de la respuesta a i3 («otra cosa»): cuatro.", "- Amplía el pedido: cinco.", `Plan entero: ${comment.url}`].join("\n"));
+	assert.doesNotMatch(only, /Muestra/);
+	// Cuatro marcadas y dos comunes: el cupo se llena con las marcadas.
+	assert.match(planAsk(version(["Común A.", ...five.filter(isMarked).slice(0, 4), "Común B."], { comment }), 42, issue), /\n- Amplía el pedido: uno\.\n- Se aparta de la respuesta a i1: dos\.\n- Amplía el pedido: tres\.\n- Se aparta de la respuesta a i3 \(«otra cosa»\): cuatro\.\nMuestra 4 de 6 decisiones; los tests están resumidos\.\n/);
+	// Sin marcas, igual que antes: las primeras cuatro, en su orden.
+	assert.match(planAsk(version(["D1.", "D2.", "D3.", "D4.", "D5.", "D6."], { comment }), 42, issue), /\n- D1\.\n- D2\.\n- D3\.\n- D4\.\nMuestra 4 de 6 decisiones; los tests están resumidos\.\n/);
+	// El recorte por línea sigue valiendo para una marcada: la línea se corta y el aviso lo dice, aunque se muestren todas las decisiones.
+	const long = planAsk(version([`Amplía el pedido: ${"palabra ".repeat(40).trim()}`], { comment }), 42, issue);
+	assert.match(long, /\n- Amplía el pedido: palabra [^\n]*…\nMuestra el plan recortado; líneas cortadas a 110 caracteres; los tests están resumidos\.\nPlan entero:/);
+});
+
+test("flow_fase5 (#184): «¿Implemento este plan?» con cinco decisiones marcadas entre siete muestra las cinco, sin las comunes, y lo dice", async (t) => {
+	const f = await flowFixture(t, { flow: flow({ implementation: { auto: false } }) });
+	f.world.intake = intake(true); f.session.answers.push("Sí");
+	const decisions = ["Común A: porque sí.", "Amplía el pedido: uno.", "Se aparta de la respuesta a i1 («Todas»): dos.", "Común B: porque sí.", "Amplía el pedido: tres.", "Amplía el pedido: cuatro.", "Amplía el pedido: cinco."];
+	script(f, { planner: () => plan({ decisions }) });
+	await drive(f).command("#42");
+	await started(f);
+	const title = f.selects[0]!.title;
+	assert.match(title, /\nDecisiones del Planificador:\n- Amplía el pedido: uno\.\n- Se aparta de la respuesta a i1 \(«Todas»\): dos\.\n- Amplía el pedido: tres\.\n- Amplía el pedido: cuatro\.\n- Amplía el pedido: cinco\.\nMuestra 5 de 7 decisiones; los tests están resumidos\.\nPlan entero: https:\/\/github\.com\/test\/repo\/issues\/42#issuecomment-\d+\n¿Implemento este plan\?\nEsc pausa$/);
+	assert.doesNotMatch(title, /Común/);
+	// El estado guarda las siete, en su orden: sólo cambia lo que se muestra.
+	assert.deepEqual((await drive(f).state())!.plan!.versions[0]!.decisions, decisions);
 });
