@@ -9,7 +9,10 @@ import { shorten } from "./words.ts";
 import { terminalSafe } from "./terminal.ts";
 
 export interface GitHub { runner: Runner; signal?: AbortSignal }
-export interface Issue { number: number; title: string; body: string; url: string }
+/** `cut`: cuántos caracteres del cuerpo no entraron en `body` (la lectura sin `raw` guarda hasta `BODY_READ_MAX`); quien le pasa el pedido a un modelo lo suma a la marca de corte. */
+export interface Issue { number: number; title: string; body: string; url: string; cut?: number }
+/** Cuánto del cuerpo de un issue guarda una lectura sin `raw`: es lo que acepta el estado del flujo (`issue.body`, `intake.request`). */
+const BODY_READ_MAX = 200_000;
 export interface PullRequest { number: number; url: string; state: "OPEN" | "CLOSED" | "MERGED"; isDraft: boolean; head: string; headSha: string }
 /** Un check del HEAD del PR, ya clasificado. Ej.: { name: "CI / tests", state: "pending" }. */
 export interface Check { name: string; state: "passed" | "failed" | "pending" }
@@ -50,7 +53,8 @@ function issueOf(value: unknown, repo: string, number?: number, raw = false): Is
 	const n = data.number, url = data.url;
 	if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1 || (number !== undefined && n !== number)) throw new Error("GitHub devolvió otro issue");
 	if (typeof data.title !== "string" || !data.title.trim() || typeof data.body !== "string" || typeof url !== "string" || url.toLowerCase() !== `https://github.com/${repo}/issues/${n}`.toLowerCase()) throw new Error("Issue inválido");
-	return { number: n, title: terminalSafe(data.title).slice(0, 2000), body: raw ? data.body : terminalSafe(data.body).slice(0, 200000), url, state: String(data.state) };
+	const safe = raw ? data.body : terminalSafe(data.body), cut = raw ? 0 : safe.length - BODY_READ_MAX;
+	return { number: n, title: terminalSafe(data.title).slice(0, 2000), body: raw ? data.body : safe.slice(0, BODY_READ_MAX), ...(cut > 0 ? { cut } : {}), url, state: String(data.state) };
 }
 
 /** Lee el issue abierto. `raw`: el cuerpo tal como está en GitHub, sin sacarle controles (un \r de un CRLF, por ejemplo): para reescribirlo sin tocar el pedido byte a byte.
@@ -59,10 +63,11 @@ export async function readIssue(g: GitHub, root: string, repo: string, number: n
 	if (!Number.isSafeInteger(number) || number < 1) throw new Error("Número de issue inválido");
 	const issue = issueOf(json(await gh(g, root, ["issue", "view", String(number), "--repo", repo, "--json", "number,title,body,url,state"])), repo, number, options.raw === true);
 	if (issue.state !== "OPEN" && !options.closed) throw new Error(`El issue #${number} está cerrado`);
-	return { number: issue.number, title: issue.title, body: issue.body, url: issue.url };
+	return { number: issue.number, title: issue.title, body: issue.body, url: issue.url, ...(issue.cut ? { cut: issue.cut } : {}) };
 }
 
-/** Cuánto puede medir el pedido de un issue nuevo: GitHub rechaza un cuerpo de más de 65 536 caracteres y OMI le suma su sección (issue-section.ts, de hasta unos 12 000). */
+/** Cuánto puede medir el pedido de un issue nuevo: un tope propio de OMI, no el de GitHub (que aceptó un cuerpo de 72 361 caracteres en #133). Deja lugar para la sección de OMI (issue-section.ts,
+ * de hasta unos 12 000) bajo los 65 536 que documenta GitHub, así un issue nuevo entra siempre. Un issue que ya existe no se mide contra esto: OMI intenta la edición y mira qué dice GitHub (`bodyTooLong`). */
 export const ISSUE_REQUEST_MAX = 50_000;
 /** El título sale de la primera línea del pedido (o es `title`, si ya lo tiene); el pedido es el texto tal cual: se valida con una copia recortada y se guarda el original,
  * así el cuerpo del issue lo lleva byte a byte. Ej.: «arreglá el login\n…» → «arreglá el login». */
@@ -81,7 +86,7 @@ export async function createIssue(g: GitHub, root: string, repo: string, draft: 
 	return { number, url: `https://github.com/${repo}/issues/${number}` };
 }
 
-/** GitHub rechazó un cuerpo o un comentario por largo («Body is too long (maximum is 65536 characters)»). El tope real no es el de la documentación: se intenta y se mira qué dice GitHub. */
+/** GitHub rechazó un cuerpo o un comentario por largo (ej.: «Body is too long (maximum is N characters)»). OMI no supone un tope: el de la documentación no es el real y puede cambiar. Se intenta y se mira qué dice GitHub. */
 export const bodyTooLong = (error: unknown): boolean => error instanceof Error && /too long|maximum is [\d,. ]+ characters|exceeds the maximum/i.test(error.message);
 
 /** El cuerpo del issue, reemplazado. */

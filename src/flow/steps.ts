@@ -1,6 +1,7 @@
 // Qué hace esta versión con cada step de `.omi/flow.json`. Cada fase de #133 suma los suyos; hasta entonces, un step que
 // todavía no existe se saltea con un aviso y queda anotado, así un flow.json escrito para después no frena el flujo.
-// `plan` (Fase 5) corre si el triage dijo «con plan» (o si el flujo no tiene triage: sin él nadie dijo que no); con «sin plan» se saltea y lo dice.
+// `plan` (Fase 5) corre si el triage dijo «con plan»; con «sin plan», si todavía no empezó, se saltea y lo dice. Sin `triage` en el flujo (#180) corre siempre: quien puso `plan` en su `flow.json` lo quiere, y nadie dijo que no.
+// Un plan que ya se escribió se retoma aunque el triage diga lo contrario.
 import type { FlowConfig, FlowStep } from "./config.ts";
 import type { FlowState } from "./state.ts";
 
@@ -14,7 +15,7 @@ export function stepRun(step: FlowStep, state?: Pick<FlowState, "triage" | "plan
 	if (step.id === "implementation") return { kind: "agent" };
 	if (step.id === "disambiguation" || step.id === "triage" || step.id === "pr" || step.id === "merge") return { kind: "host" };
 	if (step.id === "plan") {
-		// Un plan que ya se escribió se retoma aunque el triage no lo pida: nunca se pierde por una relectura.
+		// Sin triage (`!triage`: no está en el flujo, o todavía no corrió) `plan` corre. Un plan que ya se escribió se retoma aunque el triage no lo pida: nunca se pierde por una relectura.
 		const triage = state?.triage;
 		return !triage || triage.plan || state?.plan ? { kind: "host" } : { kind: "skip", reason: `el triage dijo sin plan: ${triage.reason}`.slice(0, 500) };
 	}

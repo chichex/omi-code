@@ -53,7 +53,7 @@ Las preguntas de OMI bajan el panel mientras esperan la respuesta. Con el flujo 
 2. **Issue.** Con `#N`, lee el issue. Con un texto o con el chat, **todavía no hay issue**: el pedido queda en un estado provisorio
    (`<git-common-dir>/omi/flow/draft-<id>.json`) y `disambiguation` crea el issue al terminar; ahí el estado pasa a `<N>.json`. Si el
    `.omi/flow.json` o la base fallan, no queda nada creado. El pedido en texto se guarda **tal cual**, sin recortarle los espacios ni los saltos; con el issue
-   nuevo no puede pasar de 50 000 caracteres (GitHub rechaza un cuerpo de más de 65 536 y OMI le suma su sección).
+   nuevo no puede pasar de 50 000 caracteres: es un límite de OMI, que le suma su sección para quedar bajo los 65 536 caracteres que documenta GitHub. Un issue que **ya existe** no se mide contra ningún tope: GitHub aceptó uno de 72 361 caracteres (#133), y las llamadas lo reciben entero (hasta 120 000 caracteres; lo que pasa de eso lleva la marca «… (+N caracteres)»).
 3. **Worktree.** Sale con el issue: `<repo>-worktrees/omi-<N>`, en la rama `omi/<N>-<slug>`. Si el repo principal tiene cambios sin
    commitear, los lleva al worktree y avisa. Con un pedido en texto, se crea al terminar `disambiguation`; hasta entonces la sesión
    sigue en el repo principal. De lo que el repo principal tiene sin commitear se llevan **sólo los archivos que ya estaban al arrancar el pedido** (el estado los
@@ -97,6 +97,8 @@ no existen (`ship` y los steps propios) se saltean con un aviso y quedan anotado
      En los dos casos la sección lleva cada inferencia con lo que contestó la persona o lo que decidió OMI (ver [La sección de OMI en el issue](#la-sección-de-omi-en-el-issue)).
   6. **Los steps que siguen** (`triage`, el Implementador, los lentes y el verificador) reciben el pedido, los comentarios y las inferencias resueltas.
 
+  Para escribir la sección de OMI (en `disambiguation` y en `triage`) OMI **no mide el cuerpo del issue contra un tope supuesto**: intenta la edición y, si GitHub la rechaza por largo, el flujo pausa con el motivo que dio GitHub (sin controles de terminal y con los secretos tapados). Nada se da por publicado: `/omi-flow` la reintenta, sin repetir las llamadas que ya quedaron guardadas.
+
   Las llamadas son **aisladas, no turnos del chat**, con el plazo y los reintentos de un lente (10 min por intento, hasta 3); las preguntas las hace OMI, no el
   modelo. Una que sigue sin resultado (error del proveedor, plazo vencido o formato inválido) pausa el flujo con el motivo, sin crear el issue; `/omi-flow` lo reintenta
   desde donde estaba. Cada parte queda guardada apenas la hay: retomar **no vuelve a explorar, inferir ni preguntar lo que ya se contestó**. Esc en una pregunta pausa sin
@@ -108,8 +110,9 @@ no existen (`ship` y los steps propios) se saltean con un aviso y quedan anotado
   Recibe el pedido, los comentarios y las inferencias resueltas. El resultado va a la sección de OMI del issue y al estado. Con «con plan» corre `plan`; con «sin plan»
   `plan` se saltea y queda anotado, con lo que dijo el triage. Con `auto: false` **corre y muestra el resultado** («Triage: sin plan · es un cambio de una línea.
   ¿Sigo sin plan?»): **Sí** sigue y **No** pausa; retomar con `/omi-flow` es el sí a esa pregunta y no vuelve a correr el triage. Con `auto: true` no pregunta.
-- **`plan`.** Con el triage en «con plan» (o sin `triage` en el flujo: nadie dijo que no) y `plan` en `.omi/flow.json`, un **Planificador** escribe un plan antes de implementar; con
-  «sin plan» se saltea y lo dice. Ver [Rondas de `plan`](#rondas-de-plan). Es una **llamada aislada**, no una sesión de Pi: con el modelo de la fila **Planificador** (vacía, el del Orquestador),
+- **`plan`.** Con el triage en «con plan» y `plan` en `.omi/flow.json`, un **Planificador** escribe un plan antes de implementar; con
+  «sin plan» se saltea y lo dice. **Sin `triage` en el flujo, `plan` corre siempre**: quien lo puso en su `flow.json` lo quiere y nadie dijo que no. Corre entonces el Planificador, los lentes de `plan` (si hay) revisan y, con `implementation` en `auto: false`, la aprobación pide «¿Implemento este plan?». Un plan que ya se escribió se retoma aunque el triage diga «sin plan».
+  Ver [Rondas de `plan`](#rondas-de-plan). Es una **llamada aislada**, no una sesión de Pi: con el modelo de la fila **Planificador** (vacía, el del Orquestador),
   lee el repo en la base fijada con `read`, `grep` y `ls` (las tools de los lentes), **no edita archivos, no corre comandos y no pregunta**: lo abierto ya lo preguntó `disambiguation`, y lo que
   decide solo va en la sección **Decisiones** del plan, donde lo ven los lentes y la persona (que lo cambia con un comentario en el issue). Recibe el pedido, sus comentarios, las
   inferencias resueltas, el triage y las indicaciones. Con `auto: false` pregunta antes («¿Escribo el plan?», optativa: **No** saltea el plan y sigue); el `/omi-flow` que arranca el flujo es
@@ -125,8 +128,11 @@ no existen (`ship` y los steps propios) se saltean con un aviso y quedan anotado
      - `omi_flow_done`: cierra el step. OMI corre los gates; si pasan, commitea con el mensaje del Implementador, sin hooks. Si
        no, gasta un intento y le devuelve la salida. Al agotar `max_attempts`, el flujo se pausa.
   3. El commit lleva lo que cambió el Implementador. Lo que dejaron el setup y los gates (coverage, builds) queda afuera y se avisa.
-  4. Con un plan, el Implementador recibe el **plan vigente** (la última versión, como se revisó) y las **notas de la última ronda de `plan`**: lo que los lentes o las personas marcaron y el plan no
-     cambió (un `low`, o lo que el Planificador rechazó con su porqué). Las indicaciones que la persona dio durante `plan` también le llegan, y van en el cuerpo del PR. Con `auto: false`, antes pregunta **¿Implemento este plan?** con el encabezado del plan («Plan v2 · 5 pasos · issue #42»), cada paso con sus archivos, los tests, las decisiones del Planificador y el link al plan entero: **Sí**,
+  4. Con un plan, el Implementador recibe el **plan vigente** (la última versión) y las **notas de la última ronda de `plan` que de verdad se revisó** (no salteada, con algún lente con resultado): lo que los lentes o las personas marcaron y el plan no
+     cambió (un `low`, o lo que el Planificador rechazó con su porqué). Si la persona salteó la revisión de la v2, las notas son las de la ronda real anterior; si la última revisión real no dejó notas, no se rescatan las de rondas más viejas.
+     El texto dice que los lentes lo revisaron **sólo si hubo revisión** de esa versión (`plan` sin lentes, o una revisión salteada, se dicen: «Ningún lente lo revisó»), igual que para los lentes de `pr`.
+     **Una indicación de la persona pesa más que el plan**: si lo contradice, el Implementador sigue la indicación y deja dicho en el resumen en qué se apartó del plan. Las indicaciones que la persona dio durante `plan` también le llegan, y van en el cuerpo del PR.
+     Con `auto: false`, antes pregunta **¿Implemento este plan?** con una **vista parcial** del plan: el encabezado («Plan v2 · 5 pasos · issue #42»), hasta 10 pasos con sus archivos, la cantidad de tests y sus archivos (no el texto de cada uno), hasta 4 decisiones del Planificador (cada línea cortada a 110 caracteres) y el link al plan entero (su comentario; si no lo tiene, el issue, donde la sección de OMI lo lleva). **Si se cortó algo** (pasos, decisiones o líneas), una línea lo dice y reemplaza al «… y N más»: «Muestra 10 de 14 pasos y 4 de 6 decisiones; líneas cortadas a 110 caracteres; los tests están resumidos.» Un plan que entra completo no lleva ese aviso. Las respuestas son **Sí**,
      **Sí, con una indicación** (le llega al Implementador junto al plan, sin reabrir el plan ni crear una versión) o **No** (pausa). Sin plan, la pregunta es «¿Implemento el pedido?» y usa el sí del arranque.
 - **`pr`.** Push del commit y PR draft con `Closes #N`, titulado con el commit. Si la rama ya tiene PR, lo reusa: un corte no
   abre otro. Con lentes en `pr`, después corren las rondas de revisión (ver [Rondas de `pr`](#rondas-de-pr)).
@@ -144,8 +150,9 @@ no existen (`ship` y los steps propios) se saltean con un aviso y quedan anotado
      Con otra ronda por delante, basta que entre uno para volver a `pr`: la clase de cada uno queda en el estado y esa ronda no lo
      clasifica de nuevo. Un comentario que no pide nada también se ve en la ronda que ya está publicada (OMI **edita su comentario**) y en
      el cuerpo del PR, que OMI actualiza; **sólo cuando los dos lo muestran queda como leído**: si GitHub falla, la próxima lectura lo vuelve a
-     mostrar (sin repetirlo en la lista ni volver a clasificarlo). Si OMI no puede comprobar quién es (GitHub no dice el usuario de `gh`), no edita
-     ningún comentario con marcador, que podría ser de otro: publica uno nuevo.
+     mostrar (sin repetirlo en la lista ni volver a clasificarlo). Si OMI no puede comprobar quién es (GitHub no dice el usuario de `gh`) y el comentario de la ronda ya está, no se sabe si es suyo:
+     ni lo edita ni publica otro, y **pausa** (no mergea) con el mensaje de la regla de la cuenta (ver *Un comentario por ronda*). Una respuesta tardía que quedó pendiente por esa pausa se completa al retomar, antes de leer: su comentario ya está en los ids procesados.
+     En un flujo **con plan**, esta lectura incluye los comentarios del issue: lo que `plan` (trata hasta 150 por revisión) y las rondas de `pr` (50 por vez) no alcanzaron a tratar queda sin marcar y entra acá.
      **Ante un tope, pausa** con el motivo, y no mergea con un pedido sin tratar (mergearlo en GitHub también cuenta): sin otra ronda, si la
      última ya tiene 500 hallazgos, el estado no tiene lugar para los pedidos que sobran; y si la lista de lo que no pide nada ya tiene 200,
      los que no entran no se marcan como leídos.
@@ -204,7 +211,7 @@ Con plan, la sección suma `### Plan vN · M pasos` después del triage, con el 
 - **Una edición por fuera cuenta como un comentario.** Si alguien edita el cuerpo fuera de la sección, se detecta comparando el pedido con el que guardó el estado
   (`intake.request`, lo que vieron la exploración y las inferencias: escribir la sección no lo cambia, así una edición mientras `disambiguation` espera una respuesta también se cuenta).
   Quien editó es el **último editor del cuerpo que no es la cuenta que corre OMI** (`userContentEdits` de GraphQL): OMI también edita el cuerpo, y a veces después de la
-  persona. Ej.: la persona agrega «y que funcione en mobile» después del triage: eso entra en la **ronda de `plan`** (si llega antes de su última revisión) o, si no, en la **primera ronda de `pr`**, como un comentario suyo (de `edit`), si tiene
+  persona. Ej.: la persona agrega «y que funcione en mobile» después del triage: eso entra en la **ronda de `plan`** (si llega antes de que esa revisión lea los comentarios) o, si no, en la **próxima revisión que los lea** (otra ronda de `plan` o la de `pr`), como un comentario suyo (de `edit`), si tiene
   permiso de escritura, y OMI lo responde en el issue como a cualquier otro. El comentario dice cómo dice ahora la zona que cambió y cómo decía, con palabras enteras y lo que la
   rodea. Si GitHub no dice quién lo editó, no cuenta. Se lee el cuerpo aunque el issue ya esté cerrado.
 - Todo lo que se publica pasa por el **tapado de secretos** y por `src/flow/markdown.ts`, como el resto: un `GH_TOKEN=ghp_…` sale tapado y una `@mención` o un link no quedan activos.
@@ -398,7 +405,7 @@ step es el de la Fase 2. Un `pr` sólo con lentes de workflow abre rondas igual.
    hallazgo trae, si los juntaron, los lentes que lo vieron y, si le cambió la severidad, la que tenía y por qué.
 4. **Comentarios de personas.** En cada ronda cuentan como hallazgos los comentarios del PR de personas con permiso de escritura
    (`admin`, `maintain` o `write`): los generales, los que van en líneas del diff y el cuerpo de las reviews. La primera ronda lee
-   también los del issue que llegaron después de arrancar el flujo: los de antes son la discusión del pedido. Los de OMI llevan su
+   también los del issue que llegaron después de arrancar el flujo: los de antes son la discusión del pedido. En un flujo con plan, las rondas siguientes (y la comprobación tardía de `merge`) también leen los del issue: lo que `plan` no trató no se pierde. Una ronda trata hasta 50 comentarios; el resto lo lee otra ronda o la comprobación de `merge`. **Un flujo sin `merge`** (o sin otra ronda) no tiene quién los lea después: la ronda lo dice («70 comentarios de personas, los más nuevos: una ronda de pr trata hasta 50 y quedan sin tratar ni marcar: no hay otra ronda ni merge que los lea») en vez de dejarlos sin tratar sin avisar. Los de OMI llevan su
    marcador (`<!-- omi-flow:… -->`) en la primera línea y nunca cuentan; tampoco los de alguien sin escritura, los de una app ni los
    que no piden nada («LGTM», «👍», «dale»: un filtro barato, antes del modelo). Los ids procesados quedan en el estado: no
    vuelven a contar.
@@ -448,7 +455,10 @@ step es el de la Fase 2. Un `pr` sólo con lentes de workflow abre rondas igual.
    cambio de severidad), lo que quedó anotado, lo que descartó el verificador con su motivo, los comentarios que no piden nada (uno por
    línea), si la ronda va sin verificar, cuántos hallazgos vio cada lente que dio resultado (también con cero: ej. «`consistency`: 0 hallazgos · `claude_review`: 2 hallazgos»; uno que vieron
    varios cuenta en cada uno), los lentes sin resultado y las notas de los lentes de workflow. Antes de publicar, OMI busca su marcador en sus propios comentarios (los de quien usa `gh`): un corte no lo duplica, y
-   el marcador en el comentario de otro no le impide publicar. GitHub no acepta más de 65 536 caracteres: lo que no
+   el marcador en el comentario de otro no le impide publicar. **Si GitHub no dice qué cuenta usa `gh`** (el token de una app, o la consulta falló) y ya hay un comentario con el marcador, OMI no puede comprobar de quién es y **pausa**: no lo cree,
+   no lo edita y no publica otro, no marca la ronda como comentada ni una respuesta como hecha, y no mergea. Es una sola regla, para la ronda de `pr` y la de `plan`, el comentario «Plan vN», las respuestas y la edición tardía de la ronda en `merge`, y un solo mensaje, con tres salidas: «Si el comentario no es de OMI, borralo y retomá con /omi-flow #N. Si es de OMI, usá una credencial de gh que informe la cuenta. Si fue un error pasajero, /omi-flow #N reintenta».
+   Si OMI publica el comentario de la ronda y `gh` no devuelve su link ni se sabe la cuenta, no lo da por publicado: falla con «Publiqué el comentario… pero no pude reconocerlo», y retomar pausa por la regla de arriba, sin duplicar. Un comentario que se publica por primera vez se reconoce por el link que imprime `gh`.
+   OMI publica dentro de un presupuesto propio (hasta 60 000 caracteres por comentario o cuerpo; no es el máximo de GitHub, que no se supone): lo que no
    entra en el comentario o en el cuerpo del PR dice cuántos hallazgos faltan.
 6. **Corrección.** La hace el Implementador, con sus tools de siempre (sin bash) sobre el mismo worktree. Recibe, como datos, los
    hallazgos que abren ronda y los comentarios, y **las indicaciones de la persona que ya se entregaron** (las de `implementation` y
@@ -505,29 +515,31 @@ Las rondas son las de `pr` (revisar, verificar, corregir, hasta `max_rounds`, y 
    ```
 2. **Dónde queda.** El estado es la verdad: guarda cada versión y sus rondas. OMI publica la versión en la **sección de OMI del issue** («### Plan v1 · 5 pasos») y en un **comentario «Plan v1 · 5 pasos»**
    con el plan entero (desde la v2, con qué cambió y qué hallazgo o comentario lo motivó: «Plan v2 · sumé el caso de lista vacía (hallazgo de `completeness`)»). OMI **no mide el cuerpo contra
-   los 65 536 caracteres** de la documentación (GitHub aceptó uno de 72 361): publica el plan en el cuerpo y, **si GitHub lo rechaza por largo**, la sección dice «Plan v2 · 5 pasos» y enlaza
+   un tope supuesto** (el de 65 536 caracteres de la documentación no es el real: GitHub aceptó un cuerpo de 72 361): publica el plan en el cuerpo y, **si GitHub lo rechaza por largo**, la sección dice «Plan v2 · 5 pasos» y enlaza
    al comentario, que siempre lo tiene entero. El pedido de arriba no se toca.
 3. **Los lentes.** Los de `plan` en `.omi/flow.json` (el default: `refuter`, `consistency`, `completeness` y `security`; sirve cualquiera de los siete que acepta `plan`), con instrucciones para revisar un plan:
-   «Completitud: que el plan cubra cada requisito del pedido y diga cómo se prueba». Leen el repo en la base fijada con `read`, `grep` y `ls`, y ven el pedido entero (hasta 60 000 caracteres, con la marca «… (+N caracteres)» si pasa). Un hallazgo se ubica con el **paso o la sección** del plan
+   «Completitud: que el plan cubra cada requisito del pedido y diga cómo se prueba». Leen el repo en la base fijada con `read`, `grep` y `ls`, y ven el pedido entero (hasta 120 000 caracteres, con la marca «… (+N caracteres)» si pasa, que cuenta también lo que la lectura del issue no guardó si el cuerpo pasaba los 200 000 que acepta el estado; lo mismo ven el Planificador, el verificador de `plan` y los lentes de `pr` con su verificador). Un hallazgo se ubica con el **paso o la sección** del plan
    («Paso 3», «Tests»), no con un archivo y una línea. Cada lente tiene su fila de Perfiles (`plan · <lente>`).
 4. **El verificador.** El mismo de `pr`, con su fila `plan · verificador` (vacía, usa el Orquestador): junta repetidos, revisa la severidad, descarta lo que el material contradice y clasifica los comentarios.
 5. **Cada ronda deja un comentario en el issue**, con su marcador (`<!-- omi-flow:plan-round:<flujo>:N -->`, con el id del flujo para no confundirlo con el de otra ejecución): los hallazgos, lo anotado, lo descartado y los lentes sin resultado. Un `low` se anota y no abre ronda.
 6. **Las personas.** Cuentan los comentarios del issue de personas con permiso de escritura, clasificados como en `pr` (los que informan o aprueban no entran), y una **edición del pedido cuenta como un
-   comentario** suyo. Un comentario entra en la ronda de `plan` si llega **antes de su última revisión** (cada revisión trata hasta 150; los que pasan de ahí lo dicen en la ronda y esperan a la ronda 1 de `pr`); si llega después, entra en la ronda 1 de `pr`, como hoy. Uno que ya se trató en una ronda
+   comentario** suyo. OMI **lee los comentarios una sola vez por revisión, antes de llamar a los lentes**, y ese momento es el corte: el comentario de la ronda lo dice («Comentarios leídos a las 19:30:05 (UTC-3). Los que llegaron después no entraron en esta revisión: van en la próxima, si la hay»). La hora es **la de cuando terminó la lectura**, con segundos: la lectura son varias llamadas a GitHub, y lo que llega después de esa hora no pudo entrar (con la hora de cuando empezó, un comentario que llegara durante la lectura entraba y el texto decía que no). Es la local de quien corre OMI y su desfase de UTC (el comentario del issue puede ser público); el estado la guarda como un ISO validado (mes, día, hora y desfase en rango, y una fecha que existe) y se formatea al publicar, así retomar desde otra zona no cambia el corte, y una ronda anterior a este dato no la muestra. Una edición del pedido cuenta como estaba cuando se leyó. No se vuelve a leer al terminar la revisión: costaría otra llamada al verificador.
+   Cada revisión trata hasta 150 comentarios (en lotes de 50): los que pasan de ahí, y los que llegan después del corte, **quedan sin marcar** y entran en la **próxima revisión que lea comentarios**: la ronda siguiente de `plan` (si ésta abre una corrección y quedan rondas) o la ronda de `pr` (si el flujo la revisa con lentes). En un flujo con plan, las rondas de `pr` y la comprobación tardía de `merge` también leen los comentarios del issue, así lo que no cabe en el primer lote de 50 no se pierde. **El aviso dice cuál de las dos es** («esperan a la próxima revisión (otra ronda del plan)» o «(la ronda de pr)»), y **si no hay ninguna** (la última ronda del plan sin otra corrección y sin lentes en `pr`) dice que quedan sin tratar ni marcar y no promete otra revisión. Uno que ya se trató en una ronda
    de `plan` no vuelve a contar en `pr`.
-7. **Corregir.** Con un hallazgo que abre ronda, el Planificador recibe el plan vigente, los hallazgos y los comentarios, y devuelve el plan nuevo con qué cambió y por qué, y qué hizo con cada hallazgo.
+7. **Corregir.** Con un hallazgo que abre ronda, el Planificador recibe el plan vigente, los hallazgos y los comentarios, y devuelve el plan nuevo con qué cambió y por qué, y qué hizo con cada hallazgo. Un comentario de una persona entra con severidad `unknown` y el Planificador se la asigna; **un `low` se anota y no se corrige**: si dice `fixed: true` para uno, OMI rechaza la respuesta y reintenta la llamada diciendo que responda `fixed: false` con el motivo (como con un `fixed` sin `note`); si insiste, `plan` pausa y no publica otra versión.
    OMI guarda la **versión nueva**, reescribe la sección y publica «Plan v2 · …», y **responde cada comentario de una persona**: «Corregido en Plan v2» o «No lo cambio porque …». Si el Planificador
    rechaza todos los hallazgos con su porqué, **no hay versión nueva**: la ronda anota y el plan sigue en vN. Con `auto_fix: false` pregunta antes («¿Lo corrijo?», que admite una indicación para el Planificador).
-8. **Los que siguen.** El Implementador recibe el plan vigente y las notas de la última ronda. Los lentes de `pr` y su verificador reciben el plan vigente **como contexto**: revisan contra el issue y
-   las indicaciones, como siempre, y apartarse del plan no es un hallazgo por sí solo.
+8. **Los que siguen.** El Implementador recibe el plan vigente y las notas de la última ronda que de verdad se revisó, y una indicación de la persona que contradice el plan manda sobre él. Los lentes de `pr` y su verificador reciben el plan vigente **como contexto**
+   (marcado como sin revisar si ningún lente lo revisó): revisan contra el issue y las indicaciones, como siempre. El plan explica las decisiones del Planificador y no es una excepción al pedido: apartarse del plan no es un hallazgo por sí solo, pero una decisión
+   del plan que contradice el pedido **sigue siendo un hallazgo**, aunque la revisión del plan la haya dejado pasar. **El pedido es el issue tal como quedó con las indicaciones de la persona**: una indicación que lo contradice manda y, entre dos, la más nueva; así un plan que sigue una indicación no se marca, y uno que sigue el issue donde la indicación lo cambió, sí.
 
 | `max_rounds: 2` | Qué pasa |
 |---|---|
 | Ronda 1, un hallazgo `medium` | El Planificador corrige: Plan v2, con su comentario «Plan v2 · …» |
 | Ronda 2 | Revisa la v2 y sólo anota |
 
-**Retomar.** Retomar después de cortar en `plan` **no vuelve a escribir el plan v1**: el plan está en el estado, y antes de publicar un comentario OMI busca su marcador en el issue (`<!-- omi-flow:plan:<flujo>:N -->`, de la cuenta que usa `gh`; si GitHub no dice quién es esa cuenta y el comentario ya está, pausa en vez de creerle al marcador),
-así un corte entre publicar y guardar no duplica nada. Con «¿Escribo el plan?» (`auto: false`) **No** saltea el plan y sigue.
+**Retomar.** Retomar después de cortar en `plan` **no vuelve a escribir el plan v1**: el plan está en el estado, y antes de publicar un comentario OMI busca su marcador en el issue (`<!-- omi-flow:plan:<flujo>:N -->`, de la cuenta que usa `gh`; si GitHub no dice quién es esa cuenta y el comentario ya está, pausa en vez de creerle al marcador: es la misma regla y el mismo mensaje que en la ronda, las respuestas y `pr`),
+así un corte entre publicar y guardar no duplica nada. Con «¿Escribo el plan?» (`auto: false`) **No** saltea el plan y sigue; lo que pausa es **Esc**.
 
 ## Perillas y pausas
 
@@ -561,13 +573,11 @@ así un corte entre publicar y guardar no duplica nada. Con «¿Escribo el plan?
 - El sí queda guardado en el flujo: reintentar un fallo de ese step no vuelve a preguntar. Los steps que siguen preguntan.
 - Un step que se pausó antes de llegar a su pregunta (un error al leer el PR, un **Esc**) pregunta al retomarlo: nadie
   vio la pregunta.
-- Con el `.omi/flow.json` de este repo:
-  - Con «con plan», `plan` corre solo (`auto`, `auto_review` y `auto_fix` en `true`) y usa el sí del arranque; antes de implementar OMI pregunta **¿Implemento este plan?** (`implementation` sigue en `auto: false`): la persona aprueba el plan antes del código. Con «sin plan» nada cambia.
-  - `/omi-flow #143` implementa sin preguntar. Si el setup falla o lo pausás con **Esc**, retomarlo tampoco pregunta.
-  - Abre el PR y revisa cada ronda sin preguntar (`auto` y `auto_review` de `pr`). Pregunta «¿Lo corrijo?» si una ronda abre y
-    «¿Mergeo el PR?»: ahí entran las indicaciones de la persona, y el merge no se deshace fácil.
-  - Si pausaste en «¿Mergeo el PR?», `/omi-flow` mergea sin volver a preguntar: pausar, revisar y retomar es decir «ya lo revisé».
-  - Si falló leer el PR antes de preguntar «¿Mergeo el PR?», `/omi-flow` reintenta y pregunta.
+- Con el `.omi/flow.json` de este repo (`triage`, `plan`, `pr` y `merge` en `auto: true`; `plan` y `pr` con `auto_review` y `auto_fix` en `true`; `implementation` en `auto: false`):
+  - Con «con plan», `plan` corre solo y usa el sí del arranque; como `implementation` tiene `auto: false`, antes de implementar OMI pregunta **¿Implemento este plan?**: la persona aprueba el plan antes del código (y puede darle una indicación al Implementador).
+  - Con «sin plan», `plan` se saltea y `implementation` usa el sí del arranque: `/omi-flow #143` implementa sin preguntar. Si el setup falla o lo pausás con **Esc**, retomarlo tampoco pregunta.
+  - Abre el PR y revisa cada ronda sin preguntar (`auto` y `auto_review` de `pr`). **No pregunta «¿Lo corrijo?» ni «¿Mergeo el PR?»**: con `auto_fix` y `merge.auto` en `true` corrige lo que abre ronda y mergea solo. Eso no quita las pausas: un fallo, un control del flujo (CI, gates, un comentario sin tratar, una cuenta de `gh` que no se puede comprobar) todavía lo pausa, y `/omi-flow` lo reintenta.
+  - Con `merge.auto: false` sí pregunta «¿Mergeo el PR?»: ahí entran las indicaciones de la persona, y el merge no se deshace fácil. Si pausaste en esa pregunta, `/omi-flow` mergea sin volver a preguntar: pausar, revisar y retomar es decir «ya lo revisé». Si falló leer el PR antes de preguntar, `/omi-flow` reintenta y pregunta. Con `auto_fix: false`, igual, pregunta «¿Lo corrijo?» antes de cada corrección.
 - Todo fallo pausa con el motivo; `/omi-flow` reintenta ese step.
 - Con el flujo pausado, el chat es libre y trabaja sobre el worktree hasta `/omi-flow stop`.
 - Cerrar OMI con el flujo corriendo lo deja pausado.

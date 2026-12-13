@@ -82,6 +82,10 @@ export interface FlowWorld {
 	noViewer?: boolean;
 	/** Corre después de publicar un comentario; si devuelve un texto, `gh` falla con él, como un corte entre publicar y guardar. */
 	afterPost?: (comment: GhComment) => string | void; onCall?: (args: string[]) => void | Promise<void>;
+	/** La hora que ve el flujo (`session.now`: `createdAt`, `updatedAt` y la lectura de comentarios de `plan`), en ms desde la época (#180). Sin esto, la real. */
+	clock?: () => number;
+	/** `gh` publica el comentario pero no imprime su link (#180): quien publica no puede reconocerlo por ahí. Con `true`, el comentario queda publicado y `gh` no imprime nada. */
+	noLink?: (comment: GhComment) => boolean;
 	/** Corre antes de cada comando de `git` (menos `get-url`); una promesa que no se cumple deja a Git colgado, sin mirar la señal. */
 	onGit?: (args: string[]) => void | Promise<void>;
 	/** Perfiles de modelos y los modelos que existen en esta máquina ("proveedor/id"). */
@@ -203,7 +207,7 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 			const comment: GhComment = { id: 5000 + world.comments.length, kind, number, login: world.me, body, ...more };
 			world.comments.push(comment);
 			const error = world.afterPost?.(comment);
-			return error ? fail(error) : { code: 0, stdout: `https://github.com/${REPO}/${kind === "issue" ? "issues" : "pull"}/${number}#issuecomment-${comment.id}\n`, stderr: "" };
+			return error ? fail(error) : { code: 0, stdout: world.noLink?.(comment) ? "" : `https://github.com/${REPO}/${kind === "issue" ? "issues" : "pull"}/${number}#issuecomment-${comment.id}\n`, stderr: "" };
 		};
 		const listed = /^repos\/test\/repo\/(issues|pulls)\/(\d+)\/(comments|reviews)$/.exec(path);
 		if (listing && listed) {
@@ -315,7 +319,7 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 		modelRegistry: { find: (provider: string, id: string) => world.models.get(`${provider}/${id}`), hasConfiguredAuth: () => true, streamSimple: (model: unknown, context: Parameters<typeof lensStream>[2], options: unknown) => lensStream(world, model, context, options) },
 		getContextUsage: () => undefined,
 	} as unknown as ExtensionContext;
-	return { home, bare, root, git, world, runner, link, session, notes, sent, selects, flows, statuses, panels, terminal, userMessages, prompts, io, ctx, ci, lens, ...await load({ io, runner, link, session, sent, flows, ci, userMessages, world, lens, now: () => { world.onNow?.(); return new Date().toISOString(); } }) };
+	return { home, bare, root, git, world, runner, link, session, notes, sent, selects, flows, statuses, panels, terminal, userMessages, prompts, io, ctx, ci, lens, ...await load({ io, runner, link, session, sent, flows, ci, userMessages, world, lens, now: () => { world.onNow?.(); return new Date(world.clock?.() ?? Date.now()).toISOString(); } }) };
 }
 /** La terminal que recibe el panel en su `tui` (#153). reports: lo que le llegó a rex por OSC 7501, en orden. programStatus: lo
  * último, como lo guarda ProcessTerminal. */

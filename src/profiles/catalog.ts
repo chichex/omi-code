@@ -69,10 +69,22 @@ PROFILE_THINKING_LEVELS satisfies readonly Static<typeof Thinking>[];
  * Van en lower_snake_case; `reviewLocal` es la única del formato anterior que no lo cumple y sigue leyéndose. `orchestrator`
  * no va acá: es el modelo del chat y tiene su propio campo. */
 export const PROFILE_ROW_KEY = "^(?!orchestrator$)(?:reviewLocal|[a-z][a-z0-9_]{0,63}(?:\\.[a-z][a-z0-9_]{0,63})?)$";
-/** Cuántas filas guarda un perfil, como mucho. Una fila vieja puede alimentar a varias nuevas (`verify` → siete `plan · <lente>`, `reviewLocal` → cinco `pr · <lente>`) y la migración las suma antes
- * de borrarla: el tope deja lugar para que un perfil válido que ya tenía muchas filas siga siendo válido después de migrarse (y, guardado así, se pueda volver a leer). */
+/** Cuántas filas guarda un perfil escrito en el formato anterior, el que todavía tiene alguna fila vieja (`ROW_ORIGINS` o `RETIRED_ROWS`): como mucho. Se valida antes de migrar. */
 const MAX_ROWS = 128;
-const Models = Type.Record(Type.String({ pattern: PROFILE_ROW_KEY }), Cell, { additionalProperties: false, maxProperties: MAX_ROWS });
+/** Las filas viejas: lo que `withRowOrigins` mueve o borra. Un perfil que tiene alguna está en el formato anterior; uno que no, ya está migrado. */
+const LEGACY_ROWS: ReadonlySet<string> = new Set([...Object.values(ROW_ORIGINS), ...RETIRED_ROWS]);
+/** Cuánto puede crecer un perfil al migrar, como mucho: una fila vieja que alimenta a N nuevas se borra y deja N, así que suma N - 1 (`verify` → siete `plan · <lente>`: 6; `reviewLocal` → cinco
+ * `pr · <lente>`: 4). Se deriva de `ROW_ORIGINS`: una fila nueva que se agregue ahí lo sube sola. */
+const MIGRATION_GROWTH = [...Object.values(ROW_ORIGINS).reduce((counts, origin) => counts.set(origin, (counts.get(origin) ?? 0) + 1), new Map<string, number>()).values()].reduce((total, count) => total + count - 1, 0);
+/** Cuántas filas guarda un perfil ya migrado, como mucho: lo que puede salir de uno válido de `MAX_ROWS` filas (128 + 10 = 138). Es lo que valida el formato nuevo: un perfil que `saveCatalog` guardó después de migrar
+ * se vuelve a leer, sin migrarse de nuevo ni perder celdas. */
+const MAX_MIGRATED_ROWS = MAX_ROWS + MIGRATION_GROWTH;
+const Models = Type.Record(Type.String({ pattern: PROFILE_ROW_KEY }), Cell, { additionalProperties: false, maxProperties: MAX_MIGRATED_ROWS });
+/** El perfil no pasa de las filas que le corresponden: `MAX_ROWS` si es del formato anterior (alguna fila vieja), `MAX_MIGRATED_ROWS` si ya está migrado. */
+const withinRows = ({ models }: ModelProfile): boolean => {
+	const rows = Object.keys(models);
+	return rows.length <= (rows.some((row) => LEGACY_ROWS.has(row)) ? MAX_ROWS : MAX_MIGRATED_ROWS);
+};
 const Profile = Type.Object({ name: Name, orchestrator: Type.Optional(Cell), models: Models }, { additionalProperties: false });
 export type ModelProfile = Static<typeof Profile>;
 const Catalog = Type.Object({
@@ -91,7 +103,7 @@ export const profileCell = (profile: ModelProfile, row: string): ProfileCell | u
 export const profileModelKey = (model: ProfileModelId): string => `${model.provider}/${model.id}`;
 
 export function parseProfileCatalog(value: unknown): ProfileCatalog {
-	if (!Value.Check(Catalog, value) || !value.profiles.every(validProfileText)) {
+	if (!Value.Check(Catalog, value) || !value.profiles.every(validProfileText) || !value.profiles.every(withinRows)) {
 		throw new Error("Catálogo de perfiles inválido");
 	}
 	const names = new Set(value.profiles.map(p => p.name));

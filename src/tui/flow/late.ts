@@ -8,7 +8,7 @@ import { pullRequestBody } from "../../flow/pr-body.ts";
 import { ROUND_MARKER, roundComment } from "../../flow/review-comment.ts";
 import type { Round } from "../../flow/state.ts";
 import { workflowLenses } from "../../flow/workflow-lens.ts";
-import { answer, asFinding, classifyComments, gitOf, hasLenses, LOT, maxRounds, omiLenses, ownComment, ownedBy, roundOf, roundsOf, unaskedOf, type Run } from "./review.ts";
+import { answer, asFinding, classifyComments, gitOf, hasLenses, issueScope, LOT, maxRounds, omiLenses, ownComment, roundOf, roundsOf, unaskedOf, UnknownAccount, type Run } from "./review.ts";
 import type { FlowSession } from "./session.ts";
 
 /** El tope de hallazgos por ronda del estado (`findings` del schema de la ronda). */
@@ -21,20 +21,20 @@ const UNASKED_MAX = 200;
 export type Late = "pr" | "paused" | "merge";
 
 /** Los comentarios que no piden nada, ya anotados en `round` (que ya está publicada), se muestran donde se lee la ronda: OMI edita su comentario y el
- * cuerpo del PR. Sin identidad comprobable (`viewer` no dice quién es OMI) no edita ningún comentario con marcador, que podría ser de otro: publica uno
- * nuevo. true: los dos se actualizaron. Un fallo de GitHub se avisa y no frena (es información, no el merge): devuelve false y quien llama deja los
- * comentarios sin marcar, así la próxima lectura los vuelve a mostrar. */
+ * cuerpo del PR. Sin identidad comprobable (`viewer` no dice quién es OMI) y con un comentario con el marcador de la ronda, no se sabe si es suyo: ni lo edita ni publica otro, y el flujo pausa
+ * (`ownComment` tira `UnknownAccount`; es la misma regla de la ronda y las respuestas) y no mergea. true: los dos se actualizaron. Un fallo ordinario de GitHub se avisa y no frena (es información,
+ * no el merge): devuelve false y quien llama deja los comentarios sin marcar, así la próxima lectura los vuelve a mostrar. */
 async function showQuiet(run: Run, round: Round): Promise<boolean> {
 	const { session, ctx, signal } = run, state = session.current(), git = gitOf(run), pr = state.pr!.number;
 	let shown = true;
 	const attempt = async (what: string, work: () => Promise<void>) => {
 		try { await work(); }
-		catch (error) { signal.throwIfAborted(); shown = false; ctx.ui.notify(`Flujo #${state.issue.number} · no pude actualizar ${what} del PR #${pr}: ${error instanceof Error ? error.message : "error"}. Queda pendiente para la próxima lectura.`, "warning"); }
+		catch (error) { signal.throwIfAborted(); if (error instanceof UnknownAccount) throw error; shown = false; ctx.ui.notify(`Flujo #${state.issue.number} · no pude actualizar ${what} del PR #${pr}: ${error instanceof Error ? error.message : "error"}. Queda pendiente para la próxima lectura.`, "warning"); }
 	};
 	await attempt("el comentario de la ronda", async () => {
 		const me = await viewer(git, state.mainRoot), body = roundComment(roundOf(state, round.number), run.max);
-		const mine = ownComment(await issueComments(git, state.mainRoot, state.repo, pr), ROUND_MARKER(round.number), me);
-		if (ownedBy(mine, me)) await editComment(git, state.mainRoot, state.repo, mine.id, body);
+		const mine = ownComment(await issueComments(git, state.mainRoot, state.repo, pr), ROUND_MARKER(round.number), me, { where: `El PR #${pr}`, what: `la ronda ${round.number} de pr`, flow: state.issue.number });
+		if (mine) await editComment(git, state.mainRoot, state.repo, mine.id, body);
 		else await postComment(git, state.mainRoot, state.repo, { kind: "pr", number: pr }, body);
 	});
 	await attempt("el cuerpo", () => editBody(git, state.mainRoot, state.repo, pr, pullRequestBody(state)));
@@ -48,16 +48,19 @@ async function showQuiet(run: Run, round: Round): Promise<boolean> {
  * lectura no traiga nada nuevo: el tope es de tiempo (el del CI, `ci.limitMs`), no de lecturas, y se mira antes de cada lote. Si de los demás
  * quedan rondas, el flujo vuelve a `pr` para otra (`pr`) y guarda la clase de cada uno: la ronda no los clasifica de nuevo. Si no, se anotan en
  * la última y se responden. Ante un tope, el flujo pausa (`paused`) y la persona decide: se acabó el tiempo con comentarios sin tratar, la
- * última ronda no tiene lugar para un pedido o la lista de lo que no pide nada no tiene lugar para otro. Nada de eso se marca como leído. */
+ * última ronda no tiene lugar para un pedido o la lista de lo que no pide nada no tiene lugar para otro. Nada de eso se marca como leído. En un flujo con plan, también lee los comentarios del
+ * issue (`issueScope`): lo que `plan` y las rondas de `pr` no alcanzaron a tratar no se pierde. Una respuesta tardía que quedó pendiente (el flujo pausó antes de publicarla, ver `UnknownAccount`) se completa al retomar,
+ * antes de leer: su comentario ya está en `handled` y no se vuelve a leer. */
 export async function lateComments(session: FlowSession, ctx: ExtensionContext, signal: AbortSignal): Promise<Late> {
 	const first = session.current(), step = session.config(first).steps.find((item) => item.id === "pr"), last = roundsOf(first).at(-1), pr = first.pr;
 	if (!step || !pr || !last || last.skipped || !hasLenses(step)) return "merge";
 	const max = maxRounds(step), run: Run = { session, ctx, signal, step, max, lenses: omiLenses(step), workflows: workflowLenses(step) }, another = roundsOf(first).length < max;
 	const entering: Person[] = [], listed: Person[] = [], seen = new Set<string>(), began = session.ci.now(), pauses: string[] = [];
 	let silent = 0, crowded = 0, tired = false;
+	if (roundOf(first, last.number).findings.some((finding) => finding.comment && !finding.replied)) await answer(run, roundOf(first, last.number));
 	reading: for (;;) {
 		const state = session.current();
-		const pending = await peopleComments({ runner: session.runner, signal }, state.mainRoot, state.repo, { pr: pr.number, handled: [...state.handled ?? [], ...seen] });
+		const pending = await peopleComments({ runner: session.runner, signal }, state.mainRoot, state.repo, { pr: pr.number, ...issueScope(state, false), handled: [...state.handled ?? [], ...seen] });
 		if (!pending.length) break;
 		for (let at = 0; at < pending.length; at += LOT) {
 			// Antes de cada lote, no sólo entre lecturas: una con cientos de comentarios no sigue clasificando mucho después del tope. Lo que falta no se marca.
