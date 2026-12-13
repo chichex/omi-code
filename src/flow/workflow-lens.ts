@@ -52,6 +52,9 @@ const ArtifactSchema = Type.Object({
 	correlationId: Type.String({ maxLength: 128 }), runId: Type.Integer({ minimum: 1 }), runAttempt: Type.Integer({ minimum: 1 }),
 	state: Type.Union([Type.Literal("complete"), Type.Literal("incomplete"), Type.Literal("error")]),
 	verdict: Type.Union([Type.Literal("pass"), Type.Literal("findings"), Type.Literal("unknown")]),
+	// Por qué el reviewer no terminó y cuánto corrió (#179): opcionales (un artefacto de antes no los trae) y sin texto libre, un código de la lista cerrada de scripts/review/contract.ts y números.
+	reason: Type.Optional(Type.Union([Type.Literal("max_turns"), Type.Literal("undeclared_tool"), Type.Literal("tool_denied"), Type.Literal("incomplete_stop"), Type.Literal("schema"), Type.Literal("aborted"), Type.Literal("sdk_error"), Type.Literal("unknown_verdict"), Type.Literal("revalidation")])),
+	turns: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })), maxTurns: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })), durationSeconds: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
 	findings: Type.Array(Type.Object({
 		id: Type.String({ minLength: 1, maxLength: 128 }),
 		severity: Type.Union([Type.Literal("critical"), Type.Literal("high"), Type.Literal("medium"), Type.Literal("low"), Type.Literal("unknown")]),
@@ -60,6 +63,27 @@ const ArtifactSchema = Type.Object({
 	}), { maxItems: 1000 }),
 });
 type Artifact = Static<typeof ArtifactSchema>;
+
+/** Lo que dice OMI de cada `reason` del artefacto: un texto fijo por código, nunca algo que traiga el artefacto (es dato). Un código nuevo en el productor sin texto acá lo caza el test de paridad. */
+export const REASON_TEXT: Record<NonNullable<Artifact["reason"]>, string> = {
+	max_turns: "el reviewer agotó los turnos",
+	undeclared_tool: "el reviewer declaró una tool que no tiene permitida",
+	tool_denied: "el reviewer intentó usar una tool que no tiene permitida",
+	incomplete_stop: "el reviewer se cortó antes de terminar su respuesta",
+	schema: "el reviewer no entregó una respuesta válida",
+	aborted: "el reviewer se cortó por el tiempo o por una cancelación",
+	sdk_error: "el reviewer falló por un error del SDK o del runner",
+	unknown_verdict: "el reviewer terminó sin dar un veredicto: dijo unknown",
+	revalidation: "el PR cambió mientras se revisaba o no se pudo revalidar al cerrar: el review no se acredita",
+};
+/** Los turnos del artefacto para un mensaje: « (N de M)» si se sabe el tope y N no lo supera, « (N turnos)» si falta el tope o N lo supera, nada si falta N. Con `max_turns` manda el tope: el SDK puede contar un
+ * turno de más al cortar, y «(80 de 80)» dice lo que pasó mejor que «(81)». */
+function turnsOf(artifact: Artifact): string {
+	const { turns, maxTurns } = artifact;
+	const shown = artifact.reason === "max_turns" && maxTurns !== undefined ? Math.min(turns ?? maxTurns, maxTurns) : turns;
+	if (shown === undefined) return "";
+	return maxTurns !== undefined && shown <= maxTurns ? ` (${shown} de ${maxTurns})` : ` (${shown} ${shown === 1 ? "turno" : "turnos"})`;
+}
 
 /** Lo que tiene que decir el artefacto de ese run para valer. */
 export interface Expected { repo: string; pr: number; sha: string; correlation: string; runId: number; attempt: number }
@@ -78,7 +102,8 @@ export function checkArtifact(raw: unknown, expected: Expected): Checked {
 	if (artifact.correlationId !== expected.correlation) return { ok: false, reason: "el artefacto es de otra correlación" };
 	if (artifact.repo.toLowerCase() !== expected.repo.toLowerCase()) return { ok: false, reason: "el artefacto es de otro repo" };
 	if (artifact.runId !== expected.runId || artifact.runAttempt !== expected.attempt) return { ok: false, reason: "el artefacto es de otro run" };
-	if (artifact.state !== "complete") return { ok: false, reason: `el review no terminó (state: ${artifact.state})` };
+	// Con `reason` el motivo es el concreto, en un texto fijo. Ej.: «el reviewer agotó los turnos (80 de 80)». Sin él (un artefacto de antes), el `state`.
+	if (artifact.state !== "complete") return { ok: false, reason: artifact.reason ? `${REASON_TEXT[artifact.reason]}${turnsOf(artifact)}` : `el review no terminó (state: ${artifact.state})` };
 	return { ok: true, artifact };
 }
 

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { artifactFindings, checkArtifact, correlationOf, runTitle, workflowLenses, WORKFLOW_FIND_MS, WORKFLOW_LIMIT_MS, type Expected } from "../src/flow/workflow-lens.ts";
+import { artifactFindings, checkArtifact, correlationOf, REASON_TEXT, runTitle, workflowLenses, WORKFLOW_FIND_MS, WORKFLOW_LIMIT_MS, type Expected } from "../src/flow/workflow-lens.ts";
+import { REVIEW_REASONS } from "../scripts/review/contract.ts";
 import { lensTally } from "../src/flow/review-comment.ts";
 import { parseFlowConfig } from "../src/flow/config.ts";
 import { MODEL, claudeReview, drive, flowFile, flowFixture, load, until, type Fixture, type ReviewFinding, type ReviewReply } from "./helpers/flow.ts";
@@ -88,6 +89,13 @@ const NO_RESULT: [string, ReviewReply | undefined, RegExp][] = [
 	// El workflow termina en failure con cualquier `state` que no sea complete y sube el artefacto igual (`if: always()`): el motivo dice el state.
 	["el run falla con un review incompleto", { run: { conclusion: "failure" }, artifact: { state: "incomplete", verdict: "unknown" } }, /^el run terminó en failure: el review no terminó \(state: incomplete\)$/],
 	["el run falla con un review en error", { run: { conclusion: "failure" }, artifact: { state: "error", verdict: "unknown" } }, /^el run terminó en failure: el review no terminó \(state: error\)$/],
+	// #179: el artefacto dice por qué el reviewer no terminó (un código de la lista y números) y OMI lo muestra con un texto fijo. Con `max_turns` el tope manda aunque el SDK haya contado un turno de más.
+	["el run falla porque el reviewer agotó los turnos", { run: { conclusion: "failure" }, artifact: { state: "error", verdict: "unknown", reason: "max_turns", turns: 81, maxTurns: 80, durationSeconds: 612 } }, /^el run terminó en failure: el reviewer agotó los turnos \(80 de 80\)$/],
+	["el run falla por un error del SDK sin conteo", { run: { conclusion: "failure" }, artifact: { state: "error", verdict: "unknown", reason: "sdk_error" } }, /^el run terminó en failure: el reviewer falló por un error del SDK o del runner$/],
+	["el run falla con un review que terminó pero dijo unknown", { run: { conclusion: "failure" }, artifact: { state: "incomplete", verdict: "unknown", reason: "unknown_verdict", turns: 41, maxTurns: 80 } }, /^el run terminó en failure: el reviewer terminó sin dar un veredicto: dijo unknown \(41 de 80\)$/],
+	["el run falla con un motivo de un artefacto de otro HEAD", { run: { conclusion: "failure" }, artifact: { state: "error", reason: "max_turns", maxTurns: 80, headSha: "d".repeat(40) } }, /^el run terminó en failure: el artefacto revisó otro commit/],
+	["el run falla con un motivo que no es de la lista", { run: { conclusion: "failure" }, artifact: { state: "error", reason: "ghp_abcdefghijklmnop1234 texto libre" } }, /^el run terminó en failure: el artefacto no cumple el formato de omi-review-v1$/],
+	["el run falla con un conteo inválido", { run: { conclusion: "failure" }, artifact: { state: "error", reason: "max_turns", turns: -1 } }, /^el run terminó en failure: el artefacto no cumple el formato de omi-review-v1$/],
 	["el run falla y su artefacto es de otro HEAD", { run: { conclusion: "failure" }, artifact: { state: "incomplete", headSha: "d".repeat(40) } }, /^el run terminó en failure: el artefacto revisó otro commit/],
 	["el run falla sin dejar artefacto", { run: { conclusion: "failure" }, noArtifact: true }, /^el run terminó en failure$/],
 	["el run falla y deja un artefacto que no es un JSON", { run: { conclusion: "failure" }, raw: "no es un json" }, /^el run terminó en failure$/],
@@ -308,6 +316,41 @@ test("flow_fase4b: lo que dice el artefacto es dato: se valida, los secretos se 
 	const one = correlationOf(174, 1, "claude_review"), two = correlationOf(174, 1, "claude_review");
 	assert.notEqual(one, two); assert.match(one, /^omi-flow-174-r1-claude_review-[0-9a-f]{8}$/); assert.match(one, /^[A-Za-z0-9][A-Za-z0-9_.:-]{15,127}$/);
 	assert.equal(runTitle(7, one), `omi-review-v1 PR #7 ${one}`);
+});
+
+test("flow_fase4b: el motivo del artefacto sale con un texto fijo por código y los turnos que se pueden mostrar; el artefacto no aporta texto y la identidad manda sobre el motivo", () => {
+	const sha = (char: string) => char.repeat(40);
+	const expected: Expected = { repo: "test/repo", pr: 100, sha: sha("b"), correlation: "omi-flow-179-r1-claude_review-0123abcd", runId: 9001, attempt: 1 };
+	const artifact = (over: Record<string, unknown> = {}) => ({ version: 1, contract: "omi-review-v1", repo: "test/repo", pr: 100, headSha: sha("b"), baseSha: sha("a"), diffBaseSha: sha("a"), workflowSha: sha("a"), materialHash: "f".repeat(64), materialComplete: true, fileCount: 1,
+		correlationId: expected.correlation, runId: 9001, runAttempt: 1, state: "error", verdict: "unknown", findings: [], ...over });
+	const said = (over: Record<string, unknown>) => { const checked = checkArtifact(artifact(over), expected); return checked.ok ? undefined : checked.reason; };
+	// Paridad con el productor: cada código de scripts/review/contract.ts tiene su texto, distinto de los demás, y OMI no conoce otros.
+	assert.deepEqual(Object.keys(REASON_TEXT).sort(), [...REVIEW_REASONS].sort()); assert.equal(new Set(Object.values(REASON_TEXT)).size, REVIEW_REASONS.length);
+	for (const reason of REVIEW_REASONS) { assert.ok(REASON_TEXT[reason].length > 10); assert.equal(said({ reason }), REASON_TEXT[reason], reason); assert.equal(said({ reason, state: "incomplete" }), REASON_TEXT[reason], reason); }
+	const texts: [string, Record<string, unknown>, string][] = [
+		["el tope manda aunque num_turns lo supere", { reason: "max_turns", turns: 81, maxTurns: 80 }, `${REASON_TEXT.max_turns} (80 de 80)`],
+		["el ejemplo del issue", { reason: "max_turns", turns: 30, maxTurns: 30 }, `${REASON_TEXT.max_turns} (30 de 30)`],
+		["max_turns sin turnos muestra el tope", { reason: "max_turns", maxTurns: 80 }, `${REASON_TEXT.max_turns} (80 de 80)`],
+		["max_turns sin tope muestra el conteo solo", { reason: "max_turns", turns: 80 }, `${REASON_TEXT.max_turns} (80 turnos)`],
+		["max_turns sin números", { reason: "max_turns" }, REASON_TEXT.max_turns],
+		["conteo coherente", { reason: "sdk_error", turns: 12, maxTurns: 80 }, `${REASON_TEXT.sdk_error} (12 de 80)`],
+		["cero turnos", { reason: "sdk_error", turns: 0, maxTurns: 80 }, `${REASON_TEXT.sdk_error} (0 de 80)`],
+		["conteo que supera el tope", { reason: "schema", turns: 90, maxTurns: 80 }, `${REASON_TEXT.schema} (90 turnos)`],
+		["un turno", { reason: "aborted", turns: 1 }, `${REASON_TEXT.aborted} (1 turno)`],
+		["sin conteo no hay sufijo aunque haya tope", { reason: "aborted", maxTurns: 80 }, REASON_TEXT.aborted],
+		["la duración no sale en el comentario", { reason: "aborted", turns: 5, maxTurns: 80, durationSeconds: 612 }, `${REASON_TEXT.aborted} (5 de 80)`],
+		// Un recibo de antes no trae motivo: queda el mensaje por `state`.
+		["recibo viejo en error", {}, "el review no terminó (state: error)"], ["recibo viejo incompleto", { state: "incomplete" }, "el review no terminó (state: incomplete)"],
+		["turnos sin motivo", { turns: 12, maxTurns: 80 }, "el review no terminó (state: error)"],
+	];
+	for (const [name, over, text] of texts) assert.equal(said(over), text, name);
+	// Un review completo vale aunque traiga un motivo suelto: el motivo es de lo que no terminó.
+	assert.equal(checkArtifact(artifact({ state: "complete", verdict: "pass", reason: "max_turns", turns: 3 }), expected).ok, true);
+	// Una forma que no es de la lista ni de números válidos no vale, y su texto no llega a ningún mensaje.
+	for (const over of [{ reason: "texto libre" }, { reason: "ghp_abcdefghijklmnop1234" }, { reason: 5 }, { reason: null }, { turns: -1 }, { turns: 1.5 }, { turns: "12" }, { maxTurns: 0 }, { maxTurns: "80" }, { durationSeconds: -1 }, { reason: "max_turns", turns: Number.MAX_SAFE_INTEGER + 1 }]) assert.match(said(over)!, /^el artefacto no cumple el formato de omi-review-v1$/, JSON.stringify(over));
+	// Otro repo, PR, HEAD, correlación, run o intento no aporta el diagnóstico: la identidad manda.
+	const foreign: [Record<string, unknown>, RegExp][] = [[{ pr: 7 }, /es del PR #7/], [{ headSha: sha("c") }, /otro commit/], [{ correlationId: "omi-flow-179-r2-claude_review-0123abcd" }, /otra correlación/], [{ repo: "otro/repo" }, /otro repo/], [{ runId: 9002 }, /otro run/], [{ runAttempt: 2 }, /otro run/]];
+	for (const [over, reason] of foreign) assert.match(said({ reason: "max_turns", turns: 80, maxTurns: 80, ...over })!, reason);
 });
 
 test("flow_fase4b: sólo un lente con path en .github/workflows/ es de workflow; sólo vale en pr", () => {
