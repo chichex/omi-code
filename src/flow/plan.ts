@@ -26,7 +26,7 @@ const PLAN_FORMAT = [
 	`- \`tests\` (obligatorio): los tests que prueban el cambio, de 1 a ${PLAN_ITEMS_MAX}, cada uno con al menos su archivo (\`files\`) y el caso que prueba.`,
 	"- `decisions`: lo que decidiste solo y la persona podría querer cambiar, cada una con su porqué. Una lista vacía si no decidiste nada. Dos clases de decisión llevan una marca fija, al comienzo del texto y sin nada antes (ni viñeta ni número): la persona las ve primero en «¿Implemento este plan?», y un lente marca como `medium` una ampliación o un apartamiento sin su marca.",
 	`  · «${PLAN_MARK_EXPANDS}»: una decisión que agranda lo que se pidió, porque suma algo que no piden el pedido (el issue y sus comentarios), las respuestas de las inferencias resueltas ni las indicaciones de la persona: un paso, un archivo, un mecanismo, un cambio de comportamiento. Dice qué suma y por qué. Lo que hace falta para cumplir el pedido (sus tests, la documentación que el cambio deja desactualizada) no amplía nada.`,
-	`  · «${PLAN_MARK_DEPARTS}»: una decisión que se aparta de lo que contestó la persona o de lo que el pedido ya decidía (en las inferencias resueltas, \`resolved_by\`: «la persona» o «el pedido»). iN es el \`id\` de esa inferencia, y entre paréntesis va lo que se contestó, con palabras, porque la persona no ve los ids. Ej.: «Se aparta de la respuesta a i2 («Todas las marcadas»): …». Dice por qué.`,
+	`  · «${PLAN_MARK_DEPARTS}»: una decisión que se aparta de lo que contestó la persona o de lo que el pedido ya decidía (en las inferencias resueltas, \`resolved_by\`: «la persona» o «el pedido»). iN es el \`id\` de esa inferencia, y entre paréntesis va lo que se contestó, con pocas palabras y en una línea (no copies la respuesta entera), porque la persona no ve los ids. Ej.: «Se aparta de la respuesta a i2 («Todas las marcadas»): …». Dice por qué.`,
 	"  Lo que decidió OMI con la recomendada (`resolved_by`: «OMI») no es una respuesta: elegir otra cosa va en `decisions` con su porqué, sin marca. Una indicación de la persona que cambia una respuesta manda: seguirla no es apartarse. El resto de las decisiones no lleva marca.",
 	`El plan, ya armado, entra en ${PLAN_MAX} caracteres: sin relleno. Con más, no vale y lo escribís de nuevo.`,
 ].join("\n");
@@ -190,15 +190,17 @@ export function planNotes(plan: Plan | undefined): { round: number; version: num
 /** Cuántos pasos muestra, como mucho, la pregunta «¿Implemento este plan?», hasta cuántas decisiones se completa y cuánto de cada línea; el resto está en el plan entero, que enlaza. `ASK_DECISIONS` es el cupo hasta el que se completa con
  * decisiones sin marca, no un máximo: las marcadas entran todas, aunque pasen de 4 (ver `isMarked`). */
 const ASK_STEPS = 10, ASK_DECISIONS = 4, ASK_LINE = 110;
-/** Una decisión marcada: empieza, exacto, con «Amplía el pedido:» o con «Se aparta de la respuesta a i<número>:», y esa marca puede llevar entre paréntesis lo que se contestó («Se aparta de la respuesta a i2 («Todas las marcadas»): …»). Se lee sobre el texto ya limpio, sin cambiar lo que guarda el plan. */
-const MARKED = /^(?:Amplía el pedido|Se aparta de la respuesta a i\d+(?: \(.{1,300}?\))?):/;
+/** Una decisión marcada: empieza, exacto, con «Amplía el pedido:» o con «Se aparta de la respuesta a i<número>:», y esa marca puede llevar entre paréntesis lo que se contestó («Se aparta de la respuesta a i2 («Todas las marcadas»): …»).
+ * El paréntesis no tiene tope de largo ni de líneas: la respuesta de la persona puede ser larga (hasta 4000 caracteres) y el prompt pide una cita corta, pero no se puede depender de que lo cumpla; la marca termina en el primer «):» que lo cierra.
+ * Se lee sobre el texto ya limpio, sin cambiar lo que guarda el plan. */
+const MARKED = /^(?:Amplía el pedido|Se aparta de la respuesta a i\d+(?: \([\s\S]*?\))?):/;
 export const isMarked = (decision: string): boolean => MARKED.test(decision.trimStart());
 /** Lo que muestra la pregunta «¿Implemento este plan?»: el encabezado (ej.: «Plan v2 · 5 pasos · issue #42»), cada paso con sus archivos, los tests (la cantidad y sus archivos: el texto de cada test no entra), lo que decidió
  * el Planificador solo y el link al plan entero. Es corta: muestra hasta `ASK_STEPS` pasos y, de las decisiones, primero **todas las marcadas** (`isMarked`: las que amplían el pedido o se apartan de una respuesta), en su orden, aunque pasen de
  * `ASK_DECISIONS`; si queda cupo hasta ese número, lo completan las demás, también en su orden. Cada línea va cortada a `ASK_LINE` caracteres. Sólo si algo de eso se cortó (pasos, decisiones o líneas),
  * una línea de aviso dice cuánto muestra y que los tests están resumidos (ej.: «Muestra 10 de 14 pasos y 4 de 6 decisiones; líneas cortadas a 110 caracteres; los tests están resumidos.»; con cinco marcadas entre siete
  * decisiones, «Muestra 10 de 14 pasos y 5 de 7 decisiones; los tests están resumidos.»): las decisiones que cuenta son las que se muestran, y reemplaza a un
- * «… y N más» por cada lista. Un plan que entra completo (o con todas sus decisiones, marcadas o no) no lleva aviso. `issueUrl`: la dirección del issue, donde está la sección de OMI con el plan, si el plan no tiene su comentario. Texto del plan, que ya salió sin
+ * «… y N más» por cada lista. Un plan que entra completo no lleva aviso. Si se muestran todas las decisiones (por ejemplo, un plan con cinco marcadas y nada más), el aviso no menciona decisiones omitidas, pero sigue si se cortaron pasos o líneas. `issueUrl`: la dirección del issue, donde está la sección de OMI con el plan, si el plan no tiene su comentario. Texto del plan, que ya salió sin
  * controles de terminal ni secretos. */
 export function planAsk(plan: PlanVersion, issue: number, issueUrl?: string): string {
 	let cut = false;

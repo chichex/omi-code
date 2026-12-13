@@ -1207,7 +1207,10 @@ test("plan (#184): los siete lentes de `plan` y su verificador saben la regla de
 });
 
 test("plan (#184): una decisión está marcada sólo si empieza, exacto, con una de las dos marcas; la cita de lo que se contestó entre paréntesis la acepta", () => {
-	for (const marked of ["Amplía el pedido: suma un paso.", "Se aparta de la respuesta a i2: porque sí.", "Se aparta de la respuesta a i12 («Todas las marcadas»): porque sí.", "Se aparta de la respuesta a i2 («Todas (en orden)»): porque sí."]) assert.equal(isMarked(marked), true, marked);
+	for (const marked of ["Amplía el pedido: suma un paso.", "Se aparta de la respuesta a i2: porque sí.", "Se aparta de la respuesta a i12 («Todas las marcadas»): porque sí.", "Se aparta de la respuesta a i2 («Todas (en orden)»): porque sí.",
+		// La cita no tiene tope: una respuesta larga (hasta 4000 caracteres) o de varias líneas no le saca la marca.
+		`Se aparta de la respuesta a i2 («${"palabra ".repeat(200).trim()}»): porque sí.`, "Se aparta de la respuesta a i2 («una línea\notra línea\n\notra más»): porque sí.",
+	]) assert.equal(isMarked(marked), true, marked);
 	for (const plain of [
 		"Decisión 1.", "Sin dependencias nuevas: no hacen falta.", "Esto amplía el pedido: suma un paso.", "Dice «Amplía el pedido:» en el medio.", "amplía el pedido: en minúsculas.", "Amplia el pedido: sin tilde.", "- Amplía el pedido: con una viñeta.",
 		"Se aparta de la respuesta a iX: el id no es un número.", "Se aparta de la respuesta a i: sin número.", "Se aparta de la respuesta a 2: sin la i.", "Se aparta de la respuesta a i2 sin los dos puntos.", "Se aparta de la respuesta a i2 y de otra: no es la marca.", "Se aparta de la respuesta a i2 («Todas» sin cerrar: porque sí.", "Se aparta de la respuesta: sin id.",
@@ -1250,6 +1253,12 @@ test("plan (#184): «¿Implemento este plan?» muestra primero todas las decisio
 	assert.doesNotMatch(only, /Muestra/);
 	// Cuatro marcadas y dos comunes: el cupo se llena con las marcadas.
 	assert.match(planAsk(version(["Común A.", ...five.filter(isMarked).slice(0, 4), "Común B."], { comment }), 42, issue), /\n- Amplía el pedido: uno\.\n- Se aparta de la respuesta a i1: dos\.\n- Amplía el pedido: tres\.\n- Se aparta de la respuesta a i3 \(«otra cosa»\): cuatro\.\nMuestra 4 de 6 decisiones; los tests están resumidos\.\n/);
+	// Una marcada con una cita larga y de varias líneas sigue saliendo primero, detrás de ninguna común, aunque haya cuatro antes.
+	const longQuote = `Se aparta de la respuesta a i2 («${"palabra ".repeat(100).trim()}\nfin»): porque sí.`;
+	assert.match(planAsk(version(["Común 1.", "Común 2.", "Común 3.", "Común 4.", longQuote], { comment }), 42, issue), /\nDecisiones del Planificador:\n- Se aparta de la respuesta a i2 \(«palabra [^\n]*…\n- Común 1\.\n- Común 2\.\n- Común 3\.\nMuestra 4 de 5 decisiones; líneas cortadas a 110 caracteres; los tests están resumidos\.\n/);
+	// Todas las decisiones a la vista (cinco marcadas) y pasos cortados: el aviso sigue por los pasos y no menciona decisiones omitidas.
+	const steps = planAsk(version(five.filter(isMarked), { steps: Array.from({ length: 14 }, (_, i) => item(i + 1)), comment }), 42, issue);
+	assert.match(steps, /\nMuestra 10 de 14 pasos; los tests están resumidos\.\n/); assert.doesNotMatch(steps, /decisiones;/);
 	// Sin marcas, igual que antes: las primeras cuatro, en su orden.
 	assert.match(planAsk(version(["D1.", "D2.", "D3.", "D4.", "D5.", "D6."], { comment }), 42, issue), /\n- D1\.\n- D2\.\n- D3\.\n- D4\.\nMuestra 4 de 6 decisiones; los tests están resumidos\.\n/);
 	// El recorte por línea sigue valiendo para una marcada: la línea se corta y el aviso lo dice, aunque se muestren todas las decisiones.
