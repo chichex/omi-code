@@ -171,10 +171,15 @@ export async function disambiguation(session: FlowSession, ctx: ExtensionContext
 			system: inferSystem(), user: inferUser(explored.intake!, explored.intake!.exploration ?? "", issueRef(explored)),
 			parse: (raw) => { const reply = parseInferences(raw); return reply.ok ? { ok: true, value: reply.inferences } : reply; },
 		});
-		const decided = decide(found, session.config(explored).confidence);
+		// Las que el pedido ya responde (su cita está en lo que vieron las llamadas) quedan resueltas sin preguntar; el resto, por umbral. Se guardan antes de preguntar: retomar no vuelve a inferir ni a cotejar contra un issue editado.
+		const decided = decide(found, session.config(explored).confidence, explored.intake!, issueRef(explored));
 		await session.save((s) => { if (s.intake) s.intake.inferences = decided; });
-		const own = decided.filter((inference) => inference.resolution);
-		if (own.length) ctx.ui.notify(`Flujo ${issueTag(explored.issue.number)} · OMI decidió ${own.length === 1 ? "una inferencia" : `${own.length} inferencias`} con la recomendada: ${own.map((inference) => `${inference.text} → ${inference.resolution?.choice}`).join("; ")}.`, "info");
+		const decisions = (by: "request" | "omi") => decided.filter((inference) => inference.resolution?.by === by);
+		const listed = (items: Inference[]) => items.map((inference) => `${inference.text} → ${inference.resolution?.choice}`).join("; ");
+		const count = (items: Inference[]) => items.length === 1 ? "una inferencia" : `${items.length} inferencias`;
+		const request = decisions("request"), own = decisions("omi");
+		const said = [...request.length ? [`el pedido ya decidía ${count(request)}: ${listed(request)}`] : [], ...own.length ? [`OMI decidió ${count(own)} con la recomendada: ${listed(own)}`] : []];
+		if (said.length) ctx.ui.notify(`Flujo ${issueTag(explored.issue.number)} · ${said.join(". ")}.`, "info");
 	}
 	for (;;) {
 		signal.throwIfAborted();
