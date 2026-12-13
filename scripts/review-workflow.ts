@@ -32,12 +32,14 @@ export async function prepareReviewMaterial(options: { trustedRoot: string; prRo
  return { metadata: { ...metadata, diffBaseSha: material.diffBaseSha, materialHash: material.materialHash, materialComplete: material.complete, fileCount: material.fileCount }, prompt: material.prompt };
 }
 /** Deja el checkout del PR sin lo que el reviewer no puede leer, antes de darle Read, Grep y Glob: los archivos sensibles (`sensitive`), los symlinks que apuntan afuera del
- * checkout (o a un archivo sensible o a nada) y lo que no es un archivo ni una carpeta. No entra en `.git`. Devuelve cuántos sacó. Fallar acá corta el review: sin esto no se lo lanza. */
-export async function sanitizeCheckout(root: string): Promise<number> {
+ * checkout (o a un archivo sensible o a nada) y lo que no es un archivo ni una carpeta. No entra en `.git`. Devuelve cuántos sacó. Fallar acá corta el review: sin esto no se lo lanza. Con `signal`, se interrumpe (tira su
+ * motivo) en cuanto se corta: un checkout enorme no se come el plazo del reviewer sin que nadie lo note. */
+export async function sanitizeCheckout(root: string, signal?: AbortSignal): Promise<number> {
  const base = await realpath(root); let removed = 0;
  const portable = (path: string) => path.split(sep).join("/");
  const walk = async (directory: string): Promise<void> => {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
+   signal?.throwIfAborted();
    if (directory === base && entry.name === ".git") continue;
    const path = join(directory, entry.name);
    if (entry.isDirectory()) { await walk(path); continue; }
@@ -85,8 +87,9 @@ export interface ReviewStageDeps {
  run: (input: ReadonlyReviewOptions) => Promise<ReadonlyReviewResult>; stderr: (line: string) => void;
 }
 /** La etapa `review`: lee lo que dejó `prepare` en `directory` (con las mismas comprobaciones de siempre: metadata, prompt y su hash), le saca al checkout lo que el reviewer no puede leer, aparta `.git`, corre al reviewer con lo que
- * queda de su plazo, devuelve `.git` cuando el proceso del SDK terminó y guarda `result.json`. Devuelve si el reviewer terminó bien. Nunca tira: si no termina, deja **una** línea en stderr con el motivo y los números
- * (nada del PR ni del modelo). Un plazo vencido (antes o durante el saneamiento) es `aborted` sin lanzar el SDK; una marca de inicio inválida es `sdk_error`, también sin lanzarlo. */
+ * queda de su plazo, devuelve `.git` cuando el proceso del SDK terminó (confirmado: si no se pudo confirmar, `.git` queda apartado y lo devuelve `finish`, ya con este proceso terminado) y guarda `result.json`. Devuelve si el reviewer
+ * terminó bien. Nunca tira: si no termina, deja **una** línea en stderr con el motivo y los números (nada del PR ni del modelo). Un plazo vencido (antes o durante el saneamiento, que se interrumpe) es `aborted` sin
+ * lanzar el SDK; una marca de inicio inválida es `sdk_error`, también sin lanzarlo. */
 export async function reviewStage(input: { directory: string; prRoot: string; env: NodeJS.ProcessEnv }, deps: ReviewStageDeps): Promise<boolean> {
  const { directory, prRoot, env } = input;
  let result: ReadonlyReviewResult | undefined, saved = false;
@@ -97,18 +100,33 @@ export async function reviewStage(input: { directory: string; prRoot: string; en
   if (createHash("sha256").update(material).digest("hex") !== metadata.materialHash) fail("Cambió el material preparado");
   const effort = env.REVIEW_EFFORT ?? "xhigh"; if (!["low", "medium", "high", "xhigh", "max"].includes(effort)) fail("Effort inválido");
   const deadline = reviewDeadline(env.REVIEW_STARTED_AT, deps.now());
+  const left = deadline === undefined ? 0 : deadline - deps.now();
   if (deadline === undefined) result = reviewFailure("sdk_error");
-  else if (deps.now() >= deadline) result = reviewFailure("aborted");
+  else if (left <= 0) result = reviewFailure("aborted");
   else {
-   // El reviewer lee el repo del PR y nada más: sin sensibles ni symlinks que salgan del checkout, y con el checkout como cwd.
-   await sanitizeCheckout(prRoot);
-   // Sin `.git` mientras corre el reviewer; vuelve en cuanto su proceso terminó, y `finish` lo vuelve a intentar si este paso murió antes.
-   await hideGit(prRoot);
+   // Un solo corte para todo lo que sigue (el saneamiento, apartar `.git` y el SDK): vence en el plazo, no en un tiempo que se cuente de nuevo en cada etapa.
+   const cutoff = deps.signal(left);
+   let hidden = false;
    try {
-    // El saneamiento también gastó tiempo: el SDK recibe, y se le anuncia, lo que realmente queda.
-    const remaining = deadline - deps.now();
-    result = remaining > 0 ? await deps.run({ material, cwd: prRoot, model: env.REVIEW_MODEL ?? "claude-opus-5-5", effort: effort === "low" || effort === "medium" || effort === "high" || effort === "max" ? effort : "xhigh", env, signal: deps.signal(remaining), remainingMs: remaining }) : reviewFailure("aborted");
-   } finally { await restoreGit(prRoot).catch(() => {}); }
+    // El reviewer lee el repo del PR y nada más: sin sensibles ni symlinks que salgan del checkout, y con el checkout como cwd.
+    await sanitizeCheckout(prRoot, cutoff);
+    // Sin `.git` mientras corre el reviewer; vuelve en cuanto su proceso terminó, y `finish` lo vuelve a intentar si este paso murió antes.
+    await hideGit(prRoot); hidden = true;
+   } catch (error) {
+    // El plazo venció recorriendo el checkout: aborted, sin lanzar el SDK. Cualquier otra falla es del runner y no guarda resultado.
+    if (!cutoff.aborted && deps.now() < deadline) throw error;
+    result = reviewFailure("aborted");
+   }
+   if (hidden) {
+    try {
+     // El saneamiento también gastó tiempo: el SDK recibe, y se le anuncia, lo que realmente queda. La señal es la misma: vence en el mismo plazo.
+     const remaining = deadline - deps.now();
+     result = remaining > 0 ? await deps.run({ material, cwd: prRoot, model: env.REVIEW_MODEL ?? "claude-opus-5-5", effort: effort === "low" || effort === "medium" || effort === "high" || effort === "max" ? effort : "xhigh", env, signal: cutoff, remainingMs: remaining }) : reviewFailure("aborted");
+    } finally {
+     // `.git` vuelve sólo si el proceso del SDK terminó de verdad (o nunca se lanzó). Si no se pudo confirmar, queda apartado: este proceso sale al terminar la etapa y `finish` lo devuelve después.
+     if (result?.sdkStopped) await restoreGit(prRoot).catch(() => {});
+    }
+   }
   }
   await privateJson(join(directory, "result.json"), result); saved = true;
  } catch { /* sin resultado guardado: la línea de abajo dice sdk_error */ }
@@ -172,7 +190,9 @@ async function main(): Promise<void> {
   if (env.GITHUB_OUTPUT) await appendFile(env.GITHUB_OUTPUT, `complete=${material.metadata.materialComplete}\n`);
  } else if (mode === "review") {
   // El plazo no es el de `signal`: lo arma la etapa a partir de la marca de inicio del job (`REVIEW_STARTED_AT`).
-  process.exitCode = await reviewStage({ directory, prRoot, env }, { now: Date.now, signal: (ms) => AbortSignal.timeout(ms), run: runReadonlyGhaReview, stderr: (line) => console.error(line) }) ? 0 : 1;
+  const ok = await reviewStage({ directory, prRoot, env }, { now: Date.now, signal: (ms) => AbortSignal.timeout(ms), run: runReadonlyGhaReview, stderr: (line) => console.error(line) });
+  // El paso termina acá y no espera a nada que el SDK haya dejado vivo: al salir se le cierra el stdin al reviewer, y `finish` devuelve `.git` si no se pudo confirmar antes que el proceso hubiera terminado.
+  process.exit(ok ? 0 : 1);
  } else if (mode === "finish") {
   // `finish` no usa el plazo del reviewer: corre con lo que el job deja después de él, y su lectura del PR no se cuelga más de 2 minutos.
   const receipt = await finishStage({ directory, trustedRoot, prRoot }, { readPull: () => client.json(`repos/${client.repo}/pulls/${inputs.pr}`, AbortSignal.timeout(FINISH_READ_MS)), git, stderr: (line) => console.error(line) });

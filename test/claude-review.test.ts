@@ -296,7 +296,7 @@ test("el runner dice por qué no terminó: un caso por motivo, sin salida y con 
 	];
 	for (const [name, events, reason] of cases) {
 		const result = await review(events);
-		assert.equal(result.conclusion, "failure", name); assert.equal(result.reason, reason, name); assert.equal(result.structuredOutput, "", name); assert.equal(result.maxTurns, MAX_REVIEW_TURNS, name);
+		assert.equal(result.conclusion, "failure", name); assert.equal(result.reason, reason, name); assert.equal(result.structuredOutput, "", name); assert.equal(result.maxTurns, MAX_REVIEW_TURNS, name); assert.equal(result.sdkStopped, true, name);
 	}
 	// Una excepción del SDK, al lanzarlo o a mitad del stream: sdk_error, y su texto no llega al resultado.
 	const thrown = await review([], { query: () => { throw new Error("SENTINEL-sync"); } });
@@ -357,17 +357,50 @@ test("un abort corta aunque la próxima lectura del SDK no responda: cierra el s
 	setTimeout(() => controller.abort(), 15);
 	const started = Date.now();
 	const result = await review([], { signal: controller.signal, exitWaitMs: 20, query: () => sdkStream([said("m1", reads("Read")), said("m1", { type: "text" }), said("m2")], "hang", log, () => new Promise(() => {})) });
-	assert.deepEqual([result.reason, result.turns], ["aborted", 2]);
+	assert.deepEqual([result.reason, result.turns, result.sdkStopped], ["aborted", 2, false]);
 	assert.deepEqual(log, ["close", "return"]); assert.ok(Date.now() - started < 3000, "no espera indefinidamente a un proceso que no termina");
 	// Un error al cerrar no tapa la causa ya detectada.
 	const stream = sdkStream([{ type: "result", subtype: "error_max_turns", is_error: true, num_turns: 80 }], "end");
 	stream.close = () => { throw new Error("SENTINEL-close"); }; stream.return = async () => { throw new Error("SENTINEL-return"); };
 	const closing = await review([], { query: () => stream });
-	assert.equal(closing.reason, "max_turns"); assert.ok(!JSON.stringify(closing).includes("SENTINEL"));
+	assert.equal(closing.reason, "max_turns"); assert.equal(closing.sdkStopped, false, "un return que falla no confirma nada"); assert.ok(!JSON.stringify(closing).includes("SENTINEL"));
 	// El runner no devuelve el control hasta que el proceso del SDK terminó.
 	let exited = false;
 	const waited = await review([], { query: () => sdkStream([PASS], "end", [], async () => { await delay(40); exited = true; }) });
-	assert.equal(waited.conclusion, "success"); assert.equal(exited, true);
+	assert.equal(waited.conclusion, "success"); assert.equal(exited, true); assert.equal(waited.sdkStopped, true);
+});
+
+test("el runner confirma que el SDK se detuvo sólo si el return() del iterador del bucle terminó bien dentro del tope; si no, sdkStopped es false", async () => {
+	const stopped = async (query: ReadonlyReviewQuery) => (await review([], { query, exitWaitMs: 40 })).sdkStopped;
+	const finished = { done: true as const, value: undefined };
+	// El bucle usa el iterador, y es el suyo el que se cierra (no un `return` suelto del stream).
+	const log: string[] = [];
+	const separate: ReturnType<ReadonlyReviewQuery> = { [Symbol.asyncIterator]: () => ({ next: async () => finished, return: async () => { log.push("iterator.return"); return finished; } }), close: () => { log.push("close"); } };
+	assert.equal(await stopped(() => separate), true); assert.deepEqual(log, ["close", "iterator.return"]);
+	// Sin `return`, con un `return` que falla o que no termina a tiempo: no se sabe.
+	assert.equal(await stopped(() => ({ [Symbol.asyncIterator]: () => ({ next: async () => finished }) })), false, "sin return");
+	assert.equal(await stopped(() => sdkStream([PASS], "end", [], async () => { throw new Error("SENTINEL-return"); })), false, "return que falla");
+	assert.equal(await stopped(() => sdkStream([PASS], "end", [], () => delay(400))), false, "return que tarda más que el tope");
+	assert.equal(await stopped(() => sdkStream([PASS], "end", [], () => delay(5))), true, "return que termina dentro del tope");
+	// Sin SDK lanzado no hay proceso que esperar.
+	assert.equal((await review([], { query: () => { throw new Error("SENTINEL-sync"); } })).sdkStopped, true);
+	assert.equal((await review([PASS], { signal: AbortSignal.abort() })).sdkStopped, true); assert.equal((await review([PASS], { material: "" })).sdkStopped, true);
+});
+
+test("un resultado que llegó a tiempo no se descarta porque el plazo venza mientras se cierra el SDK; uno cortado antes de terminar sí es aborted", async () => {
+	const controller = new AbortController();
+	const late = await review([], { signal: controller.signal, query: () => sdkStream([{ ...PASS, num_turns: 12 }], "end", [], async () => { controller.abort(); await delay(5); }) });
+	assert.deepEqual([late.conclusion, late.turns, "reason" in late, late.sdkStopped], ["success", 12, false, true]);
+	const cutBefore = new AbortController(); setTimeout(() => cutBefore.abort(), 10);
+	const early = await review([], { signal: cutBefore.signal, query: () => sdkStream([said("m1")], "hang") });
+	assert.equal(early.reason, "aborted");
+});
+
+test("el prompt anuncia el tiempo que queda redondeado hacia abajo, con segundos por debajo del minuto, y nada si no se sabe", () => {
+	const announced = (ms?: number) => reviewSystemPrompt(ms).split("\n").find((line) => line.startsWith("Límites:"))!.split(", y lo que ocurra primero")[0]!;
+	const turns = `Límites: tenés como máximo ${MAX_REVIEW_TURNS} turnos`;
+	for (const [ms, expected] of [[13 * 60_000 + 30_000, " y unos 13 minutos en total"], [60_000, " y unos 1 minuto en total"], [119_999, " y unos 1 minuto en total"], [59_999, " y unos 59 segundos en total"], [5_000, " y unos 5 segundos en total"],
+		[1_000, " y unos 1 segundo en total"], [999, " y menos de un segundo en total"], [1, " y menos de un segundo en total"], [undefined, ""], [0, ""], [-5, ""], [Number.NaN, ""]] as const) assert.equal(announced(ms), turns + expected, String(ms));
 });
 
 test("el stderr del SDK sigue descartado y el resultado no lleva texto del modelo", async () => {
@@ -416,7 +449,7 @@ test("el prompt dice el tope de turnos, el tiempo que queda y cómo trabajar; un
 	assert.deepEqual(captured?.tools, ["Read", "Grep", "Glob"]); assert.equal(captured?.effort, "xhigh"); assert.deepEqual(captured?.outputFormat, { type: "json_schema", schema: { ...ModelReviewSchema } });
 	// El cableado, no la duración real: con un SDK que completa después de más de 30 turnos, el reviewer termina.
 	assert.deepEqual([result.conclusion, result.turns, result.maxTurns], ["success", 46, 80]); assert.ok(!("reason" in result));
-	assert.ok(!reviewSystemPrompt().includes("minutos"), "sin tiempo conocido, el prompt sólo habla de turnos"); assert.ok(reviewSystemPrompt(5_000).includes("1 minuto en total"));
+	assert.ok(!reviewSystemPrompt().includes(" en total"), "sin tiempo conocido, el prompt sólo habla de turnos");
 });
 
 test("el motivo del contrato: recibo viejo válido, motivos y conteos en la lista cerrada, y lo que el host no acepta de la salida", () => {
@@ -444,10 +477,20 @@ test("el motivo del contrato: recibo viejo válido, motivos y conteos en la list
 	const rejected = (output: string) => buildReviewArtifact(metadata(), output, "success");
 	for (const output of ["", "{broken", JSON.stringify({ verdict: "pass" }), JSON.stringify({ verdict: "findings", findings: [] }), JSON.stringify({ verdict: "pass", findings: [finding(), { ...finding(), message: "Otro con el mismo id" }] }), JSON.stringify({ verdict: "pass", findings: [{ ...finding(), path: "../x" }] })]) {
 		const receipt = rejected(output); assert.deepEqual([receipt.state, receipt.reason], ["incomplete", "schema"], output);
+		// Lo que el host rechaza no se publica: ni los hallazgos ni su texto.
+		assert.deepEqual(receipt.findings, [], output); assert.ok(!JSON.stringify(receipt).includes(finding().message), output);
 	}
 	const unknown = rejected(JSON.stringify({ verdict: "unknown", findings: [] }));
 	assert.deepEqual([unknown.state, unknown.verdict, unknown.reason], ["incomplete", "unknown", "unknown_verdict"]);
 	assert.equal(Value.Check(GhaReviewArtifactSchema, unknown), true);
+	// Un `unknown` con hallazgos tampoco los publica, y un review que no terminó tampoco publica lo que dijo el modelo.
+	const unknownWithFindings = rejected(JSON.stringify({ verdict: "unknown", findings: [finding()] }));
+	assert.deepEqual([unknownWithFindings.reason, unknownWithFindings.findings], ["unknown_verdict", []]);
+	const notFinished = buildReviewArtifact(metadata(), JSON.stringify({ verdict: "findings", findings: [finding()] }), "failure", { reason: "aborted" });
+	assert.deepEqual([notFinished.state, notFinished.reason, notFinished.findings], ["error", "aborted", []]);
+	// El que el host acepta sí publica sus hallazgos, deduplicados.
+	const accepted = rejected(JSON.stringify({ verdict: "findings", findings: [finding(), finding(), finding("F2")] }));
+	assert.deepEqual([accepted.state, accepted.verdict, accepted.findings.map((item) => item.id)], ["complete", "findings", ["F1", "F2"]]);
 	// La línea del log: un código y números.
 	assert.equal(reviewLine("Reviewer sin resultado", { reason: "max_turns", turns: 80, maxTurns: 80, durationSeconds: 612 }), "Reviewer sin resultado: max_turns (80 de 80 turnos, 612 s)");
 	assert.equal(reviewLine("X", { reason: "max_turns", turns: 81, maxTurns: 80 }), "X: max_turns (80 de 80 turnos)", "con max_turns manda el tope");
@@ -462,7 +505,7 @@ test("el motivo del contrato: recibo viejo válido, motivos y conteos en la list
 // La etapa `review` y `finish` sobre archivos privados de verdad, con el reloj, la señal, el runner, GitHub y Git inyectados.
 const START = Date.UTC(2026, 0, 1);
 const MARK = String(START / 1000);
-const PASSED: ReadonlyReviewResult = { conclusion: "success", structuredOutput: JSON.stringify({ verdict: "pass", findings: [] }), toolsObserved: 0, usage: null, turns: 41, maxTurns: 80, durationSeconds: 300 };
+const PASSED: ReadonlyReviewResult = { conclusion: "success", structuredOutput: JSON.stringify({ verdict: "pass", findings: [] }), toolsObserved: 0, usage: null, turns: 41, maxTurns: 80, durationSeconds: 300, sdkStopped: true };
 async function stageFixture(t: TestContext, complete = true) {
 	const root = await realpath(await mkdtemp(join(tmpdir(), "omi-review-stage-"))); t.after(() => rm(root, { recursive: true, force: true }));
 	const directory = join(root, "private"), prRoot = join(root, ".omi-review-pr"), material = "Diff completo fixture";
@@ -511,7 +554,7 @@ test("review: descuenta del plazo lo que gastó la preparación, aparta .git mie
 	} });
 	assert.equal(await reviewStage({ directory: f.directory, prRoot: f.prRoot, env: { REVIEW_STARTED_AT: MARK } }, deps), true);
 	const remaining = runs[0]!.remainingMs!;
-	assert.ok(remaining > 0 && remaining < min(13), `descuenta la preparación: ${remaining}`); assert.deepEqual(signals, [remaining], "la señal y el tiempo anunciado son los mismos");
+	assert.ok(remaining > 0 && remaining < min(13), `descuenta la preparación: ${remaining}`); assert.deepEqual(signals, [remaining + 30_000], "una sola señal, creada antes del saneamiento: vence en el mismo plazo que anuncia el prompt");
 	assert.equal(runs[0]!.cwd, f.prRoot); assert.equal(runs[0]!.material, "Diff completo fixture");
 	assert.deepEqual(during, { git: false, hidden: true }, "sin .git adentro mientras corre");
 	assert.equal(gitAtExit, false, ".git sigue apartado hasta que el proceso del SDK terminó");
@@ -551,7 +594,8 @@ test("review: si el reviewer no termina deja UNA línea con el motivo y los núm
 	assert.deepEqual(await saved(f, "result.json"), JSON.parse(JSON.stringify(exhausted))); assert.equal(await exists(join(f.prRoot, ".git")), true);
 	const b = stageDeps({ run: async () => { throw new Error("SENTINEL-secreto"); } });
 	assert.equal(await reviewStage(input, b.deps), false);
-	assert.deepEqual(b.lines, ["Reviewer sin resultado: sdk_error"]); assert.equal(await exists(join(f.prRoot, ".git")), true, ".git vuelve aunque el runner tire");
+	assert.deepEqual(b.lines, ["Reviewer sin resultado: sdk_error"]); assert.equal(await exists(join(f.prRoot, ".git")), false, "un runner que tira no confirma que el SDK se detuvo: .git queda apartado");
+	await restoreGit(f.prRoot); assert.equal(await exists(join(f.prRoot, ".git")), true, "y finish lo devuelve");
 	// Antes de guardar un resultado: una sola línea sdk_error y nada guardado. Tampoco se lanza el SDK.
 	const g = await stageFixture(t); await rm(join(g.directory, "metadata.json"));
 	const c = stageDeps(); assert.equal(await reviewStage({ directory: g.directory, prRoot: g.prRoot, env }, c.deps), false);
@@ -559,6 +603,56 @@ test("review: si el reviewer no termina deja UNA línea con el motivo y los núm
 	const h = await stageFixture(t); await writeFile(join(h.directory, "prompt.json"), "otro material");
 	const d = stageDeps(); assert.equal(await reviewStage({ directory: h.directory, prRoot: h.prRoot, env }, d.deps), false);
 	assert.deepEqual([d.lines, d.runs.length], [["Reviewer sin resultado: sdk_error"], 0]);
+});
+
+test("review: después de un aborto espera, con tope, a que el proceso del SDK termine antes de devolver .git; si no lo confirma, .git queda apartado y lo devuelve finish", async (t) => {
+	/** Un review que se aborta a los 15 ms de lanzar el SDK, cuyo `return()` hace `returning` y al que el runner le espera `exitWaitMs`. */
+	const aborted = async (f: Fixture, query: ReadonlyReviewQuery, exitWaitMs: number) => {
+		const controller = new AbortController();
+		const stage = stageDeps({ signal: () => controller.signal, run: (input) => { setTimeout(() => controller.abort(), 15); return runReadonlyGhaReview({ ...input, exitWaitMs, query }); } });
+		return { ok: await reviewStage({ directory: f.directory, prRoot: f.prRoot, env: { REVIEW_STARTED_AT: MARK } }, stage.deps), lines: stage.lines };
+	};
+	const events = [said("m1", reads("Read"))];
+	// El proceso termina con demora pero dentro del tope: .git sigue apartado hasta entonces y vuelve después.
+	const slow = await stageFixture(t); let atExit: { git: boolean; hidden: boolean } | undefined;
+	const first = await aborted(slow, () => sdkStream(events, "hang", [], async () => { await delay(60); atExit = { git: await exists(join(slow.prRoot, ".git")), hidden: await exists(hiddenGit(slow.prRoot)) }; }), 2000);
+	assert.equal(first.ok, false); assert.match(first.lines[0]!, /^Reviewer sin resultado: aborted \(1 de 80 turnos, \d+ s\)$/);
+	assert.deepEqual(atExit, { git: false, hidden: true }, ".git sigue apartado hasta que el proceso terminó");
+	assert.equal(await exists(join(slow.prRoot, ".git")), true, "y vuelve cuando lo confirmó"); assert.equal(await exists(hiddenGit(slow.prRoot)), false);
+	assert.equal((await saved(slow, "result.json")).sdkStopped, true);
+	// El proceso no termina dentro del tope (o el SDK no ofrece cómo esperarlo): no se confirma, .git sigue apartado y lo devuelve `finish`.
+	const noReturn: ReadonlyReviewQuery = () => ({ [Symbol.asyncIterator]: () => ({ next: () => new Promise<never>(() => {}) }), close: () => {} });
+	for (const [name, query] of [["return que no termina", () => sdkStream(events, "hang", [], () => new Promise(() => {}))], ["sin return", noReturn], ["return que falla", () => sdkStream(events, "hang", [], async () => { throw new Error("SENTINEL-return"); })]] as const) {
+		const stuck = await stageFixture(t), second = await aborted(stuck, query, 25);
+		assert.equal(second.ok, false, name); assert.equal(second.lines.length, 1, name); assert.match(second.lines[0]!, /^Reviewer sin resultado: aborted/, name);
+		assert.equal(await exists(join(stuck.prRoot, ".git")), false, `${name}: sin confirmar, .git sigue apartado`); assert.equal(await exists(hiddenGit(stuck.prRoot)), true, name);
+		const result = await saved(stuck, "result.json"); assert.deepEqual([result.reason, result.sdkStopped], ["aborted", false], name);
+		const { deps } = finishDeps(stuck), receipt = await finish(stuck, deps);
+		assert.deepEqual([receipt.state, receipt.reason], ["error", "aborted"], name); assert.equal(await exists(join(stuck.prRoot, ".git")), true, `${name}: finish lo devuelve`); assert.equal(await exists(hiddenGit(stuck.prRoot)), false, name);
+	}
+});
+
+test("review: el saneamiento del checkout se interrumpe cuando vence el plazo: aborted, sin apartar .git ni lanzar el SDK; una falla que no es del plazo no guarda resultado", async (t) => {
+	const f = await stageFixture(t), env = { REVIEW_STARTED_AT: MARK };
+	const cut = stageDeps({ signal: () => AbortSignal.abort() });
+	assert.equal(await reviewStage({ directory: f.directory, prRoot: f.prRoot, env }, cut.deps), false);
+	assert.deepEqual([cut.lines, cut.runs.length], [["Reviewer sin resultado: aborted"], 0]);
+	assert.equal((await saved(f, "result.json")).reason, "aborted"); assert.equal(await exists(join(f.prRoot, ".git")), true); assert.equal(await exists(hiddenGit(f.prRoot)), false, "no llegó a apartar .git");
+	// Sin ser del plazo (el checkout no existe), no es un aborto: una sola línea sdk_error y nada guardado.
+	const g = await stageFixture(t), broken = stageDeps();
+	assert.equal(await reviewStage({ directory: g.directory, prRoot: join(g.root, "no-existe"), env }, broken.deps), false);
+	assert.deepEqual([broken.lines, broken.runs.length, await exists(join(g.directory, "result.json"))], [["Reviewer sin resultado: sdk_error"], 0, false]);
+});
+
+test("sanitizeCheckout se interrumpe con la señal: mira en cada entrada, tira su motivo y no sigue recorriendo", async (t) => {
+	const { checkout } = await checkoutFixture(t), exists = (path: string) => lstat(join(checkout, path)).then(() => true, () => false);
+	await assert.rejects(sanitizeCheckout(checkout, AbortSignal.abort()), { name: "AbortError" });
+	for (const kept of [".env", "config/id_rsa", "link-out.txt"]) assert.equal(await exists(kept), true, `${kept}: con la señal ya vencida no se toca nada`);
+	let checks = 0;
+	const signal = { throwIfAborted() { if (++checks > 2) throw Object.assign(new Error("plazo"), { name: "AbortError" }); } } as AbortSignal;
+	await assert.rejects(sanitizeCheckout(checkout, signal), { name: "AbortError" }); assert.equal(checks, 3, "se corta en la primera entrada que ve el corte");
+	assert.equal(await sanitizeCheckout(checkout, new AbortController().signal) > 0, true, "sin corte recorre todo");
+	for (const gone of [".env", "config/id_rsa", "link-out.txt"]) assert.equal(await exists(gone), false, gone);
 });
 
 test("finish: el recibo lleva el motivo y los conteos de review, y distingue resultado faltante, material incompleto y revalidación fallida", async (t) => {

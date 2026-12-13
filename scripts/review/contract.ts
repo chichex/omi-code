@@ -69,7 +69,7 @@ function diagnosed(value: unknown): ReviewDiagnostics {
 /** El reviewer sólo controla verdict/findings; nunca SHA, run/attempt, repo ni estado de ejecución. `diagnostics` también viene del host: `turns`, `maxTurns` y `durationSeconds` se publican siempre
  * que se conozcan (el reviewer corrió: con el material incompleto no). `reason` sólo si el review no acredita: el que informa el host cuando `conclusion` no es `success`, o el que decide acá cuando el
  * reviewer terminó pero su salida no vale (`schema`: no cumple el schema, trae hallazgos que el host rechaza o un `findings` sin hallazgos; `unknown_verdict`: dijo `unknown`). Con el material
- * incompleto no hay motivo: el reviewer ni corrió. */
+ * incompleto no hay motivo: el reviewer ni corrió. Un recibo que no acredita lleva `findings: []`: nada de lo que dijo el modelo se publica si el host no lo aceptó entero. */
 export function buildReviewArtifact(metadata: unknown, output: unknown, conclusion: string, diagnostics?: unknown): GhaReviewArtifact {
 	if (!Value.Check(ReviewMetadataSchema, metadata)) throw new Error("Metadata host de review incompleta");
 	const receipt: GhaReviewArtifact = { version: 1, contract: "omi-review-v1", ...structuredClone(metadata), state: !metadata.materialComplete || conclusion === "success" ? "incomplete" : "error", verdict: "unknown", findings: [] };
@@ -89,11 +89,13 @@ export function buildReviewArtifact(metadata: unknown, output: unknown, conclusi
 		if (typeof output !== "string" || Buffer.byteLength(output) > MAX_REVIEW_ARTIFACT_BYTES) return reject("schema");
 		const raw: unknown = JSON.parse(output);
 		if (!Value.Check(ModelReviewSchema, raw)) return reject("schema");
-		const normalized = uniqueReviewFindings(raw.findings); receipt.findings = normalized.findings;
 		// Sin `success` o sin material completo no se acredita nada; el motivo es el del host (o ninguno).
 		if (conclusion !== "success" || !metadata.materialComplete) return reject("schema");
+		const normalized = uniqueReviewFindings(raw.findings);
 		if (!normalized.valid || raw.verdict === "findings" && !raw.findings.length) return reject("schema");
 		if (raw.verdict === "unknown") return reject("unknown_verdict");
+		// Los hallazgos se asignan recién acá, con todo validado: un recibo que no acredita no publica texto del modelo que el host rechazó.
+		receipt.findings = normalized.findings;
 		receipt.state = "complete"; receipt.verdict = receipt.findings.length ? "findings" : "pass"; return receipt;
 	} catch { return reject("schema"); }
 }

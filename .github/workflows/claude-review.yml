@@ -328,7 +328,8 @@ jobs:
       # lee el repo del PR con Read, Grep y Glob, y nada más: sin Bash, sin red, sin MCP ni settings del
       # PR (`settingSources: []`). Antes de correr, el script saca del checkout `.omi-review-pr` los
       # archivos sensibles y los symlinks que salen de él y aparta `.git` mientras el reviewer corre
-      # (lo devuelve cuando el proceso del SDK terminó, y el paso `finish` lo vuelve a intentar);
+      # (lo devuelve cuando confirma que el proceso del SDK terminó; si no lo confirma en 5 s, lo
+      # devuelve el paso `finish`, ya con este proceso terminado);
       # el checkout no guarda credenciales (`persist-credentials: false`) y `canUseTool` rechaza
       # cualquier ruta de afuera, sensible o .git, también en los patrones.
       #
