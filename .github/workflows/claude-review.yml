@@ -286,8 +286,16 @@ jobs:
     steps:
       # GitHub no ofrece el contexto `runner` en el env del job: ahí invalida el
       # archivo entero y cada push deja un run fallido. RUNNER_TEMP sí existe acá.
-      - name: Directorio privado del review
-        run: echo "REVIEW_DIRECTORY=$RUNNER_TEMP/omi-review-v1" >> "$GITHUB_ENV"
+      #
+      # Este es el primer paso del job: deja además la marca de inicio (segundos desde la
+      # época, del reloj del runner, nunca del PR). El reviewer tiene 17 de los 20 minutos
+      # del job contados desde acá, no desde que arranca el SDK: los checkouts, `npm ci` y
+      # `prepare` también gastan tiempo del job. Lo que sobra alcanza para devolver `.git`,
+      # revalidar el PR y subir el recibo. Sin la marca, `review` no lanza el SDK.
+      - name: Directorio privado y marca de inicio del review
+        run: |
+          echo "REVIEW_DIRECTORY=$RUNNER_TEMP/omi-review-v1" >> "$GITHUB_ENV"
+          echo "REVIEW_STARTED_AT=$(date -u +%s)" >> "$GITHUB_ENV"
       # Producer/imports/lockfile proceden del workflow autorizado, NO del PR.
       - uses: actions/checkout@v4
         with:
@@ -320,8 +328,14 @@ jobs:
       # lee el repo del PR con Read, Grep y Glob, y nada más: sin Bash, sin red, sin MCP ni settings del
       # PR (`settingSources: []`). Antes de correr, el script saca del checkout `.omi-review-pr` los
       # archivos sensibles y los symlinks que salen de él y aparta `.git` mientras el reviewer corre
-      # (el paso `finish` lo devuelve); el checkout no guarda credenciales (`persist-credentials: false`)
-      # y `canUseTool` rechaza cualquier ruta de afuera, sensible o .git, también en los patrones.
+      # (lo devuelve cuando el proceso del SDK terminó, y el paso `finish` lo vuelve a intentar);
+      # el checkout no guarda credenciales (`persist-credentials: false`) y `canUseTool` rechaza
+      # cualquier ruta de afuera, sensible o .git, también en los patrones.
+      #
+      # Tiene hasta 80 turnos y hasta 17 minutos desde la marca de inicio (REVIEW_STARTED_AT); lo que
+      # ocurra primero lo corta. Si no termina, deja en el log UNA línea con el motivo, los turnos y
+      # los segundos («Reviewer sin resultado: max_turns (80 de 80 turnos, 612 s)») y sale con 1: el paso
+      # `finish` corre igual (`always()`) y el recibo `review.json` lleva el mismo motivo.
       - name: Reviewer aislado · diff fijo y lectura del checkout del PR
         if: steps.prepare.outputs.complete == 'true'
         env:

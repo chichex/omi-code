@@ -253,7 +253,7 @@ step es el de la Fase 2. Un `pr` sólo con lentes de workflow abre rondas igual.
    4. **Baja y valida el artefacto**: `contract` en `omi-review-v1`; el `pr`, el `headSha`, la `correlationId`, el repo y el run esperados; y `state` en `complete`. Cualquier otra
       cosa lo deja sin resultado, con el motivo. El artefacto se baja **aunque el run termine en rojo**: el workflow lo sube siempre y termina en `failure` con cualquier `state` que no
       sea `complete` (un diff con un binario o un archivo sensible, más de 300 KB, un veredicto `unknown`). Un run que no termina en `success` nunca da resultado, y el motivo dice
-      qué pasó: «el run terminó en failure: el review no terminó (state: incomplete)». Sin artefacto, el motivo es el del run: «el run terminó en failure». Si el `workflowSha` no es la base fijada del flujo (el workflow sale de la rama default, que pudo avanzar), el comentario de la
+      qué pasó: «el run terminó en failure: el review no terminó (state: incomplete)». Un artefacto con `reason` (ver *El reviewer no terminó: el motivo* abajo) lo dice con un texto fijo: «el run terminó en failure: el reviewer agotó los turnos (80 de 80)». Sin artefacto, el motivo es el del run: «el run terminó en failure». Si el `workflowSha` no es la base fijada del flujo (el workflow sale de la rama default, que pudo avanzar), el comentario de la
       ronda lo dice en una nota, pero el resultado vale.
    5. **Pasa los hallazgos al formato de OMI**, con el lente como fuente (`claude_review`): la misma severidad, `message` es el texto y `path` y `line` dicen dónde. Se
       suman a los de los lentes de OMI **antes del verificador**, que los junta, revisa y descarta como los demás, y abren ronda igual: con 0 hallazgos de OMI y 1 de Claude
@@ -266,6 +266,43 @@ step es el de la Fase 2. Un `pr` sólo con lentes de workflow abre rondas igual.
    `..` ni `.git`, tampoco dentro de una llave (`{/etc,src}/*`, `{.git,src}/**`) ni armados al concatenar (`.{.,x}/*`). Antes de correr, el workflow saca del checkout los archivos
    sensibles y los symlinks que apuntan afuera, y aparta `.git` a un lado del checkout mientras el reviewer corre (lo devuelve al terminar, y `finish` lo vuelve a intentar si el
    paso murió antes), así una búsqueda recursiva ni lo ve; el checkout no guarda credenciales (`persist-credentials: false`). El modo de siempre (`gh workflow run claude-review.yml -f pr=N`) no cambia: publica sus comentarios como antes.
+
+   **El reviewer: turnos, tiempo y prioridad del diff (#179).** El reviewer tiene como máximo **80 turnos** (`MAX_REVIEW_TURNS` en `scripts/review-runner.ts`: el tope del SDK y lo que dice su prompt) y **17 minutos contados desde el primer paso del job**, que deja la
+   marca de inicio (`REVIEW_STARTED_AT`, segundos desde la época, del reloj del runner): el checkout, `npm ci` y `prepare` también gastan tiempo, así que **80 turnos son un máximo, no una garantía**, y el tiempo puede cortar antes con `aborted`. Los 17 minutos dejan unos 3 de los 20 del
+   job (`timeout-minutes`) para devolver `.git`, revalidar el PR y subir el recibo; OMI espera 25. El plazo es `min(marca + 17 min, ahora + 17 min)`: una marca en el futuro no lo estira, y una marca que falta o no es válida (fuera de Actions hay que dar `REVIEW_STARTED_AT`)
+   no lanza el SDK: sale `sdk_error`. Si el plazo ya venció al llegar al paso, o vence mientras se saneaba el checkout, sale `aborted` sin lanzar el SDK. El prompt le dice al reviewer el tope de turnos y cuánto tiempo le queda de verdad al arrancar, y le pide que
+   **revise primero todo el diff**, que lea el repo sólo para una duda concreta que pueda cambiar el resultado (en un PR grande, pocas lecturas y acotadas), que responda con el schema apenas termine y que deje el último turno para eso; si no cubrió todo el diff, `verdict: unknown`.
+   No recorta el diff ni cambia el esfuerzo, las tools o los permisos.
+
+   **El reviewer no terminó: el motivo (#179).** Cuando no acredita, el log del paso y el artefacto dicen por qué, sin texto del PR ni del modelo: un código de una lista cerrada y números. `review.json` suma campos opcionales (un artefacto de antes sigue valiendo):
+   `reason` (sólo si el review no acredita), `turns` (los turnos que usó, siempre que se conozca, también si terminó bien), `maxTurns` (el tope con el que corrió) y `durationSeconds` (cuánto tardó el SDK). `turns` sale del `num_turns` del SDK o, si no viene, de
+   los `message.id` distintos que se vieron; sin ninguno de los dos no se publica. Si dos cosas fallan a la vez manda la más grave: `undeclared_tool`, `tool_denied`, `aborted`, `max_turns`, `incomplete_stop`, `schema`.
+
+   | `reason` | Qué pasó | OMI lo muestra como |
+   | --- | --- | --- |
+   | `max_turns` | el SDK terminó con `error_max_turns` | el reviewer agotó los turnos (80 de 80) |
+   | `undeclared_tool` | el `init` del SDK declaró una tool fuera de Read, Grep y Glob | el reviewer declaró una tool que no tiene permitida |
+   | `tool_denied` | el modelo usó una tool fuera de esa lista | el reviewer intentó usar una tool que no tiene permitida |
+   | `incomplete_stop` | el resultado se cortó (`max_tokens`, un `terminal_reason` que no es `completed`) | el reviewer se cortó antes de terminar su respuesta |
+   | `schema` | una salida que no cumple el schema, los reintentos de salida estructurada agotados, o hallazgos que el host rechaza | el reviewer no entregó una respuesta válida |
+   | `aborted` | el plazo de 17 minutos o una cancelación | el reviewer se cortó por el tiempo o por una cancelación |
+   | `sdk_error` | `error_during_execution`, un subtipo desconocido, una excepción, un stream sin resultado, o un `result.json` ausente, ilegible o inválido | el reviewer falló por un error del SDK o del runner |
+   | `unknown_verdict` | el reviewer terminó bien pero dijo `unknown` | el reviewer terminó sin dar un veredicto: dijo unknown |
+   | `revalidation` | el reviewer terminó bien pero el PR, su HEAD, su base o un checkout ya no son los de la metadata | el PR cambió mientras se revisaba o no se pudo revalidar al cerrar: el review no se acredita |
+
+   Una lectura que la política deniega (una ruta de afuera del checkout, un archivo sensible, `.git`) queda bloqueada pero no es una falla: el modelo sigue y un resultado válido se acredita. Con el material incompleto (`prepare` no lo dejó revisar) el reviewer ni corre: el recibo
+   queda `incomplete` sin `reason`. En OMI, `N de M` aparece cuando se sabe el tope y `N` no lo supera; con `max_turns` el tope manda aunque el SDK haya contado un turno de más; sin tope, `(N turnos)`; sin `N`, sin sufijo. Ejemplos:
+
+   - Log del paso `review` (una sola línea, a stderr, antes de salir con 1): `Reviewer sin resultado: max_turns (80 de 80 turnos, 612 s)`. Sin tope, `(12 turnos, 612 s)`; sin números, sin paréntesis. Un error antes de guardar el resultado deja `Reviewer sin resultado: sdk_error`.
+   - Log del paso `finish`, cuando el recibo no acredita y tiene motivo: `Recibo sin acreditar: unknown_verdict (41 de 80 turnos, 300 s)`.
+   - Comentario de la ronda, en «Lentes sin resultado»: `` `claude_review`: el run terminó en failure: el reviewer agotó los turnos (80 de 80) ``.
+
+   **Recalibrar los 80 turnos y los 17 minutos.** Los números salen del log y del artefacto, no de leer a mano los logs de Actions: `turns` y `durationSeconds` de cada run (también de los que terminan bien) dicen cuántos turnos y cuánto tiempo usó un review real, y `max_turns` o `aborted`
+   con sus números dicen cuál de los dos topes cortó primero. Con eso se decide, en un cambio posterior, si hace falta más tiempo, más turnos o acotar más el trabajo.
+
+   **Validación después del merge.** El workflow sale de `main`: el flujo que mergea este cambio todavía corre con el reviewer de antes. En la primera ronda del flujo siguiente, mirar el comentario: `claude_review` tiene que figurar con resultado o en «Lentes sin resultado» con un motivo concreto. Con un diff revisable
+   comparable al #178 (36 archivos), confirmar además que el job entrega `pass` o hallazgos dentro de los 20 minutos y que OMI los incorpora dentro de sus 25. Si queda sin resultado, contrastar el log, `review.json` y el comentario (tienen que decir la misma causa) y registrar la duración y los turnos. Un motivo concreto valida el
+   diagnóstico, no que un PR grande se revise: eso se mide con esos primeros runs.
 
    **Indicaciones de la persona (#158).** El pedido de cada lente, y el del verificador, no es sólo el issue: después de él trae lo que la
    persona indicó, en una sección «Indicaciones de la persona (mandan sobre el issue si lo contradicen)». Entran **todas las que ya se

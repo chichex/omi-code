@@ -20,7 +20,19 @@ export const ModelReviewSchema = Type.Object({ verdict: Type.Enum(["pass", "find
 export const ReviewMetadataSchema = Type.Object({ repo: Repo, pr: id, headSha: sha, baseSha: sha, diffBaseSha: sha, workflowSha: sha,
 	materialHash: Type.String({ pattern: "^[a-f0-9]{64}$" }), materialComplete: Type.Boolean(), fileCount: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
 	correlationId: Correlation, runId: id, runAttempt: id }, closed);
-export const GhaReviewArtifactSchema = Type.Object({ version: Type.Literal(1), contract: Type.Literal("omi-review-v1"), ...ReviewMetadataSchema.properties, state: Type.Enum(["complete", "incomplete", "error"]), verdict: Type.Enum(["pass", "findings", "unknown"]), findings: Type.Array(ReviewFindingSchema, { maxItems: 1000 }) }, closed);
+/** Por qué un review no terminó, de una lista cerrada: sin texto del PR ni del modelo, así el artefacto lo lee OMI sin traer nada de afuera. Ej.: `max_turns`, el reviewer agotó los turnos.
+ * `undeclared_tool` (el SDK declaró una tool fuera de la lista) y `tool_denied` (el modelo usó una) no acreditan nunca; `incomplete_stop`, un corte antes de responder; `schema`, una respuesta que
+ * el host no acepta (la del SDK o sus hallazgos); `aborted`, el tiempo o una cancelación; `sdk_error`, una falla del SDK o del runner sin resultado; `unknown_verdict`, un review que terminó
+ * bien pero dijo `unknown`; `revalidation`, un review que terminó bien pero el PR ya no es el mismo al cerrar. */
+const ReviewReasonSchema = Type.Enum(["max_turns", "undeclared_tool", "tool_denied", "incomplete_stop", "schema", "aborted", "sdk_error", "unknown_verdict", "revalidation"]);
+export type ReviewReason = Static<typeof ReviewReasonSchema>;
+export const REVIEW_REASONS: readonly ReviewReason[] = ReviewReasonSchema.enum;
+const counter = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
+/** Lo que se sabe de cómo corrió el reviewer, todo opcional (un artefacto de antes no lo trae): `reason`, sólo si no terminó; `turns`, los turnos que usó, siempre que se conozca; `maxTurns`, el tope
+ * que tenía; `durationSeconds`, cuánto tardó el SDK. Son números y un código de la lista: nunca texto libre. */
+export const ReviewDiagnosticsSchema = Type.Object({ reason: Type.Optional(ReviewReasonSchema), turns: Type.Optional(counter), maxTurns: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })), durationSeconds: Type.Optional(counter) }, closed);
+export type ReviewDiagnostics = Static<typeof ReviewDiagnosticsSchema>;
+export const GhaReviewArtifactSchema = Type.Object({ version: Type.Literal(1), contract: Type.Literal("omi-review-v1"), ...ReviewMetadataSchema.properties, state: Type.Enum(["complete", "incomplete", "error"]), verdict: Type.Enum(["pass", "findings", "unknown"]), findings: Type.Array(ReviewFindingSchema, { maxItems: 1000 }), ...ReviewDiagnosticsSchema.properties }, closed);
 export type GhaReviewArtifact = Static<typeof GhaReviewArtifactSchema>;
 // `sha` es el nombre que le da el contrato de #133 al HEAD exacto del PR que OMI Flow pasa a este workflow (junto con `correlation_id`).
 const InputsSchema = Type.Object({ pr: Type.String({ pattern: "^[1-9][0-9]*$", maxLength: 16 }), sha: Type.Optional(Type.String({ maxLength: 64 })), correlation_id: Type.Optional(Type.String({ maxLength: 128 })),
@@ -43,16 +55,54 @@ export function uniqueReviewFindings(findings: Static<typeof ReviewFindingSchema
 	}
 	return { valid: true, findings: [...unique.values()] };
 }
-/** El reviewer sólo controla verdict/findings; nunca SHA, run/attempt, repo ni estado de ejecución. */
-export function buildReviewArtifact(metadata: unknown, output: unknown, conclusion: string): GhaReviewArtifact {
+/** Los diagnósticos que trae el host (no el modelo), campo por campo: lo que no es de la forma del contrato se descarta, sin tirar el resto. */
+function diagnosed(value: unknown): ReviewDiagnostics {
+	const out: ReviewDiagnostics = {};
+	if (!value || typeof value !== "object") return out;
+	const { reason, turns, maxTurns, durationSeconds } = value as Record<string, unknown>;
+	if (Value.Check(ReviewReasonSchema, reason)) out.reason = reason;
+	if (Value.Check(counter, turns)) out.turns = turns;
+	if (Value.Check(counter, maxTurns) && maxTurns > 0) out.maxTurns = maxTurns;
+	if (Value.Check(counter, durationSeconds)) out.durationSeconds = durationSeconds;
+	return out;
+}
+/** El reviewer sólo controla verdict/findings; nunca SHA, run/attempt, repo ni estado de ejecución. `diagnostics` también viene del host: `turns`, `maxTurns` y `durationSeconds` se publican siempre
+ * que se conozcan (el reviewer corrió: con el material incompleto no). `reason` sólo si el review no acredita: el que informa el host cuando `conclusion` no es `success`, o el que decide acá cuando el
+ * reviewer terminó pero su salida no vale (`schema`: no cumple el schema, trae hallazgos que el host rechaza o un `findings` sin hallazgos; `unknown_verdict`: dijo `unknown`). Con el material
+ * incompleto no hay motivo: el reviewer ni corrió. */
+export function buildReviewArtifact(metadata: unknown, output: unknown, conclusion: string, diagnostics?: unknown): GhaReviewArtifact {
 	if (!Value.Check(ReviewMetadataSchema, metadata)) throw new Error("Metadata host de review incompleta");
 	const receipt: GhaReviewArtifact = { version: 1, contract: "omi-review-v1", ...structuredClone(metadata), state: !metadata.materialComplete || conclusion === "success" ? "incomplete" : "error", verdict: "unknown", findings: [] };
+	const given = diagnosed(diagnostics);
+	if (metadata.materialComplete) {
+		if (given.turns !== undefined) receipt.turns = given.turns;
+		if (given.maxTurns !== undefined) receipt.maxTurns = given.maxTurns;
+		if (given.durationSeconds !== undefined) receipt.durationSeconds = given.durationSeconds;
+	}
+	/** El review no acredita: su motivo es `own` si el reviewer terminó (`success`) y el host no acepta lo que dijo, o el que informó el host si no terminó. */
+	const reject = (own: ReviewReason): GhaReviewArtifact => {
+		const reason = conclusion === "success" ? own : given.reason;
+		if (reason && metadata.materialComplete) receipt.reason = reason;
+		return receipt;
+	};
 	try {
-		if (typeof output !== "string" || Buffer.byteLength(output) > MAX_REVIEW_ARTIFACT_BYTES) return receipt;
+		if (typeof output !== "string" || Buffer.byteLength(output) > MAX_REVIEW_ARTIFACT_BYTES) return reject("schema");
 		const raw: unknown = JSON.parse(output);
-		if (!Value.Check(ModelReviewSchema, raw)) return receipt;
+		if (!Value.Check(ModelReviewSchema, raw)) return reject("schema");
 		const normalized = uniqueReviewFindings(raw.findings); receipt.findings = normalized.findings;
-		if (conclusion !== "success" || !metadata.materialComplete || !normalized.valid || raw.verdict === "unknown" || raw.verdict === "findings" && !raw.findings.length) return receipt;
+		// Sin `success` o sin material completo no se acredita nada; el motivo es el del host (o ninguno).
+		if (conclusion !== "success" || !metadata.materialComplete) return reject("schema");
+		if (!normalized.valid || raw.verdict === "findings" && !raw.findings.length) return reject("schema");
+		if (raw.verdict === "unknown") return reject("unknown_verdict");
 		receipt.state = "complete"; receipt.verdict = receipt.findings.length ? "findings" : "pass"; return receipt;
-	} catch { return receipt; }
+	} catch { return reject("schema"); }
+}
+/** La línea de log de un review que no acredita: `label`, el motivo (`sdk_error` si no hay) y, si se conocen, los turnos y la duración. Sólo un código de la lista y números, nunca texto del PR ni del modelo.
+ * Con `max_turns` muestra el tope aunque el SDK haya contado un turno de más. Ej.: «Reviewer sin resultado: max_turns (80 de 80 turnos, 612 s)»; sin el tope, «(12 turnos)»; sin nada, sin paréntesis. */
+export function reviewLine(label: string, diagnostics: ReviewDiagnostics): string {
+	const { reason = "sdk_error", turns, maxTurns, durationSeconds } = diagnostics, parts: string[] = [];
+	const shown = reason === "max_turns" && maxTurns !== undefined ? Math.min(turns ?? maxTurns, maxTurns) : turns;
+	if (shown !== undefined) parts.push(maxTurns !== undefined && shown <= maxTurns ? `${shown} de ${maxTurns} turnos` : `${shown} ${shown === 1 ? "turno" : "turnos"}`);
+	if (durationSeconds !== undefined) parts.push(`${durationSeconds} s`);
+	return `${label}: ${reason}${parts.length ? ` (${parts.join(", ")})` : ""}`;
 }
