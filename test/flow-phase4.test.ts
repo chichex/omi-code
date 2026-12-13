@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { access, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
+import { chatPersonTurns } from "../src/flow/chat-request.ts";
 import { decide, inferSystem, needsAnswer, parseInferences, personResolution, recommended, requestLines, resolvedData, resolvedLines, type Candidate, type IssueRef, type Material } from "../src/flow/disambiguation.ts";
 import { ISSUE_REQUEST_MAX, issueDraft } from "../src/flow/github.ts";
 import { sameRequest, SECTION_BEGIN, SECTION_END, sectionBlock, splitIssueBody, withSection } from "../src/flow/issue-section.ts";
@@ -878,7 +879,7 @@ test("disambiguation (#181): la cita puede salir del texto de un comentario, tal
 	const material = issueOf("Pedido sin la decisión.", { comments: [{ id: 1, author: "maria", text }] });
 	assert.notEqual(escaped, raw); assert.ok(requestLines(material, { number: 42 }).join("\n").includes(escaped), "así lo ve el modelo, dentro del JSON");
 	assert.equal(resolve(raw, material).resolution?.quote, raw, "la cita como está en el texto");
-	assert.equal(resolve(escaped, material).resolution?.quote, escaped, "la cita copiada con los escapes de JSON");
+	assert.equal(resolve(escaped, material).resolution?.quote, raw, "la cita copiada con los escapes de JSON se guarda ya leída, sin ellos");
 	assert.equal(resolve('"from": "@maria", "text": "Decisión 4: el campo', material).resolution, undefined, "el autor y las claves del JSON no son del pedido");
 	assert.equal(resolve("Un comentario más antiguo del issue no entra", issueOf("Pedido.", { omitted: 1, comments: [{ id: 1, author: "maria", text: "ok" }] })).resolution, undefined, "ni los avisos de OMI");
 	// Lo que quedó después del corte, o la marca que lo avisa, no es de lo que el modelo leyó.
@@ -891,6 +892,57 @@ test("disambiguation (#181): la cita puede salir del texto de un comentario, tal
 	// Una cita no cruza de un texto a otro: de un comentario a otro, ni de un comentario al pedido.
 	const two = issueOf("Las filas nuevas heredan", { comments: [{ id: 1, author: "maria", text: "el valor de las viejas" }, { id: 2, author: "juan", text: "claves plan y verify" }] });
 	for (const joined of ["Las filas nuevas heredan el valor de las viejas", "el valor de las viejas claves plan y verify"]) assert.equal(resolve(joined, two).resolution, undefined, joined);
+});
+
+test("disambiguation (#181): una cita copiada con los escapes de JSON se lee sin ellos antes de contar, tapar y guardar: los saltos escapados separan palabras y un secreto en dos líneas no queda guardado ni publicado", () => {
+	const lines = issueOf("Pedido.", { comments: [{ id: 1, author: "maria", text: "Decidido:\nheredan\nlas claves." }] });
+	assert.equal(resolve("Decidido:\\nheredan\\nlas claves.", lines).resolution?.quote, "Decidido: heredan las claves.", "con los saltos escapados son cuatro palabras, como con los saltos de verdad");
+	assert.equal(resolve("Decidido: heredan las claves.", lines).resolution?.by, "request");
+	assert.equal(resolve("Decidido:\\nheredan", lines).resolution, undefined, "dos palabras no alcanzan, escapadas o no");
+	assert.equal(resolve("Decidido: heredan", lines).resolution, undefined);
+	// `API_KEY=` con su valor entre comillas en la línea de abajo: en el comentario no se tapa (el valor no sigue al signo) y, escapado, el valor queda pegado a `\n\"`: la cita se lee sin los escapes y recién ahí se tapa.
+	const text = 'Decisión 5: usar la variable API_KEY=\n"mi-valor-secreto" en el deploy.', escaped = JSON.stringify(text).slice(1, -1), raw = 'Decisión 5: usar la variable API_KEY= "mi-valor-secreto" en el deploy.';
+	const secret = issueOf("Pedido.", { comments: [{ id: 1, author: "maria", text }] });
+	assert.ok(escaped.includes('API_KEY=\\n\\"mi-valor-secreto\\"'), escaped);
+	for (const quote of [escaped, raw]) {
+		const inference = resolve(quote, secret);
+		assert.equal(inference.resolution?.quote, "Decisión 5: usar la variable API_KEY= [tapado] en el deploy.", quote);
+		assert.doesNotMatch(JSON.stringify(inference), /mi-valor-secreto/, "el estado no lo guarda");
+		assert.doesNotMatch(sectionBlock({ intake: { source: "text", request: "x", comments: [], inferences: [inference] } }), /mi-valor-secreto/, "la sección del issue no lo publica");
+	}
+});
+
+test("disambiguation (#181): si el tapado acorta un comentario ya cortado y se corta de nuevo, ni la marca guardada ni un trozo suyo son evidencia", () => {
+	// El estado guardó 4 000 caracteres con su marca. Con el secreto tapado (16 caracteres menos) el comentario pasa de 4 000 por 3 y se corta de nuevo, justo dentro de la marca guardada.
+	const secret = "GH_TOKEN=ghp_abcdefghijklmnop1234", tail = " Decidido: heredan las claves viejas", head = `${"relleno ".repeat(491)}ok ${secret}${tail}`;
+	assert.equal(head.length, 4000);
+	const comment = issueOf("x", { comments: [{ id: 1, author: "maria", text: `${head}… (+120 caracteres)` }] });
+	assert.ok(requestLines(comment, { number: 42 }).join("\n").includes("… (+120 caracter… (+3 caracteres)"), "así lo ve el modelo: la marca guardada a medias y la de este corte");
+	assert.equal(resolve("heredan las claves viejas… (+120 caracter", comment).resolution, undefined, "un trozo de la marca guardada no es del comentario");
+	assert.equal(resolve("las claves viejas… (+120 caracteres)", comment).resolution, undefined);
+	assert.equal(resolve("Decidido: heredan las claves viejas", comment).resolution?.by, "request", "lo que viene antes de la marca, sí");
+});
+
+test("disambiguation (#181): con un pedido del chat la cita sólo sale de lo que escribió la persona: no de las respuestas del modelo, ni de los rótulos, el aviso o las marcas de corte, ni de dos mensajes juntos", () => {
+	const message = (id: string, role: string, text: string) => ({ type: "message" as const, id, message: { role, content: text } });
+	const chatOf = (entries: unknown[]): Material => ({ source: "chat", request: chatRequest({ sessionManager: { getBranch: () => entries } } as unknown as Parameters<typeof chatRequest>[0]).text, comments: [] });
+	const person = "Decisión: las filas nuevas heredan el valor de las viejas.", model = "Propongo que las filas nuevas arranquen vacías siempre.";
+	const chat = chatOf([message("1", "user", person), message("2", "assistant", model), message("3", "user", "Dale, hacelo así.\n\nSin tocar `README.md`.")]);
+	assert.ok(chat.request.includes(model) && chat.request.includes("**Persona**") && chat.request.includes("**Modelo**"), "el modelo de las inferencias ve las respuestas del modelo y los rótulos");
+	assert.deepEqual(chatPersonTurns(chat.request), [person, "Dale, hacelo así.\n\nSin tocar `README.md`."], "de la conversación sale sólo lo de la persona, un texto por mensaje");
+	assert.equal(resolve(person, chat).resolution?.by, "request");
+	assert.equal(resolve("Dale, hacelo así. Sin tocar `README.md`.", chat).resolution?.by, "request", "un mensaje con varios párrafos, tal cual");
+	for (const bad of [model, "Propongo que las filas nuevas arranquen", "Pedido tomado del chat de la sesión de OMI", "**Modelo** ``` Propongo que las filas", "**Persona** ``` Decisión: las filas nuevas heredan", `${person} Propongo que las filas nuevas`, "valor de las viejas. Dale, hacelo así."]) assert.equal(resolve(bad, chat).resolution, undefined, bad);
+	// Un mensaje de la persona que no entra va cortado con su marca, y la marca no es de lo que escribió.
+	const big = chatOf([message("1", "user", "palabra ".repeat(4000))]), marker = /… \(\+\d+ caracteres\)/.exec(big.request)?.[0];
+	assert.ok(marker, "el mensaje largo va cortado");
+	assert.equal(resolve("palabra palabra palabra", big).resolution?.by, "request");
+	assert.equal(resolve(`palabra palabra ${marker}`, big).resolution, undefined);
+	// Lo que escribe la persona no confunde la lectura: un bloque con rayas de código y un rótulo falso adentro sigue siendo un solo mensaje.
+	const tricky = "Mirá este bloque:\n````md\n**Modelo**\n\n```\nfalso\n```\n````\nfin.";
+	assert.deepEqual(chatPersonTurns(chatOf([message("1", "user", tricky), message("2", "assistant", "otra cosa")]).request), [tricky]);
+	// Lo que no es un pedido del chat no se lee así: un texto con el mismo formato sigue siendo, entero, de la persona.
+	assert.equal(resolve(model, { source: "text", request: chat.request, comments: [] }).resolution?.by, "request");
 });
 
 test("disambiguation (#181): del cuerpo sólo cuenta lo que el modelo vio: ni lo que quedó después del corte ni la marca de corte", () => {
@@ -942,6 +994,7 @@ test("disambiguation (#181): los prompts dicen que una decisión vetable ya est�
 	assert.match(system, /`quote` es opcional: va sólo si el pedido \(el título, el cuerpo o un comentario\) responde la inferencia y la primera opción es esa respuesta/);
 	assert.match(system, /sin los escapes de JSON con que ves los comentarios/); assert.match(system, /de 3 palabras a 1000 caracteres/);
 	assert.match(system, /OMI comprueba que la frase esté en el pedido; si no está, la ignora y vale tu confianza\. Sin una frase así, omití `quote`: no la inventes/);
+	assert.match(system, /Si el pedido es una conversación del chat, sólo cuenta lo que escribió la persona, no lo que respondió el modelo/);
 	assert.match(triageSystem(), /lo que el pedido ya decía \(`resolved_by`: «la persona» o «el pedido»\) está decidido y firme, aunque su `confidence` sea baja/);
 	// Lo que reciben los steps que siguen: tres orígenes, sin la cita.
 	assert.deepEqual(resolvedData([byRequest("i1", DECISION)]), [{ kind: "cómo", text: how().text, confidence: 55, resolved_by: "el pedido", answer: "Claves viejas plan/verify", answer_detail: "Heredan el valor" }]);

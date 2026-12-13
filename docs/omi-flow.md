@@ -87,8 +87,10 @@ no existen (`ship` y los steps propios) se saltean con un aviso y quedan anotado
      además, `quote` (opcional): la frase del pedido que la responde, copiada tal cual (de un comentario, sin los escapes de JSON con que el modelo lo lee).
   4. **Preguntas.** Primero OMI comprueba las citas, sin fiarse del puntaje: busca cada `quote` en lo que vio el modelo, normalizando sólo los espacios. Cuentan el título del issue y su cuerpo
      (cada uno por separado, hasta donde entra en la llamada y sin la marca de corte) y el texto de cada comentario que cuenta (tal cual o con los escapes de JSON, `\"` y `\n`, con que lo ve el
-     modelo), sin cruzar de un texto a otro; no cuentan la exploración, los avisos de OMI ni los autores. La cita tiene que tener al menos tres palabras, estar de corrido tal cual (en un párrafo o en un
-     encabezado, con el Markdown como está) y, ya limpia (en una línea, sin controles y con los secretos tapados), medir hasta 1 000 caracteres: si pasa, se ignora, no se recorta. Con una cita así la
+     modelo), sin cruzar de un texto a otro; no cuentan la exploración, los avisos de OMI ni los autores. Con un pedido tomado del chat, cuenta cada mensaje de la persona por separado: no las respuestas del modelo, ni los rótulos
+     («**Persona**», «**Modelo**»), ni el aviso del principio, ni la marca de un mensaje cortado. La cita tiene que tener al menos tres palabras, estar de corrido tal cual (en un párrafo o en un
+     encabezado, con el Markdown como está) y, ya limpia (en una línea, sin controles y con los secretos tapados), medir hasta 1 000 caracteres: si pasa, se ignora, no se recorta. Una cita de un comentario que sólo coincide con los escapes de
+     JSON se lee sin ellos antes de contar las palabras, tapar los secretos y guardarla: lo que queda en el estado es el texto del comentario, no su forma escapada. Con una cita así la
      inferencia queda **resuelta por el pedido** con la recomendada, sin preguntar y sin mirar su confianza (que queda como la dio el modelo); la cita se guarda en la resolución y la sección del
      issue la muestra. Sin cita, o con una que no está en el pedido, la cita se ignora y **vale el umbral**: OMI pregunta las que están **bajo el umbral** (`settings.confidence.what` o `.how`, según el tipo), de a una, con sus opciones y
      «Escribir otra respuesta», como `omi_ask`; **Esc** pausa. Las que están en el umbral o arriba las decide OMI con la recomendada y las anota. Un pedido sin

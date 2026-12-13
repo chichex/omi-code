@@ -3,16 +3,15 @@
 // mención ni un link. Las tools, el razonamiento y los mensajes del propio flujo no cuentan, ni lo que pasó en un flujo anterior de la sesión: el chat empieza en la
 // última ancla del flujo (cada flujo, al atarse a la sesión o soltarla, deja una).
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { chatBlock, type ChatWho } from "../../flow/chat-request.ts";
 import { redact } from "../../flow/findings.ts";
-import { cutMarked, fence } from "../../flow/lenses.ts";
 import type { FlowRequest } from "../../flow/request.ts";
 import { terminalSafe } from "../../flow/terminal.ts";
 import { FLOW_ANCHOR } from "./session.ts";
 
 /** Cuánto del chat entra en el pedido, en caracteres: el issue tiene un tope y el pedido va entero arriba. El último mensaje de la persona va siempre. */
 const CHAT_BUDGET = 40_000;
-const WHO = { user: "Persona", assistant: "Modelo" } as const;
-type Turn = { who: keyof typeof WHO; text: string };
+type Turn = { who: ChatWho; text: string };
 
 /** El texto de un mensaje: el de sus partes de texto. */
 function textOf(content: unknown): string {
@@ -40,7 +39,7 @@ function turnsOf(ctx: Pick<ExtensionContext, "sessionManager">): Turn[] {
 export function chatRequest(ctx: Pick<ExtensionContext, "sessionManager">): Extract<FlowRequest, { text: string }> {
 	const turns = turnsOf(ctx), last = turns.findLastIndex((turn) => turn.who === "user");
 	if (last < 0) throw new Error("Esta sesión no tiene un flujo pausado ni una conversación para tomar como pedido.\nUso: /omi-flow #N o el link del issue · /omi-flow <pedido> · /omi-flow (retoma el pausado, o toma el chat si no hay)");
-	const block = (turn: Turn, max: number) => `**${WHO[turn.who]}**\n\n${fence(cutMarked(turn.text, max))}`;
+	const block = (turn: Turn, max: number) => chatBlock(turn.who, turn.text, max);
 	const picked = new Map<number, string>();
 	let used = 0;
 	const take = (index: number, max: number) => { const text = block(turns[index]!, max); picked.set(index, text); used += text.length + 2; };

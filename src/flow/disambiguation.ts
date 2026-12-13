@@ -5,6 +5,7 @@
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import type { FlowConfig } from "./config.ts";
+import { chatPersonTurns } from "./chat-request.ts";
 import { jsonOf, redact, uncut } from "./findings.ts";
 import { cutMarked, fence, LENS_MAX_TOOL_CALLS } from "./lenses.ts";
 import { MAX_INFERENCES, QUOTE_MAX, type Inference, type Intake } from "./state.ts";
@@ -25,18 +26,19 @@ export interface IssueRef { number?: number | undefined; title?: string | undefi
 const REQUEST_MAX = 120_000, COMMENT_MAX = 4_000;
 const WHERE = { text: "el texto de /omi-flow", issue: "el issue", chat: "el chat de esta sesión" } as const;
 
-/** El texto de un comentario como entra en un prompt (`shown`: con los secretos tapados y cortado en `COMMENT_MAX`, con su marca) y lo que el modelo puede leer de él (`seen`): sin la marca de corte, que el estado
- * también pudo guardar ya en el texto. Es lo que comparte el prompt con la comprobación de una cita (`decide`). */
+/** El texto de un comentario como entra en un prompt (`shown`: con los secretos tapados y cortado en `COMMENT_MAX`, con su marca) y lo que el modelo puede leer de él (`seen`): sin ninguna marca de corte. El estado puede haber guardado ya
+ * la suya en el texto, y el tapado puede acortarlo lo justo para que se corte de nuevo y la marca guardada quede a medias: por eso se saca la guardada antes de tapar y de cortar, y la nueva después. Es lo que comparte el prompt con la
+ * comprobación de una cita (`decide`). */
 function commentView(comment: Material["comments"][number]): { shown: string; seen: string } {
-	const shown = cutMarked(redact(comment.text), COMMENT_MAX);
-	return { shown, seen: uncut(shown) };
+	return { shown: cutMarked(redact(comment.text), COMMENT_MAX), seen: uncut(cutMarked(redact(uncut(comment.text)), COMMENT_MAX)) };
 }
 /** El pedido como entra en un prompt: `shown` es el texto del prompt (con un issue, su título delante del cuerpo; con los secretos tapados y cortado en `REQUEST_MAX`, con su marca) y `seen`, lo que el modelo puede leer de él:
- * el título y el cuerpo por separado, sin la marca de corte. `issue.cut`: lo que la lectura del issue dejó afuera (pasaba lo que guarda el estado): se suma a la marca de corte, así dice cuánto falta de verdad. */
+ * el título y el cuerpo por separado, sin la marca de corte; del chat, un texto por cada mensaje de la persona (no las respuestas del modelo, ni los rótulos ni el aviso). `issue.cut`: lo que la lectura del issue dejó afuera (pasaba lo que guarda el estado): se suma a la marca de corte, así dice cuánto falta de verdad. */
 function requestView(material: Material, issue: IssueRef): { shown: string; seen: string[] } {
 	const title = material.source === "issue" && issue.title ? redact(issue.title) : undefined, body = redact(material.request);
 	const whole = title === undefined ? body : `${title}\n\n${body}`, missing = material.source === "issue" ? issue.cut : undefined;
 	const shown = cutMarked(whole, REQUEST_MAX, missing), readable = whole.length > REQUEST_MAX || missing ? uncut(shown) : whole;
+	if (material.source === "chat") return { shown, seen: chatPersonTurns(readable) };
 	return { shown, seen: title === undefined ? [readable] : [readable.slice(0, title.length), readable.slice(title.length + 2)] };
 }
 
@@ -85,6 +87,7 @@ const QUOTE_WORDS = 3;
 const QUOTE_RULE = [
 	'`quote` es opcional: va sólo si el pedido (el título, el cuerpo o un comentario) responde la inferencia y la primera opción es esa respuesta. Copiá la frase tal cual está en el pedido: sin cambiar palabras ni signos, sin sacarle el Markdown y sin los escapes de JSON con que ves los comentarios (una comilla es `"`, no `\\"`; un salto de línea es un salto, no `\\n`).',
 	`Tiene que ser una frase que da la respuesta, de ${QUOTE_WORDS} palabras a ${QUOTE_MAX} caracteres: nombrar el tema no la responde. OMI comprueba que la frase esté en el pedido; si no está, la ignora y vale tu confianza. Sin una frase así, omití \`quote\`: no la inventes.`,
+	"Si el pedido es una conversación del chat, sólo cuenta lo que escribió la persona, no lo que respondió el modelo.",
 ].join(" ");
 
 /** El formato de respuesta de las inferencias. */
@@ -166,23 +169,35 @@ const resolutionOf = (by: Resolution["by"], option: Inference["options"][number]
 /** Los espacios en blanco colapsados en uno y sin los de las puntas: la única diferencia que se perdona entre una cita y el pedido. */
 const squash = (value: string): string => value.replace(/\s+/g, " ").trim();
 /** Los textos del pedido contra los que se comprueba una cita, cada uno por separado y con los espacios colapsados: una cita no cruza del título al cuerpo, ni de un comentario a otro ni al pedido. Es lo que el modelo pudo leer:
- * sin las marcas de corte ni lo que quedó afuera, y sin los avisos, los autores ni la exploración. De un comentario, también como lo vio dentro del JSON, con las comillas y los saltos escapados (`\"`, `\n`). */
-function evidenceOf(material: Material, issue: IssueRef): string[] {
-	const comments = material.comments.flatMap((comment) => { const { seen } = commentView(comment); return [seen, JSON.stringify(seen).slice(1, -1)]; });
-	return [...requestView(material, issue).seen, ...comments].map(squash).filter(Boolean);
+ * sin las marcas de corte ni lo que quedó afuera, y sin los avisos, los autores ni la exploración; del chat, sólo cada mensaje de la persona. `json`: los comentarios también como los vio el modelo dentro del JSON, con las
+ * comillas y los saltos escapados (`\"`, `\n`). */
+interface Evidence { plain: string[]; json: string[] }
+function evidenceOf(material: Material, issue: IssueRef): Evidence {
+	const comments = material.comments.map((comment) => commentView(comment).seen);
+	return {
+		plain: [...requestView(material, issue).seen, ...comments].map(squash).filter(Boolean),
+		json: comments.map((seen) => squash(JSON.stringify(seen).slice(1, -1))).filter(Boolean),
+	};
 }
+const JSON_ESCAPES: Readonly<Record<string, string>> = { n: "\n", t: "\t", r: "\r", b: "\b", f: "\f" };
+/** Un texto sin los escapes de JSON con que el modelo ve un comentario: `\"` es una comilla, `\n` un salto y `\\` una barra. Lo que no es un escape queda como está. */
+const unescapeJson = (value: string): string => value.replace(/\\(?:u([0-9a-fA-F]{4})|([\s\S]))/g, (_all: string, hex: string | undefined, char: string | undefined) => hex ? String.fromCharCode(parseInt(hex, 16)) : JSON_ESCAPES[char!] ?? char!);
 /** La cita lista para guardar si está en el pedido, o undefined si no vale: tiene que tener al menos `QUOTE_WORDS` palabras (los segmentos con alguna letra o número: con «plan» o «sí» no alcanza), estar tal cual y de corrido
  * en un solo texto del pedido (sólo se perdonan los espacios) y, ya en una línea, sin controles y con los secretos tapados, no pasar de `QUOTE_MAX` caracteres: una cita larga se ignora, no se recorta. */
-function citation(candidate: string, evidence: readonly string[]): string | undefined {
+function citation(candidate: string, evidence: Evidence): string | undefined {
 	const quote = squash(candidate);
-	if (quote.split(" ").filter((word) => /[\p{L}\p{N}]/u.test(word)).length < QUOTE_WORDS || !evidence.some((text) => text.includes(quote))) return undefined;
-	const kept = squash(redact(terminalSafe(quote)));
+	// Una cita que sólo está como la vio el modelo dentro del JSON de un comentario se lee sin los escapes antes de contar, tapar y guardar: con ellos, un secreto en dos líneas (`API_KEY=\n\"valor\"`) no se tapa y `uno\ndos\ntres` cuenta como una palabra.
+	const plain = evidence.plain.some((text) => text.includes(quote)) ? quote : evidence.json.some((text) => text.includes(quote)) ? unescapeJson(quote) : undefined;
+	if (plain === undefined) return undefined;
+	const line = squash(terminalSafe(plain));
+	if (line.split(" ").filter((word) => /[\p{L}\p{N}]/u.test(word)).length < QUOTE_WORDS) return undefined;
+	const kept = squash(redact(line));
 	return kept.length <= QUOTE_MAX ? kept : undefined;
 }
 /** Lo que el pedido ya decide queda resuelto con la recomendada y `by: "request"`, sin mirar la confianza ni preguntar, si la cita que trae la inferencia está en lo que vio el modelo (`material`, y el título del issue en `issue`);
  * una cita que no está se ignora. Del resto, las que están en el umbral o arriba quedan decididas por OMI con la recomendada y las demás, sin resolver: son las preguntas. Sin `material`, ninguna cita vale. La cita no pasa a la inferencia: sólo a su resolución. */
 export function decide(inferences: readonly Candidate[], confidence: FlowConfig["confidence"], material?: Material, issue: IssueRef = {}): Inference[] {
-	const evidence = material && inferences.some((inference) => inference.quote !== undefined) ? evidenceOf(material, issue) : [];
+	const evidence = material && inferences.some((inference) => inference.quote !== undefined) ? evidenceOf(material, issue) : { plain: [], json: [] };
 	return inferences.map(({ quote, ...inference }) => {
 		const cited = quote === undefined ? undefined : citation(quote, evidence);
 		if (cited) return { ...inference, resolution: resolutionOf("request", inference.options[0]!, cited) };
