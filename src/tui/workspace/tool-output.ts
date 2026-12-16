@@ -1,4 +1,4 @@
-// Presentation adapter for Pi 1.7.0. Native components, outputs and execution stay untouched.
+// Presentation adapter for the Pi version pinned in package.json. Native components, outputs and execution stay untouched.
 import { resolve } from "node:path";
 import type { Theme, ToolExecutionComponent } from "@earendil-works/pi-coding-agent";
 import type { Component, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";

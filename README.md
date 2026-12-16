@@ -85,7 +85,7 @@ Un error transitorio del proveedor no tira la tarea. Por ejemplo, `Our servers a
 
 #### Claude por Claude Code
 
-El builtin `omi-claude-bridge` distribuye `pi-claude-bridge@0.13.0` con OMI, con un parche local (`patches/pi-claude-bridge@0.13.0.patch`): una tool que se habilita a mitad de un run le llega a Claude Code en ese mismo turno. Requiere Pi 1.5.1 o superior, y el binario incluye Pi 1.7.0. No descarga ni instala paquetes en el home al arrancar, no agrega paquetes a `settings.json` ni cambia tu modelo predeterminado.
+El builtin `omi-claude-bridge` distribuye `pi-claude-bridge@0.13.0` con OMI, con un parche local (`patches/pi-claude-bridge@0.13.0.patch`): una tool que se habilita a mitad de un run le llega a Claude Code en ese mismo turno. Requiere Pi 1.5.1 o superior, y el binario incluye Pi 1.10.0. No descarga ni instala paquetes en el home al arrancar, no agrega paquetes a `settings.json` ni cambia tu modelo predeterminado.
 
 La integración soportada requiere **Claude Code instalado aparte**, con `claude` en `PATH` o una ruta global configurada: OMI no lo instala. Autenticá desde una terminal, fuera de OMI:
 
@@ -291,7 +291,7 @@ OMI_TUI=classic npm run omi
 ```
 
 `--tui-mode regular` conserva el modo de scrollback del terminal, sin las vistas fullscreen ni la lateral.
-RPC, JSON, print y MCP no abren recursos de la UI. El adaptador del layout está verificado con Pi 1.7.0;
+RPC, JSON, print y MCP no abren recursos de la UI. El adaptador del layout está verificado con la versión de Pi que fija `package.json` (hoy 1.10.0);
 si cambia su contrato, conserva la vista base y avisa. No parchea archivos de `node_modules`.
 
 ### OMI Flow

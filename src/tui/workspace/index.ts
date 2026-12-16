@@ -1,6 +1,7 @@
 // Shell propio de OMI sobre los componentes y el renderer de Pi. No hay un segundo TUI.
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, InlineExtension, Theme } from "@earendil-works/pi-coding-agent";
 import { colorToHex, Container, isViewportTUI, matchesKey, type Component, type TUI } from "@earendil-works/pi-tui";
+import pkg from "../../../package.json" with { type: "json" };
 import type { Io } from "../../cli/io.ts";
 import { loadWorkspacePreferences, saveWorkspacePreferences, type WorkspacePreferences } from "./preferences.ts";
 export { loadWorkspacePreferences, saveWorkspacePreferences, type WorkspacePreferences } from "./preferences.ts";
@@ -376,13 +377,13 @@ export function workspaceExtension(io: Io, args: string[]): InlineExtension {
 					extra: text([...footerData.getExtensionStatuses().values()].join(" · ")), model: ctx.model, thinking: ctx.thinkingLevel ?? "off", modelShortcut, pr: branchPr, prStale: branchPrError !== undefined }),
 					{ openPr: openBranchPr, openProfiles, palette, showContext, showWorkspace });
 			});
-			// Adaptador acotado a Pi 1.7.0: sus siete componentes públicos montados, sin tocar node_modules.
+			// Adaptador acotado a la versión de Pi que fija package.json: sus siete componentes públicos montados, sin tocar node_modules.
 			// Si cambia ese contrato, conservar la TUI base en lugar de apropiarse de un árbol desconocido.
 			const children = tui?.children;
-			if (VERSION === "1.7.0" && children?.length === 7 && Array.isArray((children[4] as Container)?.children) && (children[0] as Container)?.children?.length === 3) {
+			if (VERSION === pkg.dependencies["@earendil-works/pi-coding-agent"] && children?.length === 7 && Array.isArray((children[4] as Container)?.children) && (children[0] as Container)?.children?.length === 3) {
 				layoutCompatible = true;
 				[document, pending, status, above, editor, below, footer] = children as [Component, Component, Component, Component, Container, Component, Component];
-				// Pi 1.7.0: header, recursos y chat. Quitar sólo el header vacío con sus
+				// Pi (versión fijada): header, recursos y chat. Quitar sólo el header vacío con sus
 				// márgenes; conservar recursos externos, diagnósticos y el chat intactos.
 				const [, loadedResources, chat] = (document as Container).children;
 				workspaceDocument = new Container();
