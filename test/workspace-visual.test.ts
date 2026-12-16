@@ -61,7 +61,7 @@ async function visualHarness(home: string, options: { env?: Record<string, strin
 			setWidget: (key: string, factory: ((ui: TUI, theme: Theme) => Widget) | undefined) => {
 				widgets.get(key)?.dispose?.(); widgets.delete(key);
 				if (factory) widgets.set(key, factory(ui, activeTheme));
-				// Pi 1.7.0 renderWidgetContainer: leading spacer, then the registered components.
+				// Pi renderWidgetContainer: leading spacer, then the registered components.
 				above.clear(); above.addChild(new Text("", 0, 0));
 				for (const component of widgets.values()) above.addChild(component);
 				ui.requestRender();
