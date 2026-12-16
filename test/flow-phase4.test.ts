@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { access, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -6,11 +7,12 @@ import { chatPersonTurns } from "../src/flow/chat-request.ts";
 import { decide, inferSystem, intakeMaterial, needsAnswer, parseInferences, personResolution, recommended, requestLines, resolvedData, resolvedLines, type Candidate, type IssueRef, type Material } from "../src/flow/disambiguation.ts";
 import { ISSUE_REQUEST_MAX, issueDraft } from "../src/flow/github.ts";
 import { sameRequest, SECTION_BEGIN, SECTION_END, sectionBlock, splitIssueBody, withSection } from "../src/flow/issue-section.ts";
-import { parseFlowState, promoteFlowState, readFlowState, type FlowState, type Inference } from "../src/flow/state.ts";
+import { issueEdit } from "../src/flow/people.ts";
+import { flowStatePath, parseFlowState, promoteFlowState, readFlowState, type FlowState, type Inference } from "../src/flow/state.ts";
 import { parseTriage, triageSystem } from "../src/flow/triage.ts";
 import { chatRequest } from "../src/tui/flow/chat.ts";
 import { QuestionBatchPrompt } from "../src/tui/questions/prompt.ts";
-import { GATE, MODEL, drive, editedBy, flowFixture, load, toolTexts, until, useTools, type Fixture, type GhComment, type LensCall } from "./helpers/flow.ts";
+import { GATE, MODEL, REPO, drive, editedBy, flowFixture, load, toolTexts, until, useTools, type Fixture, type GhComment, type LensCall } from "./helpers/flow.ts";
 
 // #169, Fase 4 de #133: `disambiguation` pregunta sólo lo que está bajo el umbral, `triage` dice si hace falta un plan, y el issue lleva la sección de OMI.
 // Git real con un origin bare, `gh` y el modelo falsos: lo que contestan la exploración, las inferencias y el triage sale de cada test.
@@ -88,6 +90,48 @@ test("flow_fase4: un pedido claro no pregunta nada, crea el issue recién al ter
 	assert.equal(calls(f, "inferencias")[0]!.tools, undefined, "las inferencias no tienen tools");
 	assert.match(calls(f, "inferencias")[0]!.user, /El typo está en `README\.md:12`/, "reciben el pedido y la exploración");
 	assert.match(calls(f, "triage")[0]!.system, /sin plan/i);
+});
+
+test("flow_fase4 (#193): el título se tapa antes de abreviar el borrador sin cambiar su pedido", async (t) => {
+	const heading = `DB_PASSWORD='${"margarita9".repeat(10)}' no anda`, title = "DB_PASSWORD=[tapado] no anda";
+	const request = `${heading}\nY que ande en mobile.`;
+	assert.deepEqual(issueDraft(request), { title, request });
+	assert.deepEqual(issueDraft(TYPO, heading), { title, request: TYPO });
+	const f = await flowFixture(t, { flow: flow() });
+	const d = drive(f);
+	await d.command(request);
+	await started(f);
+	const issue = f.world.issues.get(43)!;
+	assert.equal(issue.title, title);
+	assert.equal(splitIssueBody(issue.body).request, request);
+	assert.equal((await d.state(43))!.branch, "omi/43-db-password-tapado-no-anda");
+	assert.doesNotMatch(f.sent[0]!.content, /margarita9/);
+});
+
+test("flow_fase4 (#193): un issue tomado usa el título tapado para la rama nueva y conserva la rama al retomar", async (t) => {
+	const f = await flowFixture(t, { flow: flow() });
+	const issue = f.world.issues.get(42)!;
+	issue.title = "DB_PASSWORD=girasol no anda";
+	const first = drive(f), branch = "omi/42-db-password-tapado-no-anda";
+	await first.command("#42");
+	await started(f);
+	const initial = (await first.state())!;
+	assert.equal(initial.branch, branch);
+	assert.equal(f.git(initial.worktree, "branch", "--show-current").trim(), branch);
+	assert.equal(issue.title, "DB_PASSWORD=girasol no anda", "no se reescribe el título publicado");
+	assert.doesNotMatch(f.sent[0]!.content, /girasol/);
+	await first.emit("session_shutdown", {});
+	await until(async () => (await first.state())?.status === "paused", "la pausa al cerrar");
+	// Una rama guardada no se vuelve a derivar del título al retomar, aunque ahora daría otro slug.
+	const saved = (await first.state())!;
+	saved.issue.title = issue.title = "Otro título";
+	await writeFile(flowStatePath(gitDir(f), 42), JSON.stringify(saved));
+	const second = drive(f, await load(f));
+	await second.emit("session_start", { reason: "resume" });
+	await second.command("");
+	await started(f, 2);
+	assert.equal((await second.state())!.branch, branch);
+	assert.ok(f.sent[1]!.content.includes(`rama ${branch}`));
 });
 
 test("flow_fase4: la exploración lee el repo en la base fijada, no lo que hay sin commitear; con el issue creado el worktree se lleva esos cambios", async (t) => {
@@ -433,6 +477,9 @@ test("flow_fase4: una edición del pedido por fuera de la sección entra en la p
 	const f = await flowFixture(t, { flow: flow({ lenses: ["consistency"], pr: { auto_review: true, auto_fix: true, max_rounds: 1 }, triage: { auto: true } }), model: MODEL });
 	f.world.permissions.set("maria", "write");
 	f.world.lens = ({ lens }) => lens === "verificador" ? JSON.stringify({ comments: [{ id: "c1", class: "pide" }] }) : JSON.stringify({ findings: [] });
+	// El nombre de la credencial quedaría fuera de la ventana del extracto si se recortase antes de tapar.
+	const request = `DB_PASSWORD="${"girasol azul ".repeat(50)}cielo"; El valor tiene que ser 2.`;
+	f.world.issues.get(42)!.body = request;
 	// Después del triage, antes de abrir el PR: la persona agrega algo al pedido, arriba de la sección de OMI.
 	f.world.onCreate = () => {
 		const issue = f.world.issues.get(42)!;
@@ -447,13 +494,24 @@ test("flow_fase4: una edición del pedido por fuera de la sección entra en la p
 	const state = (await d.state())!, round = state.rounds![0]!;
 	assert.deepEqual(round.findings.map((x) => [x.source, x.comment?.kind, x.comment?.author]), [["persona", "edit", "maria"]]);
 	// Con lo que rodea al cambio y cómo decía: un recorte suelto («des» de «desactivar TLS») no se entiende.
-	assert.match(round.findings[0]!.text, /^Editó el pedido del issue\.\nAhora dice: «El valor tiene que ser 2\. Y que funcione en mobile\.»\nAntes decía: «El valor tiene que ser 2\.»$/);
+	assert.equal(round.findings[0]!.text, "Editó el pedido del issue.\nAhora dice: «DB_PASSWORD=[tapado]; El valor tiene que ser 2. Y que funcione en mobile.»\nAntes decía: «DB_PASSWORD=[tapado]; El valor tiene que ser 2.»");
 	assert.ok(state.handled!.some((key) => key.startsWith("edit:")), "no vuelve a contar");
 	// OMI lo responde en el issue, como a cualquier comentario suyo.
 	const reply: GhComment | undefined = f.world.comments.find((c) => c.body.startsWith("<!-- omi-flow:reply:edit:"));
 	assert.equal(reply?.kind, "issue"); assert.equal(reply?.number, 42);
-	// Sin edición, o editado por alguien sin escritura, no cuenta.
-	assert.equal(state.intake!.request, "El valor tiene que ser 2.", "el estado conserva el pedido que tomó disambiguation");
+	assert.equal(state.intake!.request, request, "el estado conserva el pedido que tomó disambiguation");
+});
+
+test("flow_fase4 (#193): si sólo cambió un secreto, la edición mantiene su autor y clave pero no muestra extracto", async (t) => {
+	const f = await flowFixture(t, { flow: flow() });
+	const before = 'Usar DB_PASSWORD="girasol azul" en local.', after = 'Usar DB_PASSWORD="luna roja" en local.';
+	f.world.issues.get(42)!.body = after;
+	editedBy(f.world, 42, "maria");
+	const edit = await issueEdit({ runner: f.runner }, f.root, REPO, 42, before);
+	assert.deepEqual(edit, {
+		key: `edit:${createHash("sha256").update(after).digest("hex").slice(0, 12)}`,
+		kind: "edit", id: 1, author: "maria", text: "Editó el pedido del issue.",
+	});
 });
 
 test("flow_fase4: una edición del pedido de alguien sin permiso de escritura no cuenta, y sin edición no hay nada que contar", async (t) => {
@@ -914,7 +972,6 @@ test("disambiguation (#187): el cotejo tolera espacios, pero la cita se tapa ant
 	assert.equal(before?.by, "request");
 	assert.equal(before?.quote, "Decisión: usar DB_PASSWORD=[tapado] en el deploy.", "el tapado conserva el salto hasta reconocer la asignación");
 	for (const [assignment, hidden] of [
-		["Bearer\nabcdef123456", "Bearer [tapado]"],
 		['API_KEY=\u00a0"mi-valor-secreto"', "API_KEY= [tapado]"],
 		['API_KEY:\n"mi-valor-secreto"', "API_KEY: [tapado]"],
 	] as const) {
@@ -1090,13 +1147,15 @@ test("flow_fase4 (#181): una decisión vetable que sólo está en el comentario 
 test("flow_fase4 (#187): un comentario del pedido se tapa antes de colapsar el relleno, y su cita se guarda y publica tapada", async (t) => {
 	const f = await flowFixture(t, { flow: flow() });
 	f.world.permissions.set("maria", "write");
-	const prefix = 'Decisión: en el entorno "local" usar DB_PASSWORD=', raw = `${prefix}\n${" ".repeat(99)}girasol para el deploy.`;
-	const plain = `${prefix}[tapado] para el deploy.`, escaped = JSON.stringify(plain).slice(1, -1);
+	const prefix = 'Decisión: en el entorno "local" usar Authorization: Bearer';
+	const rawQuote = "girasol123456 para el deploy.", safeQuote = "[tapado] para el deploy.";
+	const raw = `${prefix}\n${" ".repeat(99)}${rawQuote}`;
+	const plain = `${prefix} ${safeQuote}`, escaped = JSON.stringify(plain).slice(1, -1);
 	f.world.comments.push({ id: 7001, kind: "issue", number: 42, login: "maria", body: raw });
 	f.world.intake = replies(inferences(
-		{ kind: "how", text: "¿Qué variable se usa?", confidence: 55, quote: plain },
+		{ kind: "how", text: "¿Qué valor se usa?", confidence: 55, quote: safeQuote },
 		{ kind: "what", text: "¿En qué entorno?", confidence: 55, quote: escaped },
-		{ kind: "how", text: "¿Se puede citar lo que no vio?", confidence: 80, quote: raw },
+		{ kind: "how", text: "¿Se puede citar lo que no vio?", confidence: 80, quote: rawQuote },
 	));
 	const d = drive(f);
 	await d.command("#42");
@@ -1107,10 +1166,10 @@ test("flow_fase4 (#187): un comentario del pedido se tapa antes de colapsar el r
 	assert.doesNotMatch(prompt, /girasol/);
 	const state = (await d.state())!;
 	assert.deepEqual(state.intake!.comments, [{ id: 7001, author: "maria", text: plain }]);
-	assert.deepEqual(state.intake!.inferences!.map(({ resolution }) => [resolution?.by, resolution?.quote]), [["request", plain], ["request", plain], ["omi", undefined]], "la cita en claro no cuenta como evidencia");
+	assert.deepEqual(state.intake!.inferences!.map(({ resolution }) => [resolution?.by, resolution?.quote]), [["request", safeQuote], ["request", plain], ["omi", undefined]], "la cita en claro no cuenta como evidencia aunque empiece en el valor");
 	assert.doesNotMatch(JSON.stringify(state), /girasol/);
 	const body = f.world.issues.get(42)!.body;
-	assert.equal(body.match(/DB_PASSWORD=\\\[tapado\\\]/g)?.length, 2);
+	assert.equal(body.match(/\\\[tapado\\\] para el deploy\./g)?.length, 2);
 	assert.doesNotMatch(body, /girasol/);
 });
 

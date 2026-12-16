@@ -123,9 +123,10 @@ function around(value: string, from: number, to: number): string {
 	while (right < value.length && right > to && !/\s/.test(value[right]!)) right--;
 	return `${left > 0 ? "…" : ""}${value.slice(left, right).trim()}${right < value.length ? "…" : ""}`;
 }
-/** Lo que cambió entre dos versiones de un pedido, para decirlo como un comentario: la zona que cambió (con las palabras enteras: «des» de «desactivar TLS» no se entiende
- * solo) con lo que la rodea, cómo dice ahora y cómo decía. */
+/** Lo que cambió entre dos versiones ya tapadas de un pedido: la zona que cambió (con las palabras enteras: «des» de «desactivar TLS» no se entiende
+ * solo) con lo que la rodea, cómo dice ahora y cómo decía. Si el tapado oculta todo el cambio, sólo se avisa que hubo una edición. */
 function editText(before: string, after: string): string {
+	if (before === after) return "Editó el pedido del issue.";
 	const max = Math.min(before.length, after.length);
 	let start = 0, end = 0;
 	while (start < max && before[start] === after[start]) start++;
@@ -143,7 +144,7 @@ export async function issueEdit(g: GitHub, root: string, repo: string, issue: nu
 	const now = terminalSafe(splitIssueBody((await readIssue(g, root, repo, issue, { closed: true })).body).request);
 	if (sameRequest(now, saved)) return undefined;
 	const author = await lastEditedBy(g, root, repo, issue, await viewer(g, root));
-	return author ? { key: `edit:${createHash("sha256").update(now.trimEnd()).digest("hex").slice(0, 12)}`, kind: "edit", id: 1, author, text: editText(terminalSafe(saved), now) } : undefined;
+	return author ? { key: `edit:${createHash("sha256").update(now.trimEnd()).digest("hex").slice(0, 12)}`, kind: "edit", id: 1, author, text: editText(redact(terminalSafe(saved)), redact(now)) } : undefined;
 }
 
 /** `issue`: el issue del flujo y desde cuándo cuentan sus comentarios (cuando arrancó el flujo), sólo en la primera ronda. Con `request` (el pedido que

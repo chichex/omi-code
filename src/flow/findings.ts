@@ -29,33 +29,71 @@ export const uncut = (value: string): string => value.replace(/(?:…\s*)?\(\+\d
 // Los tokens con forma conocida: los de GitHub (también el de `gh`), los `sk-…` (Anthropic, OpenAI), los de AWS (`AKIA…`) y los
 // de Slack (`xox…`), y lo que sigue a `Bearer`.
 const KNOWN_TOKEN = /\b(?:gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|sk-(?:ant-)?[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{8,})/g;
-const BEARER = /\b(Bearer[ \t]+)[A-Za-z0-9._~+/=-]{8,}/gi;
+const BEARER = /\b(Bearer([ \t]+|[ \t]*\r?\n[ \t]*))([A-Za-z0-9._~+/=-]{8,})/gi;
 // Y, por nombre, el valor de algo que se llama token, key, secret o password, sin importar mayúsculas: GH_TOKEN, api_key,
 // «password», DB_PASSWORD. El nombre empieza en un borde: «monkey» no es una key.
 const SECRET_NAME = "(?:[A-Za-z0-9]+[_-])*(?:token|key|secret|passw(?:or)?d|pwd)(?:[_-][A-Za-z0-9]+)*";
-const SECRET_FIELD = `(?<![A-Za-z0-9_-])(${SECRET_NAME})`;
-// Un escape no cierra las comillas. El cierre tiene que estar en la misma línea que la apertura.
-const QUOTED = String.raw`"(?:[^"\\\r\n]|\\[^\r\n])*"|'(?:[^'\\\r\n]|\\[^\r\n])*'`;
+const SECRET_FIELD = `(?<![A-Za-z0-9_-])${SECRET_NAME}`;
+// El cierre siempre está en la misma línea. Entre comillas simples, primero se prueba con escapes (código) y, si no hay cierre,
+// con la barra literal (shell o YAML).
+const QUOTED = String.raw`"(?:[^"\\\r\n]|\\[^\r\n])*"|'(?:(?:[^'\\\r\n]|\\[^\r\n])*'|[^'\r\n]*')`;
 // «==» y «===» comparan, no asignan: `token == null` no tiene un valor que tapar.
-const ASSIGNED = new RegExp(`${SECRET_FIELD}(["']?[ \\t]*(?:=(?!=)|:)[ \\t]*)(${QUOTED}|[^\\s"'\`,;)]+)`, "gi");
-// En la línea siguiente la puntuación puede ser parte del valor. No se toma otro campo, un encabezado ni un cerco de Markdown por un valor.
-const NEXT_FIELD = String.raw`(?:export[ \t]+)?[A-Za-z_][\w-]*[ \t]*(?:=(?!=)|:(?=[ \t\r\n]|$))`;
+const SEPARATOR = String.raw`["']?[ \t]*(?:=(?!=)|:)`;
+const ASSIGNED = new RegExp(String.raw`(${SECRET_FIELD})(${SEPARATOR}[ \t]*)(${QUOTED}|[^\s"'\x60,;)]+)`, "gi");
+const SECRET_ASSIGNMENT = new RegExp(`${SECRET_FIELD}${SEPARATOR}`, "i");
+const FIELD_START = String.raw`^(?:export[ \t]+)?([A-Za-z_][\w-]*)[ \t]*`;
+const NEXT_FIELD = new RegExp(String.raw`${FIELD_START}(=(?!=)|:(?=[ \t\r\n]|$))`, "i");
+// Debajo de Bearer, un `:` sin espacio también puede ser el separador de una propiedad de código.
+const BEARER_FIELD = new RegExp(`${FIELD_START}(?:=(?!=)|:)`, "i");
 const BLOCK_MARK = String.raw`(?:#{1,6}|\x60{3,}|~{3,})(?=[ \t\r\n]|$)`;
-const CONTINUED = new RegExp(String.raw`${SECRET_FIELD}(["']?[ \t]*=(?!=))[ \t]*\r?\n[ \t]*(?!${NEXT_FIELD}|${BLOCK_MARK})(?:${QUOTED}|[^\s"']\S*)`, "gi");
+const CONTINUED = new RegExp(String.raw`(${SECRET_FIELD}["']?[ \t]*=(?!=))([ \t]*\r?\n[ \t]*)(?!${BLOCK_MARK})(?:${QUOTED}|[^\s"']\S*)`, "gi");
 /** Un valor suelto es un secreto si no parece una palabra ni código: «GH_TOKEN: queda en el log» es prosa, y
  * `key = finding.comment.key` o `key: Text(64)` son código; «password: hunter2», no. */
 const credential = (value: string) => (value.length >= 16 || (value.length >= 6 && /[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]/.test(value)))
 	&& !/[()[\]]/.test(value) && !(value.length < 40 && /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/.test(value));
 export const HIDDEN = "[tapado]";
+const restOfLine = (value: string, start: number) => {
+	const newline = value.indexOf("\n", start);
+	return value.slice(start, newline === -1 ? value.length : newline);
+};
+
+function redactContinued(value: string): string {
+	const continued = new RegExp(CONTINUED);
+	let result = "", end = 0;
+	for (let match; (match = continued.exec(value));) {
+		const prefix = match[1]!, start = match.index + prefix.length + match[2]!.length;
+		const line = restOfLine(value, start), field = NEXT_FIELD.exec(line);
+		// Sólo se reclasifican los campos con `=` y minúsculas. Si la línea contiene una asignación a un secreto, queda
+		// disponible para que esa asignación se tape por su cuenta (también si tiene su propia continuación).
+		if (field && (field[2] === ":" || /^[A-Z0-9_-]+$/.test(field[1]!) || SECRET_ASSIGNMENT.test(line))) {
+			continued.lastIndex = start;
+			continue;
+		}
+		result += value.slice(end, match.index) + prefix + HIDDEN;
+		end = continued.lastIndex;
+	}
+	return result + value.slice(end);
+}
+
 /** Ej.: «GH_TOKEN=ghp_abc123…» → «GH_TOKEN=[tapado]»; «Authorization: Bearer abc…» → «Authorization: Bearer [tapado]». Un
  * `NOMBRE=valor` pegado (como en un .env o una línea de comando) o un valor entre comillas siempre se tapa; con espacios, sólo
  * si el valor parece una credencial. Un `=` al final de una línea con valor en la inmediatamente siguiente (aun con sangría)
- * cuenta como pegado: se tapan el salto y el valor, sin tomar otra asignación por una continuación. */
+ * cuenta como pegado: se tapan el salto y el valor, salvo ante una clave YAML, un encabezado o cerco de Markdown, o un campo
+ * con `=` que esté en mayúsculas o contenga una asignación a un secreto. Para `Bearer` en dos líneas se conserva el salto y la sangría; el valor
+ * tiene que parecer una credencial y no una asignación. */
 export function redact(value: string): string {
-	return value.replace(KNOWN_TOKEN, HIDDEN).replace(BEARER, (_all, bearer: string) => `${bearer}${HIDDEN}`)
-		.replace(CONTINUED, (_all, name: string, separator: string) => `${name}${separator}${HIDDEN}`)
-		.replace(ASSIGNED, (all, name: string, separator: string, secret: string) =>
-			separator === "=" || /^["']/.test(secret) || credential(secret) ? `${name}${separator}${HIDDEN}` : all);
+	// Antes de KNOWN_TOKEN para tapar el valor entero de Bearer y no sólo un prefijo conocido.
+	const tokens = value.replace(BEARER, (all, bearer: string, gap: string, secret: string, offset: number) => {
+		if (gap.includes("\n")) {
+			if (!credential(secret)) return all;
+			const line = restOfLine(value, offset + bearer.length), assignment = SECRET_ASSIGNMENT.exec(line);
+			// Una asignación a un secreto también puede empezar dentro del tramo que taparía Bearer.
+			if (BEARER_FIELD.test(line) || (assignment && assignment.index < secret.length)) return all;
+		}
+		return `${bearer}${HIDDEN}`;
+	}).replace(KNOWN_TOKEN, HIDDEN);
+	return redactContinued(tokens).replace(ASSIGNED, (all, name: string, separator: string, secret: string) =>
+		separator === "=" || /^["']/.test(secret) || credential(secret) ? `${name}${separator}${HIDDEN}` : all);
 }
 
 /** Una ruta relativa del repo, sin `..` ni controles: lo demás no se publica como ubicación. */

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { defaultFlowConfig } from "../src/flow/config.ts";
 import { lensesOf, numbered, opensRound, parseLensReply, redact, safePath, uncut, weight } from "../src/flow/findings.ts";
+import { flowBranch } from "../src/flow/git.ts";
 import { applyHandled, checkHandled } from "../src/flow/handled.ts";
 import { asksNothing, classesOf, COMMENT_CLASSES, commentId, commentUrl, entersRound, HANDLED_MAX, markHandled, PARENT_MAX, rememberClasses, sortByClass, type CommentClass, type Person } from "../src/flow/people.ts";
 import { classifierSystem, classifierUser, cutMarked, fence, GENERATED_GLOBS, GENERATED_NAMES, GENERATED_SUFFIXES, SENSITIVE_GLOBS, INDICATION_TEXT_MAX, INDICATIONS_BUDGET, indicationsSection, LENS_MAX_TOOL_CALLS, LENS_PART_BUDGET, lensParts, lensSystem, lensUser, omittedPath, readableByVerifier, VERIFIER_COMMENT_MAX, verifierDiff, verifierSystem, verifierUser, type Indication } from "../src/flow/lenses.ts";
@@ -202,6 +203,8 @@ test("findings: los secretos se tapan: tokens de GitHub y los valores de *_TOKEN
 
 test("findings: un valor en la línea inmediata después de = se tapa como pegado", () => {
 	for (const [raw, want] of [
+		["DB_PASSWORD=\na=b", "DB_PASSWORD=[tapado]"],
+		["DB_PASSWORD=\r\n\t a=b y sigue", "DB_PASSWORD=[tapado] y sigue"],
 		["DB_PASSWORD=\ngirasol", "DB_PASSWORD=[tapado]"],
 		["API_KEY=\nabc12", "API_KEY=[tapado]"],
 		["DB_PASSWORD= \t\r\n  \tgirasol\r\nsigue", "DB_PASSWORD=[tapado]\r\nsigue"],
@@ -226,12 +229,37 @@ test("findings: una comilla escapada no cierra un valor entre comillas", () => {
 	}
 });
 
-test("findings: una asignación vacía no se come otro campo ni el Markdown de la línea siguiente", () => {
+test("findings: la barra antes del cierre de una comilla simple también puede ser literal", () => {
+	const value = String.raw`'girasol\'`;
+	for (const [separator, expected] of [["=", "="], [": ", ": "], ["=\n\t", "="]] as const) {
+		assert.equal(redact(`DB_PASSWORD${separator}${value} y sigue\n'otra línea'`), `DB_PASSWORD${expected}[tapado] y sigue\n'otra línea'`);
+	}
+});
+
+test("findings: una asignación vacía preserva otros campos, encabezados y cercos", () => {
 	const template = "```env\nOPENAI_API_KEY=\nANTHROPIC_API_KEY=\nAPP_ENV=local\nDB_PASSWORD=\n```";
 	assert.equal(redact(template), template);
-	assert.equal(redact("API_KEY=\n\tAPP_ENV: local"), "API_KEY=\n\tAPP_ENV: local");
+	assert.equal(redact("API_KEY=\n\tapp_env: local"), "API_KEY=\n\tapp_env: local");
+	assert.equal(redact("API_KEY=\n\tnombredecampolargo:valor"), "API_KEY=[tapado]");
 	assert.equal(redact("API_KEY=\n## Tests"), "API_KEY=\n## Tests");
 	assert.equal(redact("API_KEY=\nexport DB_PASSWORD=\n  girasol"), "API_KEY=\nexport DB_PASSWORD=[tapado]", "el siguiente campo conserva su nombre y tapa su propio valor");
+	assert.equal(redact('API_KEY=\n  db_password="girasol azul"'), "API_KEY=\n  db_password=[tapado]");
+	assert.equal(redact("API_KEY=\n  db_password=\n  girasol"), "API_KEY=\n  db_password=[tapado]");
+	assert.equal(redact('API_KEY=\nmodo=DB_PASSWORD="girasol azul"'), "API_KEY=\nmodo=DB_PASSWORD=[tapado]");
+	assert.equal(redact('API_KEY=\n"modo=DB_PASSWORD=girasol azul" y sigue'), "API_KEY=[tapado] y sigue", "la continuación entrecomillada se sigue tapando entera");
+});
+
+test("findings: Bearer tapa credenciales en la línea inmediata sin comerse asignaciones ni prosa", () => {
+	for (const gap of [" ", "\n", " \r\n\t "]) {
+		assert.equal(redact(`Authorization: Bearer${gap}abc123def456 y sigue`), `Authorization: Bearer${gap}[tapado] y sigue`);
+		assert.equal(redact(`Authorization: Bearer${gap}ghp_${"abc123".repeat(6)}.sufijo y sigue`), `Authorization: Bearer${gap}[tapado] y sigue`);
+	}
+	for (const unchanged of ["Bearer\n\t\nabc123def456", "Bearer\nAuthorization: otra cosa", "Bearer\ncredenciales por venir", "Bearer\nabc1234",
+		"Bearer\nnombredecampolargo:valor", "Bearer\r\n\tnombre_de_campo:'valor azul'"]) {
+		assert.equal(redact(unchanged), unchanged);
+	}
+	assert.equal(redact('Bearer\n  DB_PASSWORD="girasol azul"'), "Bearer\n  DB_PASSWORD=[tapado]");
+	assert.equal(redact('Bearer\n  DB_PASSWORD:"girasol azul"'), "Bearer\n  DB_PASSWORD:[tapado]");
 });
 
 test("review-comment: el marcador de OMI va en la primera línea; sólo ahí es de OMI", () => {
@@ -531,15 +559,18 @@ test("prompts: la corrección recibe de un hallazgo verificado todos los lentes 
 	assert.doesNotMatch(kickoff, /Indicaciones de la persona/, "sin indicaciones, no hay sección");
 });
 
-test("prompts (#187): el Implementador recibe el título y todo el cuerpo disponible con los secretos tapados, al arrancar y al corregir", () => {
-	const issue = { ...state().issue, title: "Pedido con API_KEY=abc12", body: `DB_PASSWORD=\ngirasol\n${"relleno ".repeat(15_010)}\nFIN DEL PEDIDO` };
-	const one = round(), saved = state({ issue, rounds: [one] }), config = defaultFlowConfig();
+test("prompts (#187, #193): el Implementador recibe rama, título y cuerpo con los secretos tapados, al arrancar y al corregir", () => {
+	const issue = { ...state().issue, number: 42, title: "DB_PASSWORD=pradera no anda", body: `DB_PASSWORD=\ngirasol\n${"relleno ".repeat(15_010)}\nFIN DEL PEDIDO` };
+	const branch = flowBranch(issue.number, issue.title);
+	assert.equal(branch, "omi/42-db-password-tapado-no-anda");
+	const one = round(), saved = state({ issue, branch, rounds: [one] }), config = defaultFlowConfig();
 	for (const prompt of [implementationKickoff(saved, config, false), correctionKickoff(saved, one, config, false, false)]) {
-		assert.match(prompt, /Pedido con API_KEY=\[tapado\]\n\nDB_PASSWORD=\[tapado\]/);
+		assert.ok(prompt.includes(`rama ${branch}`));
+		assert.match(prompt, /DB_PASSWORD=\[tapado\] no anda\n\nDB_PASSWORD=\[tapado\]/);
 		assert.match(prompt, /FIN DEL PEDIDO/);
-		assert.doesNotMatch(prompt, /abc12|girasol|… \(\+\d+ caracteres\)/);
+		assert.doesNotMatch(prompt, /pradera|girasol|… \(\+\d+ caracteres\)/);
 	}
-	assert.equal(saved.issue.title, "Pedido con API_KEY=abc12");
+	assert.equal(saved.issue.title, "DB_PASSWORD=pradera no anda");
 	assert.ok(saved.issue.body.startsWith("DB_PASSWORD=\ngirasol\n"));
 });
 

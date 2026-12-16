@@ -53,9 +53,13 @@ Las preguntas de OMI bajan el panel mientras esperan la respuesta. Con el flujo 
 2. **Issue.** Con `#N`, lee el issue. Con un texto o con el chat, **todavía no hay issue**: el pedido queda en un estado provisorio
    (`<git-common-dir>/omi/flow/draft-<id>.json`) y `disambiguation` crea el issue al terminar; ahí el estado pasa a `<N>.json`. Si el
    `.omi/flow.json` o la base fallan, no queda nada creado. El pedido en texto se guarda **tal cual**, sin recortarle los espacios ni los saltos; con el issue
-   nuevo no puede pasar de 50 000 caracteres: es un límite de OMI, que le suma su sección para quedar bajo los 65 536 caracteres que documenta GitHub. Ese límite no se aplica a un issue que **ya existe**: GitHub aceptó uno de 72 361 caracteres (#133). En los prompts se tapan los secretos del título y del cuerpo sin cambiar el pedido original. Salvo para el Implementador, el límite del pedido en el prompt es de 120 000 caracteres **después del tapado**; lo que queda afuera se avisa con «… (+N caracteres)».
-3. **Worktree.** Sale con el issue: `<repo>-worktrees/omi-<N>`, en la rama `omi/<N>-<slug>`. Si el repo principal tiene cambios sin
-   commitear, los lleva al worktree y avisa. Con un pedido en texto, se crea al terminar `disambiguation`; hasta entonces la sesión
+   nuevo no puede pasar de 50 000 caracteres: es un límite de OMI, que le suma su sección para quedar bajo los 65 536 caracteres que documenta GitHub.
+   Ese límite no se aplica a un issue que **ya existe**: GitHub aceptó uno de 72 361 caracteres (#133). Para un issue nuevo, OMI tapa el título elegido
+   antes de abreviarlo a 80 caracteres. En los prompts se tapan los secretos del título y del cuerpo sin reescribir el pedido original en GitHub. Salvo para
+   el Implementador, el límite del pedido en el prompt es de 120 000 caracteres **después del tapado**; lo que queda afuera se avisa con «… (+N caracteres)».
+3. **Worktree.** Sale con el issue: `<repo>-worktrees/omi-<N>`, en la rama `omi/<N>-<slug>`. El slug se arma a partir del título tapado.
+   Al retomar, se conserva la rama guardada. Si el repo principal tiene cambios sin commitear, los lleva al worktree y avisa. Con un
+   pedido en texto, se crea al terminar `disambiguation`; hasta entonces la sesión
    sigue en el repo principal. De lo que el repo principal tiene sin commitear se llevan **sólo los archivos que ya estaban al arrancar el pedido** (el estado los
    anota): lo que cambia después, mientras `disambiguation` pregunta, no es de este pedido, queda donde está y OMI avisa.
 4. **Sesión.** La sesión queda atada al worktree: `read`, `edit`, `write`, `grep`, `find`, `ls` y `bash` trabajan ahí, y las
@@ -227,7 +231,8 @@ Una inferencia que resolvió el pedido dice «Lo dice el pedido», la opción y,
   Quien editó es el **último editor del cuerpo que no es la cuenta que corre OMI** (`userContentEdits` de GraphQL): OMI también edita el cuerpo, y a veces después de la
   persona. Ej.: la persona agrega «y que funcione en mobile» después del triage: eso entra en la **ronda de `plan`** (si llega antes de que esa revisión lea los comentarios) o, si no, en la **próxima revisión que los lea** (otra ronda de `plan` o la de `pr`), como un comentario suyo (de `edit`), si tiene
   permiso de escritura, y OMI lo responde en el issue como a cualquier otro. El comentario dice cómo dice ahora la zona que cambió y cómo decía, con palabras enteras y lo que la
-  rodea. Si GitHub no dice quién lo editó, no cuenta. Se lee el cuerpo aunque el issue ya esté cerrado.
+  rodea. Se tapan ambas versiones antes de recortar el extracto; si quedan iguales, el comentario sólo dice «Editó el pedido del issue.».
+  Si GitHub no dice quién lo editó, no cuenta. Se lee el cuerpo aunque el issue ya esté cerrado.
 - Todo lo que se publica pasa por el **tapado de secretos** y por `src/flow/markdown.ts`, como el resto: un `GH_TOKEN=ghp_…` sale tapado y una `@mención` o un link no quedan activos.
 
 ## Rondas de `pr`
@@ -495,9 +500,14 @@ step es el de la Fase 2. Un `pr` sólo con lentes de workflow abre rondas igual.
 **Lo que se publica.** Todo texto de un lente, del Implementador o de un comentario ajeno pasa primero por el tapado de los valores
 con forma de secreto y después por `src/flow/markdown.ts`: en GitHub no queda activo ni un link, ni una mención, ni HTML, ni un
 marcador de OMI. Se tapan los tokens con forma conocida (los de GitHub: `ghp_`, `gho_`, `ghs_`, `ghu_` y `github_pat_`; `sk-…`;
-`AKIA…`; `xox…`), lo que sigue a `Bearer`, y el valor de algo que se llama token, key, secret o password: siempre si va pegado
-(`GH_TOKEN=…`, `password=…`) o entre comillas (`api_key: "…"`), y con espacios sólo si parece una credencial. Un `=` al final de una línea también cuenta como pegado si el valor está en la línea inmediatamente siguiente, aun con sangría. Esto no se aplica a `:`, ni se toma otra asignación o un encabezado de Markdown por un valor. Una frase como «el
-GH_TOKEN: queda en el log» y el código que cita un lente (`token == null`, `key = comment.key`) no pierden nada. Es una heurística:
+`AKIA…`; `xox…`), lo que sigue a `Bearer` y el valor de algo que se llama token, key, secret o password. Para `Bearer` también se tapa el valor
+en la línea inmediatamente siguiente, sin saltar líneas en blanco y sólo si parece una credencial, no una asignación. Para un campo con
+nombre de secreto, el valor se tapa siempre si va pegado (`GH_TOKEN=…`, `password=…`) o entre comillas (`api_key: "…"`), y con espacios
+sólo si parece una credencial. Un `=` al final de una línea también cuenta como pegado si el valor está en la línea inmediatamente siguiente,
+aun con sangría. Esto no se aplica a `:`. Se preservan las claves YAML, los encabezados y cercos de Markdown y los campos en mayúsculas
+con `=` (con o sin `export`). Un campo con minúsculas y `=` puede tomarse por un valor, salvo si la línea contiene una asignación a un
+secreto: una plantilla con nombres en minúsculas puede perder un nombre. Una frase como «el GH_TOKEN: queda en el log» y el código que
+cita un lente (`token == null`, `key = comment.key`) no pierden nada. Es una heurística:
 puede dejar sin tapar un secreto (una contraseña con espacio, de sólo letras y corta) y puede tapar de más (un `key=valor` pegado se tapa
 siempre, aunque el valor no sea un secreto). Las indicaciones de la persona que ven los lentes y el verificador pasan por el mismo tapado. No hay limpieza retroactiva: si ya se publicó una cita con un secreto, se corrige a mano.
 

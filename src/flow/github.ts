@@ -4,6 +4,7 @@
 // Lo que vuelve de GitHub es dato: se valida antes de usarlo y nunca se ejecuta.
 import type { Runner } from "../core/exec.ts";
 import { MERGE_METHODS, pathKind, type MergeMethod } from "./config.ts";
+import { redact } from "./findings.ts";
 import { SHA } from "./git.ts";
 import { shorten } from "./words.ts";
 import { terminalSafe } from "./terminal.ts";
@@ -69,13 +70,14 @@ export async function readIssue(g: GitHub, root: string, repo: string, number: n
 /** Cuánto puede medir el pedido de un issue nuevo: un tope propio de OMI, no el de GitHub (que aceptó un cuerpo de 72 361 caracteres en #133). Deja lugar para la sección de OMI (issue-section.ts,
  * de hasta unos 12 000) bajo los 65 536 que documenta GitHub, así un issue nuevo entra siempre. Un issue que ya existe no se mide contra esto: OMI intenta la edición y mira qué dice GitHub (`bodyTooLong`). */
 export const ISSUE_REQUEST_MAX = 50_000;
-/** El título sale de la primera línea del pedido (o es `title`, si ya lo tiene); el pedido es el texto tal cual: se valida con una copia recortada y se guarda el original,
- * así el cuerpo del issue lo lleva byte a byte. Ej.: «arreglá el login\n…» → «arreglá el login». */
+/** El título sale de la primera línea del pedido (o es `title`, si ya lo tiene) y se tapa antes de abreviarlo. El pedido es el texto tal cual:
+ * se valida con una copia recortada y se guarda el original, así el cuerpo del issue lo lleva byte a byte. */
 export function issueDraft(text: string, title?: string): { title: string; request: string } {
 	const trimmed = text.trim();
 	if (!trimmed) throw new Error("Falta el pedido: /omi-flow <qué hacer>");
 	if (text.length > ISSUE_REQUEST_MAX) throw new Error(`El pedido es demasiado largo para un issue de GitHub: hasta ${ISSUE_REQUEST_MAX} caracteres, porque OMI le suma su sección`);
-	return { title: shorten(title?.trim() || (trimmed.split("\n").find((line) => line.trim()) ?? trimmed), 80), request: text };
+	const heading = title?.trim() || (trimmed.split("\n").find((line) => line.trim()) ?? trimmed);
+	return { title: shorten(redact(heading), 80), request: text };
 }
 /** Crea el issue con ese título y cuerpo (que ya trae el pedido arriba y la sección de OMI, issue-section.ts) y devuelve su número y su link, sin leerlo de vuelta:
  * quien llama lo guarda apenas GitHub lo confirma, así un fallo después no deja un issue que nadie sabe que existe. */
