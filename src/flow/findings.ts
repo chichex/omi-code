@@ -41,7 +41,10 @@ const QUOTED = String.raw`"(?:[^"\\\r\n]|\\[^\r\n])*"|'(?:(?:[^'\\\r\n]|\\[^\r\n
 const SEPARATOR = String.raw`["']?[ \t]*(?:=(?!=)|:)`;
 const ASSIGNED = new RegExp(String.raw`(${SECRET_FIELD})(${SEPARATOR}[ \t]*)(${QUOTED}|[^\s"'\x60,;)]+)`, "gi");
 const SECRET_ASSIGNMENT = new RegExp(`${SECRET_FIELD}${SEPARATOR}`, "i");
-const NEXT_FIELD = /^(?:export[ \t]+)?([A-Za-z_][\w-]*)[ \t]*(=(?!=)|:(?=[ \t\r\n]|$))/i;
+const FIELD_START = String.raw`^(?:export[ \t]+)?([A-Za-z_][\w-]*)[ \t]*`;
+const NEXT_FIELD = new RegExp(String.raw`${FIELD_START}(=(?!=)|:(?=[ \t\r\n]|$))`, "i");
+// Debajo de Bearer, un `:` sin espacio también puede ser el separador de una propiedad de código.
+const BEARER_FIELD = new RegExp(`${FIELD_START}(?:=(?!=)|:)`, "i");
 const BLOCK_MARK = String.raw`(?:#{1,6}|\x60{3,}|~{3,})(?=[ \t\r\n]|$)`;
 const CONTINUED = new RegExp(String.raw`(${SECRET_FIELD}["']?[ \t]*=(?!=))([ \t]*\r?\n[ \t]*)(?!${BLOCK_MARK})(?:${QUOTED}|[^\s"']\S*)`, "gi");
 /** Un valor suelto es un secreto si no parece una palabra ni código: «GH_TOKEN: queda en el log» es prosa, y
@@ -75,8 +78,8 @@ function redactContinued(value: string): string {
 /** Ej.: «GH_TOKEN=ghp_abc123…» → «GH_TOKEN=[tapado]»; «Authorization: Bearer abc…» → «Authorization: Bearer [tapado]». Un
  * `NOMBRE=valor` pegado (como en un .env o una línea de comando) o un valor entre comillas siempre se tapa; con espacios, sólo
  * si el valor parece una credencial. Un `=` al final de una línea con valor en la inmediatamente siguiente (aun con sangría)
- * cuenta como pegado: se tapan el salto y el valor, salvo ante una clave YAML, una marca de Markdown o un campo con `=` que esté
- * en mayúsculas o contenga una asignación a un secreto. Para `Bearer` en dos líneas se conserva el salto y la sangría; el valor
+ * cuenta como pegado: se tapan el salto y el valor, salvo ante una clave YAML, un encabezado o cerco de Markdown, o un campo
+ * con `=` que esté en mayúsculas o contenga una asignación a un secreto. Para `Bearer` en dos líneas se conserva el salto y la sangría; el valor
  * tiene que parecer una credencial y no una asignación. */
 export function redact(value: string): string {
 	// Antes de KNOWN_TOKEN para tapar el valor entero de Bearer y no sólo un prefijo conocido.
@@ -84,8 +87,8 @@ export function redact(value: string): string {
 		if (gap.includes("\n")) {
 			if (!credential(secret)) return all;
 			const line = restOfLine(value, offset + bearer.length), assignment = SECRET_ASSIGNMENT.exec(line);
-			// ASSIGNED reconoce también casos que no son campos YAML, como DB_PASSWORD:"…" sin espacio.
-			if (NEXT_FIELD.test(line) || (assignment && assignment.index < secret.length)) return all;
+			// Una asignación a un secreto también puede empezar dentro del tramo que taparía Bearer.
+			if (BEARER_FIELD.test(line) || (assignment && assignment.index < secret.length)) return all;
 		}
 		return `${bearer}${HIDDEN}`;
 	}).replace(KNOWN_TOKEN, HIDDEN);

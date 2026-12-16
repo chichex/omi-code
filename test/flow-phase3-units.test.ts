@@ -236,10 +236,11 @@ test("findings: la barra antes del cierre de una comilla simple también puede s
 	}
 });
 
-test("findings: una asignación vacía no se come otro campo ni el Markdown de la línea siguiente", () => {
+test("findings: una asignación vacía preserva otros campos, encabezados y cercos", () => {
 	const template = "```env\nOPENAI_API_KEY=\nANTHROPIC_API_KEY=\nAPP_ENV=local\nDB_PASSWORD=\n```";
 	assert.equal(redact(template), template);
 	assert.equal(redact("API_KEY=\n\tapp_env: local"), "API_KEY=\n\tapp_env: local");
+	assert.equal(redact("API_KEY=\n\tnombredecampolargo:valor"), "API_KEY=[tapado]");
 	assert.equal(redact("API_KEY=\n## Tests"), "API_KEY=\n## Tests");
 	assert.equal(redact("API_KEY=\nexport DB_PASSWORD=\n  girasol"), "API_KEY=\nexport DB_PASSWORD=[tapado]", "el siguiente campo conserva su nombre y tapa su propio valor");
 	assert.equal(redact('API_KEY=\n  db_password="girasol azul"'), "API_KEY=\n  db_password=[tapado]");
@@ -253,7 +254,8 @@ test("findings: Bearer tapa credenciales en la línea inmediata sin comerse asig
 		assert.equal(redact(`Authorization: Bearer${gap}abc123def456 y sigue`), `Authorization: Bearer${gap}[tapado] y sigue`);
 		assert.equal(redact(`Authorization: Bearer${gap}ghp_${"abc123".repeat(6)}.sufijo y sigue`), `Authorization: Bearer${gap}[tapado] y sigue`);
 	}
-	for (const unchanged of ["Bearer\n\t\nabc123def456", "Bearer\nAuthorization: otra cosa", "Bearer\ncredenciales por venir", "Bearer\nabc1234"]) {
+	for (const unchanged of ["Bearer\n\t\nabc123def456", "Bearer\nAuthorization: otra cosa", "Bearer\ncredenciales por venir", "Bearer\nabc1234",
+		"Bearer\nnombredecampolargo:valor", "Bearer\r\n\tnombre_de_campo:'valor azul'"]) {
 		assert.equal(redact(unchanged), unchanged);
 	}
 	assert.equal(redact('Bearer\n  DB_PASSWORD="girasol azul"'), "Bearer\n  DB_PASSWORD=[tapado]");
