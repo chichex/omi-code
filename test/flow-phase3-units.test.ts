@@ -213,6 +213,27 @@ test("findings: un valor en la línea inmediata después de = se tapa como pegad
 	}
 });
 
+test("findings: en una continuación, la puntuación también puede ser parte del valor sin comillas", () => {
+	for (const value of [";girasol", ",girasol", ")girasol", "`girasol", "gira;sol"]) {
+		assert.equal(redact(`DB_PASSWORD=\n  ${value} y sigue`), "DB_PASSWORD=[tapado] y sigue");
+	}
+});
+
+test("findings: una comilla escapada no cierra un valor entre comillas", () => {
+	for (const value of [String.raw`"abc\" girasol"`, String.raw`'abc\' girasol'`, String.raw`"girasol\\"`]) {
+		assert.equal(redact(`DB_PASSWORD=\n${value} y sigue`), "DB_PASSWORD=[tapado] y sigue");
+		assert.equal(redact(`DB_PASSWORD=${value} y sigue`), "DB_PASSWORD=[tapado] y sigue");
+	}
+});
+
+test("findings: una asignación vacía no se come otro campo ni el Markdown de la línea siguiente", () => {
+	const template = "```env\nOPENAI_API_KEY=\nANTHROPIC_API_KEY=\nAPP_ENV=local\nDB_PASSWORD=\n```";
+	assert.equal(redact(template), template);
+	assert.equal(redact("API_KEY=\n\tAPP_ENV: local"), "API_KEY=\n\tAPP_ENV: local");
+	assert.equal(redact("API_KEY=\n## Tests"), "API_KEY=\n## Tests");
+	assert.equal(redact("API_KEY=\nexport DB_PASSWORD=\n  girasol"), "API_KEY=\nexport DB_PASSWORD=[tapado]", "el siguiente campo conserva su nombre y tapa su propio valor");
+});
+
 test("review-comment: el marcador de OMI va en la primera línea; sólo ahí es de OMI", () => {
 	assert.equal(isOmiBody("<!-- omi-flow:round:1 -->\nhola"), true); assert.equal(isOmiBody("  <!-- omi-flow:reply:pr:5 -->"), true);
 	assert.equal(isOmiBody("hola\n<!-- omi-flow:round:1 -->"), false); assert.equal(isOmiBody("<!-- otro -->"), false);

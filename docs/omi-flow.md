@@ -496,7 +496,7 @@ step es el de la Fase 2. Un `pr` sólo con lentes de workflow abre rondas igual.
 con forma de secreto y después por `src/flow/markdown.ts`: en GitHub no queda activo ni un link, ni una mención, ni HTML, ni un
 marcador de OMI. Se tapan los tokens con forma conocida (los de GitHub: `ghp_`, `gho_`, `ghs_`, `ghu_` y `github_pat_`; `sk-…`;
 `AKIA…`; `xox…`), lo que sigue a `Bearer`, y el valor de algo que se llama token, key, secret o password: siempre si va pegado
-(`GH_TOKEN=…`, `password=…`) o entre comillas (`api_key: "…"`), y con espacios sólo si parece una credencial. Un `=` al final de una línea también cuenta como pegado si el valor está en la línea inmediatamente siguiente, aun con sangría; esto no se aplica a `:`. Una frase como «el
+(`GH_TOKEN=…`, `password=…`) o entre comillas (`api_key: "…"`), y con espacios sólo si parece una credencial. Un `=` al final de una línea también cuenta como pegado si el valor está en la línea inmediatamente siguiente, aun con sangría. Esto no se aplica a `:`, ni se toma otra asignación o un encabezado de Markdown por un valor. Una frase como «el
 GH_TOKEN: queda en el log» y el código que cita un lente (`token == null`, `key = comment.key`) no pierden nada. Es una heurística:
 puede dejar sin tapar un secreto (una contraseña con espacio, de sólo letras y corta) y puede tapar de más (un `key=valor` pegado se tapa
 siempre, aunque el valor no sea un secreto). Las indicaciones de la persona que ven los lentes y el verificador pasan por el mismo tapado. No hay limpieza retroactiva: si ya se publicó una cita con un secreto, se corrige a mano.
