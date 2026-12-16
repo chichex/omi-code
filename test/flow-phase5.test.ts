@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { OMI_LENSES, type FlowStep } from "../src/flow/config.ts";
-import { lensSystem, lensUser, PLAN_INSTRUCTIONS, planContext, planLensSystem, planVerifierSystem, requestFence, verifierSystem, verifierUser, type PlanContext } from "../src/flow/lenses.ts";
+import { lensSystem, lensUser, PLAN_INSTRUCTIONS, PLAN_REQUEST_MAX, planContext, planLensSystem, planVerifierSystem, requestFence, verifierSystem, verifierUser, type PlanContext } from "../src/flow/lenses.ts";
 import { implementationPlanLines, isMarked, parsePlanReply, planAsk, planContextOf, planMarkdown, planNotes, PLAN_MAX } from "../src/flow/plan.ts";
 import { localIso, PLAN_MARKER, PLAN_ROUND_MARKER, planRoundComment, readStamp } from "../src/flow/review-comment.ts";
 import { updateFlowState, type FlowState, type Plan, type PlanVersion } from "../src/flow/state.ts";
@@ -663,6 +663,24 @@ test("plan: todos los lentes que acepta .omi/flow.json tienen instrucciones para
 	assert.ok(requestFence({ title: "t", body: "x".repeat(72_361) }).length > 72_361, "un pedido de 72 361 caracteres entra entero");
 	assert.ok(/… \(\+\d+ caracteres\)\n`{3,}$/.test(requestFence({ title: "t", body: "x".repeat(130_000) })), "uno de 130 000 lleva la marca de lo que falta");
 	assert.ok(!/… \(\+\d+ caracteres\)/.test(requestFence({ title: "t", body: "x".repeat(119_990) })), "y uno de 119 990 no");
+});
+
+test("requestFence (#187): se tapan el título y el cuerpo, incluso pasado el carácter 20 000", () => {
+	const body = `${"relleno ".repeat(3_750)}\nDB_PASSWORD=\ngirasol\nFin del pedido.`;
+	const shown = requestFence({ title: "Pedido con API_KEY=abc12", body });
+	assert.match(shown, /Pedido con API_KEY=\[tapado\]/);
+	assert.match(shown, /DB_PASSWORD=\[tapado\]\nFin del pedido\./);
+	assert.doesNotMatch(shown, /abc12|girasol|… \(\+\d+ caracteres\)/);
+});
+
+test("requestFence (#187): el corte se hace después de tapar y cuenta lo que la lectura dejó afuera", () => {
+	const title = "Pedido", assignment = "\nGH_TOKEN=", secret = "ghp_abcdefghijklmnop1234", tail = "\nLo que viene después del token.", cut = 31;
+	const filler = "x".repeat(PLAN_REQUEST_MAX - title.length - 2 - assignment.length - 13);
+	const body = `${filler}${assignment}${secret}${tail}`, clean = `${title}\n\n${filler}${assignment}[tapado]${tail}`;
+	assert.equal(`${title}\n\n${body}`.slice(PLAN_REQUEST_MAX - 13, PLAN_REQUEST_MAX), secret.slice(0, 13), "el corte del original partiría el token");
+	const shown = requestFence({ title, body, cut });
+	assert.equal(shown, `\`\`\`\n${clean.slice(0, PLAN_REQUEST_MAX)}… (+${clean.length - PLAN_REQUEST_MAX + cut} caracteres)\n\`\`\``);
+	assert.doesNotMatch(shown, /ghp_/);
 });
 
 test("plan: stepRun corre plan con «con plan» (o sin triage) y lo saltea con «sin plan», diciendo lo que dijo el triage", () => {

@@ -33,8 +33,15 @@ const BEARER = /\b(Bearer[ \t]+)[A-Za-z0-9._~+/=-]{8,}/gi;
 // Y, por nombre, el valor de algo que se llama token, key, secret o password, sin importar mayúsculas: GH_TOKEN, api_key,
 // «password», DB_PASSWORD. El nombre empieza en un borde: «monkey» no es una key.
 const SECRET_NAME = "(?:[A-Za-z0-9]+[_-])*(?:token|key|secret|passw(?:or)?d|pwd)(?:[_-][A-Za-z0-9]+)*";
+const SECRET_FIELD = `(?<![A-Za-z0-9_-])(${SECRET_NAME})`;
+// Un escape no cierra las comillas. El cierre tiene que estar en la misma línea que la apertura.
+const QUOTED = String.raw`"(?:[^"\\\r\n]|\\[^\r\n])*"|'(?:[^'\\\r\n]|\\[^\r\n])*'`;
 // «==» y «===» comparan, no asignan: `token == null` no tiene un valor que tapar.
-const ASSIGNED = new RegExp(`(?<![A-Za-z0-9_-])(${SECRET_NAME})(["']?[ \\t]*(=(?!=)|:)[ \\t]*)("[^"\\n]*"|'[^'\\n]*'|[^\\s"'\`,;)]+)`, "gi");
+const ASSIGNED = new RegExp(`${SECRET_FIELD}(["']?[ \\t]*(?:=(?!=)|:)[ \\t]*)(${QUOTED}|[^\\s"'\`,;)]+)`, "gi");
+// En la línea siguiente la puntuación puede ser parte del valor. No se toma otro campo, un encabezado ni un cerco de Markdown por un valor.
+const NEXT_FIELD = String.raw`(?:export[ \t]+)?[A-Za-z_][\w-]*[ \t]*(?:=(?!=)|:(?=[ \t\r\n]|$))`;
+const BLOCK_MARK = String.raw`(?:#{1,6}|\x60{3,}|~{3,})(?=[ \t\r\n]|$)`;
+const CONTINUED = new RegExp(String.raw`${SECRET_FIELD}(["']?[ \t]*=(?!=))[ \t]*\r?\n[ \t]*(?!${NEXT_FIELD}|${BLOCK_MARK})(?:${QUOTED}|[^\s"']\S*)`, "gi");
 /** Un valor suelto es un secreto si no parece una palabra ni código: «GH_TOKEN: queda en el log» es prosa, y
  * `key = finding.comment.key` o `key: Text(64)` son código; «password: hunter2», no. */
 const credential = (value: string) => (value.length >= 16 || (value.length >= 6 && /[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]/.test(value)))
@@ -42,10 +49,12 @@ const credential = (value: string) => (value.length >= 16 || (value.length >= 6 
 export const HIDDEN = "[tapado]";
 /** Ej.: «GH_TOKEN=ghp_abc123…» → «GH_TOKEN=[tapado]»; «Authorization: Bearer abc…» → «Authorization: Bearer [tapado]». Un
  * `NOMBRE=valor` pegado (como en un .env o una línea de comando) o un valor entre comillas siempre se tapa; con espacios, sólo
- * si el valor parece una credencial. */
+ * si el valor parece una credencial. Un `=` al final de una línea con valor en la inmediatamente siguiente (aun con sangría)
+ * cuenta como pegado: se tapan el salto y el valor, sin tomar otra asignación por una continuación. */
 export function redact(value: string): string {
 	return value.replace(KNOWN_TOKEN, HIDDEN).replace(BEARER, (_all, bearer: string) => `${bearer}${HIDDEN}`)
-		.replace(ASSIGNED, (all, name: string, separator: string, _operator: string, secret: string) =>
+		.replace(CONTINUED, (_all, name: string, separator: string) => `${name}${separator}${HIDDEN}`)
+		.replace(ASSIGNED, (all, name: string, separator: string, secret: string) =>
 			separator === "=" || /^["']/.test(secret) || credential(secret) ? `${name}${separator}${HIDDEN}` : all);
 }
 

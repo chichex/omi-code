@@ -53,7 +53,7 @@ Las preguntas de OMI bajan el panel mientras esperan la respuesta. Con el flujo 
 2. **Issue.** Con `#N`, lee el issue. Con un texto o con el chat, **todavía no hay issue**: el pedido queda en un estado provisorio
    (`<git-common-dir>/omi/flow/draft-<id>.json`) y `disambiguation` crea el issue al terminar; ahí el estado pasa a `<N>.json`. Si el
    `.omi/flow.json` o la base fallan, no queda nada creado. El pedido en texto se guarda **tal cual**, sin recortarle los espacios ni los saltos; con el issue
-   nuevo no puede pasar de 50 000 caracteres: es un límite de OMI, que le suma su sección para quedar bajo los 65 536 caracteres que documenta GitHub. Un issue que **ya existe** no se mide contra ningún tope: GitHub aceptó uno de 72 361 caracteres (#133), y las llamadas lo reciben entero (hasta 120 000 caracteres; lo que pasa de eso lleva la marca «… (+N caracteres)»).
+   nuevo no puede pasar de 50 000 caracteres: es un límite de OMI, que le suma su sección para quedar bajo los 65 536 caracteres que documenta GitHub. Ese límite no se aplica a un issue que **ya existe**: GitHub aceptó uno de 72 361 caracteres (#133). En los prompts se tapan los secretos del título y del cuerpo sin cambiar el pedido original. Salvo para el Implementador, el límite del pedido en el prompt es de 120 000 caracteres **después del tapado**; lo que queda afuera se avisa con «… (+N caracteres)».
 3. **Worktree.** Sale con el issue: `<repo>-worktrees/omi-<N>`, en la rama `omi/<N>-<slug>`. Si el repo principal tiene cambios sin
    commitear, los lleva al worktree y avisa. Con un pedido en texto, se crea al terminar `disambiguation`; hasta entonces la sesión
    sigue en el repo principal. De lo que el repo principal tiene sin commitear se llevan **sólo los archivos que ya estaban al arrancar el pedido** (el estado los
@@ -73,7 +73,7 @@ no existen (`ship` y los steps propios) se saltean con un aviso y quedan anotado
      última ancla de un flujo**: lo de un flujo anterior, con el trabajo de su Implementador, no cuenta; OMI lo publica con los secretos tapados y cada mensaje en un
      bloque de código, hasta 40 000 caracteres: entra siempre el último mensaje de la persona, después los más nuevos, el que no cabe va cortado con su marca
      «… (+N caracteres)» y el texto dice cuántos quedaron afuera). Los comentarios del issue cuentan si son de personas con permiso de
-     escritura, con la misma regla que en `pr`: los de OMI y los de apps no. Entran los 100 más nuevos y cada uno hasta 4 000 caracteres, con su marca si se corta, y lo
+     escritura, con la misma regla que en `pr`: los de OMI y los de apps no. Al leer esos comentarios, OMI tapa los secretos antes de colapsar el relleno y de recortar. Entran los 100 más nuevos y cada uno hasta 4 000 caracteres, con su marca si se corta, y lo
      que queda afuera se dice a quien lo recibe. Los que entran no vuelven a contar como hallazgos en `pr`. Con un issue, las llamadas reciben también su **título**,
      delante del cuerpo: puede ser lo único que dice qué se pidió.
   2. **Exploración.** Una llamada aislada con el modelo de la fila **Exploración** de Perfiles lee el repo en la base fijada (`origin/main`) con `read`,
@@ -90,7 +90,7 @@ no existen (`ship` y los steps propios) se saltean con un aviso y quedan anotado
      modelo), sin cruzar de un texto a otro; no cuentan la exploración, los avisos de OMI ni los autores. Con un pedido tomado del chat, cuenta cada mensaje de la persona por separado: no las respuestas del modelo, ni los rótulos
      («**Persona**», «**Modelo**»), ni el aviso del principio, ni la marca de un mensaje cortado. La cita tiene que tener al menos tres palabras, estar de corrido tal cual (en un párrafo o en un
      encabezado, con el Markdown como está) y, ya limpia (en una línea, sin controles y con los secretos tapados), medir hasta 1 000 caracteres: si pasa, se ignora, no se recorta. Una cita de un comentario que sólo coincide con los escapes de
-     JSON se lee sin ellos antes de contar las palabras, tapar los secretos y guardarla: lo que queda en el estado es el texto del comentario, no su forma escapada. Con una cita así la
+     JSON se lee sin ellos antes de contar las palabras, tapar los secretos y guardarla. OMI tapa la cita antes de juntar los espacios y vuelve a taparla después, antes de medirla: lo que queda en el estado es la cita tapada, no su forma escapada. Con una cita así la
      inferencia queda **resuelta por el pedido** con la recomendada, sin preguntar y sin mirar su confianza (que queda como la dio el modelo); la cita se guarda en la resolución y la sección del
      issue la muestra. Sin cita, o con una que no está en el pedido, la cita se ignora y **vale el umbral**: OMI pregunta las que están **bajo el umbral** (`settings.confidence.what` o `.how`, según el tipo), de a una, con sus opciones y
      «Escribir otra respuesta», como `omi_ask`; **Esc** pausa. Las que están en el umbral o arriba las decide OMI con la recomendada y las anota. Un pedido sin
@@ -133,7 +133,7 @@ no existen (`ship` y los steps propios) se saltean con un aviso y quedan anotado
      minutos: el chat y el pie muestran qué comando corre («npm test (3 de 3)»). Cada comando espera su turno en la cola de checks
      del repo, para no correr dos `npm test` de distintos worktrees a la vez.
   2. Trabaja el **Implementador**, con el modelo de su fila en Perfiles (o el del chat, si está vacía). Lee y edita el worktree,
-     sin bash. Tiene tres tools:
+     sin bash. Tanto al arrancar como al corregir una ronda de `pr`, recibe todo el título y el cuerpo disponibles con los secretos tapados, sin el recorte adicional a 120 000 caracteres. Tiene tres tools:
      - `omi_flow_gates`: corre los gates (o el setup) y devuelve la salida de los que fallan. No gasta intentos.
      - `omi_flow_git`: status, commits del flujo y diff contra la base.
      - `omi_flow_done`: cierra el step. OMI corre los gates; si pasan, commitea con el mensaje del Implementador, sin hooks. Si
@@ -496,10 +496,10 @@ step es el de la Fase 2. Un `pr` sólo con lentes de workflow abre rondas igual.
 con forma de secreto y después por `src/flow/markdown.ts`: en GitHub no queda activo ni un link, ni una mención, ni HTML, ni un
 marcador de OMI. Se tapan los tokens con forma conocida (los de GitHub: `ghp_`, `gho_`, `ghs_`, `ghu_` y `github_pat_`; `sk-…`;
 `AKIA…`; `xox…`), lo que sigue a `Bearer`, y el valor de algo que se llama token, key, secret o password: siempre si va pegado
-(`GH_TOKEN=…`, `password=…`) o entre comillas (`api_key: "…"`), y con espacios sólo si parece una credencial. Una frase como «el
+(`GH_TOKEN=…`, `password=…`) o entre comillas (`api_key: "…"`), y con espacios sólo si parece una credencial. Un `=` al final de una línea también cuenta como pegado si el valor está en la línea inmediatamente siguiente, aun con sangría. Esto no se aplica a `:`, ni se toma otra asignación o un encabezado de Markdown por un valor. Una frase como «el
 GH_TOKEN: queda en el log» y el código que cita un lente (`token == null`, `key = comment.key`) no pierden nada. Es una heurística:
 puede dejar sin tapar un secreto (una contraseña con espacio, de sólo letras y corta) y puede tapar de más (un `key=valor` pegado se tapa
-siempre, aunque el valor no sea un secreto). Las indicaciones de la persona que ven los lentes y el verificador pasan por el mismo tapado.
+siempre, aunque el valor no sea un secreto). Las indicaciones de la persona que ven los lentes y el verificador pasan por el mismo tapado. No hay limpieza retroactiva: si ya se publicó una cita con un secreto, se corrige a mano.
 
 **Retomar.** El estado es la verdad: cada ronda guarda en qué parte está (revisar, corregir, empujar o responder) y `/omi-flow #N`
 sigue ahí. Antes de publicar un comentario o una respuesta, OMI busca su marcador en GitHub, así un corte entre publicar y guardar
@@ -534,7 +534,7 @@ Las rondas son las de `pr` (revisar, verificar, corregir, hasta `max_rounds`, y 
    un tope supuesto** (el de 65 536 caracteres de la documentación no es el real: GitHub aceptó un cuerpo de 72 361): publica el plan en el cuerpo y, **si GitHub lo rechaza por largo**, la sección dice «Plan v2 · 5 pasos» y enlaza
    al comentario, que siempre lo tiene entero. El pedido de arriba no se toca.
 3. **Los lentes.** Los de `plan` en `.omi/flow.json` (el default: `refuter`, `consistency`, `completeness` y `security`; sirve cualquiera de los siete que acepta `plan`), con instrucciones para revisar un plan:
-   «Completitud: que el plan cubra cada requisito del pedido y diga cómo se prueba». Leen el repo en la base fijada con `read`, `grep` y `ls`, y ven el pedido entero (hasta 120 000 caracteres, con la marca «… (+N caracteres)» si pasa, que cuenta también lo que la lectura del issue no guardó si el cuerpo pasaba los 200 000 que acepta el estado; lo mismo ven el Planificador, el verificador de `plan` y los lentes de `pr` con su verificador). Un hallazgo se ubica con el **paso o la sección** del plan
+   «Completitud: que el plan cubra cada requisito del pedido y diga cómo se prueba». Leen el repo en la base fijada con `read`, `grep` y `ls`, y ven el pedido con los secretos tapados (hasta 120 000 caracteres después del tapado, con la marca «… (+N caracteres)», que cuenta también lo que la lectura del issue no guardó si el cuerpo pasaba los 200 000 que acepta el estado; lo mismo ven el Planificador, el verificador de `plan` y los lentes de `pr` con su verificador). Un hallazgo se ubica con el **paso o la sección** del plan
    («Paso 3», «Tests»), no con un archivo y una línea. Cada lente tiene su fila de Perfiles (`plan · <lente>`). Todos saben la regla de las marcas: **una ampliación o un apartamiento sin su marca es un hallazgo `medium`**, también en la v1 (el hallazgo dice el paso o la sección y qué excede el pedido o qué respuesta contradice). Una marca hace visible la decisión pero no la aprueba, y elegir otra cosa que lo que OMI decidió con la recomendada no se marca como apartamiento.
 4. **El verificador.** El mismo de `pr`, con su fila `plan · verificador` (vacía, usa el Orquestador): junta repetidos, revisa la severidad, descarta lo que el material contradice y clasifica los comentarios. Una marca ausente es para él un problema concreto del plan: no la descarta ni la baja a `low` por eso.
 5. **Cada ronda deja un comentario en el issue**, con su marcador (`<!-- omi-flow:plan-round:<flujo>:N -->`, con el id del flujo para no confundirlo con el de otra ejecución): los hallazgos, lo anotado, lo descartado y los lentes sin resultado. Un `low` se anota y no abre ronda.

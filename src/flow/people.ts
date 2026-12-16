@@ -111,7 +111,7 @@ async function withWrite(g: GitHub, root: string, repo: string, candidates: read
  * `pr`. Los de OMI y los de apps no cuentan. */
 export async function issueRequestComments(g: GitHub, root: string, repo: string, issue: number): Promise<Person[]> {
 	const none = new Set<string>();
-	return withWrite(g, root, repo, (await issueComments(g, root, repo, issue)).flatMap((comment) => candidateOf("issue", comment, none) ?? []));
+	return withWrite(g, root, repo, (await issueComments(g, root, repo, issue, { redactBody: true })).flatMap((comment) => candidateOf("issue", comment, none) ?? []));
 }
 
 /** Cuánto de lo de alrededor del cambio se muestra de cada lado, en caracteres. */

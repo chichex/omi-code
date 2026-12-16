@@ -369,12 +369,15 @@ const PLAN_DECISIONS_RULE = [
 const PLAN_VERIFIER_MARKS = "Un hallazgo que dice que una ampliación o un apartamiento no tiene su marca señala un problema concreto del plan: la marca que falta en «Decisiones». No lo descartes ni lo bajes a `low` por ser una marca ausente. Descartalo sólo si la decisión sí empieza con la marca, o si lo que señala no excede el pedido ni contradice una respuesta de la persona o del pedido; y sólo verificás los hallazgos que recibiste: no sumés los tuyos.";
 
 /** Cuánto del pedido (título y cuerpo) ve una llamada con el plan (el Planificador, los lentes de `plan` y su verificador, y los lentes de `pr` y su verificador), en caracteres. Un pedido nuevo mide hasta 50 000
- * (`ISSUE_REQUEST_MAX`), pero uno que ya existe puede ser más largo: GitHub aceptó 72 361 en #133, y OMI no supone un tope. Con 120 000 entra entero; lo que pasa de esto no se corta en silencio: termina
+ * (`ISSUE_REQUEST_MAX`), pero uno que ya existe puede ser más largo: GitHub aceptó 72 361 en #133, y OMI no supone un tope. Se mide después de tapar los secretos; si no entra entero, termina
  * en «… (+N caracteres)», y quien lo recibe sabe que le falta. */
 export const PLAN_REQUEST_MAX = 120_000;
-/** El pedido como datos entre cercas, para las llamadas con el plan y las de los lentes de `pr`. */
-/** `issue.cut`: lo que la lectura del issue dejó afuera del cuerpo (pasaba lo que guarda el estado, 200 000): se suma a la marca, así dice cuánto falta de verdad. */
-export const requestFence = (issue: { title: string; body: string; cut?: number | undefined }): string => fence(cutMarked(`${issue.title}\n\n${issue.body}`.trim(), PLAN_REQUEST_MAX, issue.cut));
+/** El pedido con título y cuerpo tapados, como datos entre cercas. `full` evita el recorte adicional para el Implementador.
+ * `issue.cut`: lo que la lectura del issue dejó afuera del cuerpo (pasaba lo que guarda el estado, 200 000); también cuenta en la marca. */
+export function requestFence(issue: { title: string; body: string; cut?: number | undefined }, mode: "bounded" | "full" = "bounded"): string {
+	const text = `${redact(issue.title)}\n\n${redact(issue.body)}`.trim();
+	return fence(cutMarked(text, mode === "full" ? text.length : PLAN_REQUEST_MAX, issue.cut));
+}
 
 /** El prompt del sistema de un lente de `plan`: su criterio, que el pedido y el plan son datos, la severidad y el formato de respuesta. */
 export function planLensSystem(lens: string): string {
