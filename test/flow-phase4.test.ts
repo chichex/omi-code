@@ -894,21 +894,35 @@ test("disambiguation (#181): la cita puede salir del texto de un comentario, tal
 	for (const joined of ["Las filas nuevas heredan el valor de las viejas", "el valor de las viejas claves plan y verify"]) assert.equal(resolve(joined, two).resolution, undefined, joined);
 });
 
-test("disambiguation (#181): una cita copiada con los escapes de JSON se lee sin ellos antes de contar, tapar y guardar: los saltos escapados separan palabras y un secreto en dos líneas no queda guardado ni publicado", () => {
+test("disambiguation (#181): una cita copiada con los escapes de JSON se lee sin ellos antes de contar, tapar y guardar", () => {
 	const lines = issueOf("Pedido.", { comments: [{ id: 1, author: "maria", text: "Decidido:\nheredan\nlas claves." }] });
 	assert.equal(resolve("Decidido:\\nheredan\\nlas claves.", lines).resolution?.quote, "Decidido: heredan las claves.", "con los saltos escapados son cuatro palabras, como con los saltos de verdad");
 	assert.equal(resolve("Decidido: heredan las claves.", lines).resolution?.by, "request");
 	assert.equal(resolve("Decidido:\\nheredan", lines).resolution, undefined, "dos palabras no alcanzan, escapadas o no");
 	assert.equal(resolve("Decidido: heredan", lines).resolution, undefined);
-	// `API_KEY=` con su valor entre comillas en la línea de abajo: en el comentario no se tapa (el valor no sigue al signo) y, escapado, el valor queda pegado a `\n\"`: la cita se lee sin los escapes y recién ahí se tapa.
-	const text = 'Decisión 5: usar la variable API_KEY=\n"mi-valor-secreto" en el deploy.', escaped = JSON.stringify(text).slice(1, -1), raw = 'Decisión 5: usar la variable API_KEY= "mi-valor-secreto" en el deploy.';
+	// Con `:` en vez de `=`, el valor entre comillas en la línea siguiente sólo se tapa después de desescapar y aplanar.
+	const text = 'Decisión 5: usar la variable API_KEY:\n"mi-valor-secreto" en el deploy.', escaped = JSON.stringify(text).slice(1, -1);
 	const secret = issueOf("Pedido.", { comments: [{ id: 1, author: "maria", text }] });
-	assert.ok(escaped.includes('API_KEY=\\n\\"mi-valor-secreto\\"'), escaped);
-	for (const quote of [escaped, raw]) {
-		const inference = resolve(quote, secret);
-		assert.equal(inference.resolution?.quote, "Decisión 5: usar la variable API_KEY= [tapado] en el deploy.", quote);
-		assert.doesNotMatch(JSON.stringify(inference), /mi-valor-secreto/, "el estado no lo guarda");
-		assert.doesNotMatch(sectionBlock({ intake: { source: "text", request: "x", comments: [], inferences: [inference] } }), /mi-valor-secreto/, "la sección del issue no lo publica");
+	assert.ok(requestLines(secret).join("\n").includes(escaped), "el modelo ve el texto con escapes");
+	assert.equal(resolve(escaped, secret).resolution?.quote, "Decisión 5: usar la variable API_KEY: [tapado] en el deploy.");
+});
+
+test("disambiguation (#187): el cotejo tolera espacios, pero la cita se tapa antes y después de aplanarla", () => {
+	const spaced = issueOf("Decisión: usar DB_PASSWORD= girasol en el deploy.");
+	assert.match(requestLines(spaced).join("\n"), /DB_PASSWORD= girasol/, "con espacio, la palabra corta es visible");
+	const before = resolve("Decisión: usar DB_PASSWORD=\ngirasol en el deploy.", spaced).resolution;
+	assert.equal(before?.by, "request");
+	assert.equal(before?.quote, "Decisión: usar DB_PASSWORD=[tapado] en el deploy.", "el tapado conserva el salto hasta reconocer la asignación");
+	for (const [assignment, hidden] of [
+		["Bearer\nabcdef123456", "Bearer [tapado]"],
+		['API_KEY=\u00a0"mi-valor-secreto"', "API_KEY= [tapado]"],
+		['API_KEY:\n"mi-valor-secreto"', "API_KEY: [tapado]"],
+	] as const) {
+		const quote = `Decisión: usar ${assignment} en el deploy.`, material = issueOf(quote);
+		assert.ok(requestLines(material).join("\n").includes(quote), "sin aplanar, el tapado no reconoce el valor");
+		const after = resolve(quote, material).resolution;
+		assert.equal(after?.by, "request");
+		assert.equal(after?.quote, `Decisión: usar ${hidden} en el deploy.`);
 	}
 });
 
@@ -955,12 +969,12 @@ test("disambiguation (#181): del cuerpo sólo cuenta lo que el modelo vio: ni lo
 });
 
 test("disambiguation (#181): la cita se mide ya limpia (una línea, sin controles y con los secretos tapados): si limpiarla la pasa de 1 000 caracteres, se ignora", () => {
-	// `API_KEY=` con su valor en la línea de abajo: en el pedido no se tapa, pero la cita, ya en una línea, sí, y `[tapado]` mide más que `"x"`.
-	const padded = (length: number) => { const head = `${"palabra ".repeat(100)}${"y".repeat(length - 813)} `; return { request: `${head}API_KEY=\n"x"`, quote: `${head}API_KEY= "x"` }; };
+	// Con `:` el valor en la línea de abajo no se tapa en el pedido; en la cita aplanada sí, y `[tapado]` mide más que `"x"`.
+	const padded = (length: number) => { const head = `${"palabra ".repeat(100)}${"y".repeat(length - 813)} `; return { request: `${head}API_KEY:\n"x"`, quote: `${head}API_KEY: "x"` }; };
 	const near = padded(990), over = padded(998);
 	assert.deepEqual([near.quote.length, over.quote.length], [990, 998]);
 	const kept = resolve(near.quote, issueOf(near.request)).resolution;
-	assert.equal(kept?.by, "request"); assert.ok(kept!.quote!.endsWith("API_KEY= [tapado]") && !kept!.quote!.includes('"x"') && kept!.quote!.length <= 1000, kept!.quote!.slice(-40));
+	assert.equal(kept?.by, "request"); assert.ok(kept!.quote!.endsWith("API_KEY: [tapado]") && !kept!.quote!.includes('"x"') && kept!.quote!.length <= 1000, kept!.quote!.slice(-40));
 	assert.equal(resolve(over.quote, issueOf(over.request)).resolution, undefined, "998 caracteres que, limpios, son 1 003: se ignora y vale el umbral");
 	// El modelo ve el pedido con los secretos tapados: una cita con el secreto crudo no está, y la que copia lo que vio se guarda tapada.
 	const secret = issueOf("Decisión: usar GH_TOKEN=ghp_abcdefghijklmnop1234 en el deploy.");
@@ -1071,6 +1085,33 @@ test("flow_fase4 (#181): una decisión vetable que sólo está en el comentario 
 	Object.assign(stray.intake!.inferences![0]!, { quote: decision });
 	assert.throws(() => parseFlowState(stray), /Estado del flujo inválido/, "la cita no es un campo de la inferencia");
 	assert.equal(created(f), 0); assert.deepEqual(errors(f), []);
+});
+
+test("flow_fase4 (#187): un comentario del pedido se tapa antes de colapsar el relleno, y su cita se guarda y publica tapada", async (t) => {
+	const f = await flowFixture(t, { flow: flow() });
+	f.world.permissions.set("maria", "write");
+	const prefix = 'Decisión: en el entorno "local" usar DB_PASSWORD=', raw = `${prefix}\n${" ".repeat(99)}girasol para el deploy.`;
+	const plain = `${prefix}[tapado] para el deploy.`, escaped = JSON.stringify(plain).slice(1, -1);
+	f.world.comments.push({ id: 7001, kind: "issue", number: 42, login: "maria", body: raw });
+	f.world.intake = replies(inferences(
+		{ kind: "how", text: "¿Qué variable se usa?", confidence: 55, quote: plain },
+		{ kind: "what", text: "¿En qué entorno?", confidence: 55, quote: escaped },
+		{ kind: "how", text: "¿Se puede citar lo que no vio?", confidence: 80, quote: raw },
+	));
+	const d = drive(f);
+	await d.command("#42");
+	await started(f);
+	const prompt = calls(f, "inferencias")[0]!.user;
+	assert.notEqual(plain, escaped, "la cita del JSON tiene las comillas escapadas");
+	assert.ok(prompt.includes(escaped), "se puede copiar la cita tapada del prompt");
+	assert.doesNotMatch(prompt, /girasol/);
+	const state = (await d.state())!;
+	assert.deepEqual(state.intake!.comments, [{ id: 7001, author: "maria", text: plain }]);
+	assert.deepEqual(state.intake!.inferences!.map(({ resolution }) => [resolution?.by, resolution?.quote]), [["request", plain], ["request", plain], ["omi", undefined]], "la cita en claro no cuenta como evidencia");
+	assert.doesNotMatch(JSON.stringify(state), /girasol/);
+	const body = f.world.issues.get(42)!.body;
+	assert.equal(body.match(/DB_PASSWORD=\\\[tapado\\\]/g)?.length, 2);
+	assert.doesNotMatch(body, /girasol/);
 });
 
 test("flow_fase4 (#181): con inferencias mezcladas sólo pregunta las que el pedido no respalda; el aviso cuenta por separado las del pedido y las de OMI; Esc y retomar conserva lo resuelto sin volver a inferir", async (t) => {

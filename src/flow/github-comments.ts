@@ -1,6 +1,7 @@
 // Los comentarios del PR y del issue de OMI Flow (#143), por `gh`. Lecturas: los generales, los de líneas del diff, el cuerpo de las
 // reviews y el permiso de cada autor. Escrituras: el comentario de la ronda (y editarlo), la respuesta a un comentario, cerrar un hilo y editar
 // el cuerpo del PR. Lo que vuelve de GitHub es dato: se valida antes de usarlo y nunca se ejecuta.
+import { redact } from "./findings.ts";
 import { gh, json, object, type GitHub } from "./github.ts";
 import { terminalSafe } from "./terminal.ts";
 
@@ -33,20 +34,22 @@ async function list(g: GitHub, root: string, path: string): Promise<Record<strin
 	if (items.length > MAX_ITEMS) throw new Error("GitHub devolvió demasiados comentarios para leerlos");
 	return items.map(object);
 }
-function remote(item: Record<string, unknown>): RemoteComment {
+function remote(item: Record<string, unknown>, redactBody = false): RemoteComment {
 	const user = item.user === null || item.user === undefined ? undefined : object(item.user);
 	const body = item.body === null || item.body === undefined ? "" : item.body;
 	if (typeof body !== "string") throw new Error("Comentario de GitHub inválido");
 	const login = typeof user?.login === "string" ? user.login : "";
 	const at = [item.created_at, item.submitted_at].find((value): value is string => typeof value === "string" && !Number.isNaN(Date.parse(value)));
-	const safe = terminalSafe(body).replace(PADDING, " ");
+	const text = terminalSafe(body);
+	// Para el pedido: ni el relleno ni el corte deben borrar el contexto necesario para reconocer un secreto.
+	const safe = (redactBody ? redact(text) : text).replace(PADDING, " ");
 	return { id: id(item.id, "Comentario"), author: login, bot: !user || user.type === "Bot" || login.endsWith("[bot]"), body: safe.slice(0, MAX_BODY), ...(safe.length > MAX_BODY ? { cut: safe.length - MAX_BODY } : {}), ...(at ? { at } : {}) };
 }
 
 /** Los comentarios generales de un PR o de un issue (en GitHub, los de un PR son los de su issue). */
-export async function issueComments(g: GitHub, root: string, repo: string, number: number): Promise<RemoteComment[]> {
+export async function issueComments(g: GitHub, root: string, repo: string, number: number, options: { redactBody?: boolean } = {}): Promise<RemoteComment[]> {
 	check(repo, number);
-	return (await list(g, root, `repos/${repo}/issues/${number}/comments`)).map(remote);
+	return (await list(g, root, `repos/${repo}/issues/${number}/comments`)).map((item) => remote(item, options.redactBody));
 }
 /** Los comentarios en líneas del diff de un PR. */
 export async function lineComments(g: GitHub, root: string, repo: string, pr: number): Promise<LineComment[]> {
@@ -60,7 +63,7 @@ export async function lineComments(g: GitHub, root: string, repo: string, pr: nu
 /** El cuerpo de las reviews de un PR; una review sin texto no cuenta. */
 export async function reviewBodies(g: GitHub, root: string, repo: string, pr: number): Promise<RemoteComment[]> {
 	check(repo, pr);
-	return (await list(g, root, `repos/${repo}/pulls/${pr}/reviews`)).map(remote).filter((review) => review.body.trim());
+	return (await list(g, root, `repos/${repo}/pulls/${pr}/reviews`)).map((item) => remote(item)).filter((review) => review.body.trim());
 }
 
 const WRITE = new Set(["admin", "maintain", "write"]);

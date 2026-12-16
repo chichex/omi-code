@@ -12,7 +12,7 @@ import { DISCARDED_BUDGET, discardedLine, discardedList, findingLine, hasMarker,
 import { SEVERITY_CRITERIA } from "../src/flow/severity.ts";
 import { parseFlowState, type Finding, type FlowState, type Round, type Unasked } from "../src/flow/state.ts";
 import { applyVerdict, CLASSIFIER_REPLY_FORMAT, parseVerifierReply, VERIFIER, VERIFIER_REPLY_FORMAT, VERIFIER_TEXT_MAX, type Kept } from "../src/flow/verifier.ts";
-import { correctionIndications, correctionKickoff } from "../src/tui/flow/prompts.ts";
+import { correctionIndications, correctionKickoff, implementationKickoff } from "../src/tui/flow/prompts.ts";
 
 // #143, Fase 3 de #133: lo puro de las revisiones de `pr`: partes del diff, hallazgos, secretos, comentarios y estado.
 const finding = (more: Partial<Finding> = {}): Finding => ({ id: "h1", source: "security", severity: "medium", text: "Falta validar el input", path: "src/a.ts", line: 12, ...more });
@@ -198,6 +198,19 @@ test("findings: los secretos se tapan: tokens de GitHub y los valores de *_TOKEN
 	for (const prose of ["El GH_TOKEN: queda en el log", "GITHUB_TOKEN: se propaga al job", "la key: nombre del campo", "Si `token == null` el flujo sigue sin auth",
 		"if (key === undefined) return", "if (token==null) return", "const key = finding.comment.key", "el campo `key: Text(64)` corta", "const token = process.env.GH_TOKEN"]) assert.equal(redact(prose), prose, prose);
 	assert.equal(redact("token = abc123def456"), "token = [tapado]", "con espacios, un valor que parece una credencial se tapa igual");
+});
+
+test("findings: un valor en la línea inmediata después de = se tapa como pegado", () => {
+	for (const [raw, want] of [
+		["DB_PASSWORD=\ngirasol", "DB_PASSWORD=[tapado]"],
+		["API_KEY=\nabc12", "API_KEY=[tapado]"],
+		["DB_PASSWORD= \t\r\n  \tgirasol\r\nsigue", "DB_PASSWORD=[tapado]\r\nsigue"],
+		['DB_PASSWORD=\n\t"girasol azul" y sigue', "DB_PASSWORD=[tapado] y sigue"],
+		["DB_PASSWORD=\n  'girasol azul'", "DB_PASSWORD=[tapado]"],
+	] as const) assert.equal(redact(raw), want, raw);
+	for (const unchanged of ["DB_PASSWORD=\n\t\n  girasol", 'DB_PASSWORD:\n  "girasol"', "key ==\n  null", "token ===\r\n  undefined", "PASSWORD= girasol"]) {
+		assert.equal(redact(unchanged), unchanged);
+	}
 });
 
 test("review-comment: el marcador de OMI va en la primera línea; sólo ahí es de OMI", () => {
@@ -495,6 +508,18 @@ test("prompts: la corrección recibe de un hallazgo verificado todos los lentes 
 	assert.match(kickoff, /"from": "lentes security, consistency"/); assert.match(kickoff, /"severity_was": "critical"/); assert.match(kickoff, /"severity_why": "es una frase de los docs"/);
 	assert.match(kickoff, /"from": "lente quality"/);
 	assert.doesNotMatch(kickoff, /Indicaciones de la persona/, "sin indicaciones, no hay sección");
+});
+
+test("prompts (#187): el Implementador recibe el título y todo el cuerpo disponible con los secretos tapados, al arrancar y al corregir", () => {
+	const issue = { ...state().issue, title: "Pedido con API_KEY=abc12", body: `DB_PASSWORD=\ngirasol\n${"relleno ".repeat(15_010)}\nFIN DEL PEDIDO` };
+	const one = round(), saved = state({ issue, rounds: [one] }), config = defaultFlowConfig();
+	for (const prompt of [implementationKickoff(saved, config, false), correctionKickoff(saved, one, config, false, false)]) {
+		assert.match(prompt, /Pedido con API_KEY=\[tapado\]\n\nDB_PASSWORD=\[tapado\]/);
+		assert.match(prompt, /FIN DEL PEDIDO/);
+		assert.doesNotMatch(prompt, /abc12|girasol|… \(\+\d+ caracteres\)/);
+	}
+	assert.equal(saved.issue.title, "Pedido con API_KEY=abc12");
+	assert.ok(saved.issue.body.startsWith("DB_PASSWORD=\ngirasol\n"));
 });
 
 test("prompts (#158): la corrección recibe todas las indicaciones ya entregadas, de implementation y de las rondas anteriores, en orden y con su step y su ronda; las de su ronda van marcadas y las que no se entregaron no", () => {

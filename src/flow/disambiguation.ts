@@ -186,12 +186,13 @@ const unescapeJson = (value: string): string => value.replace(/\\(?:u([0-9a-fA-F
  * en un solo texto del pedido (sólo se perdonan los espacios) y, ya en una línea, sin controles y con los secretos tapados, no pasar de `QUOTE_MAX` caracteres: una cita larga se ignora, no se recorta. */
 function citation(candidate: string, evidence: Evidence): string | undefined {
 	const quote = squash(candidate);
-	// Una cita que sólo está como la vio el modelo dentro del JSON de un comentario se lee sin los escapes antes de contar, tapar y guardar: con ellos, un secreto en dos líneas (`API_KEY=\n\"valor\"`) no se tapa y `uno\ndos\ntres` cuenta como una palabra.
-	const plain = evidence.plain.some((text) => text.includes(quote)) ? quote : evidence.json.some((text) => text.includes(quote)) ? unescapeJson(quote) : undefined;
+	// Para cotejar se normalizan los espacios, sin tapar el candidato. Para guardar se conservan sus saltos y sólo se quitan los escapes si coincidió con el JSON.
+	const plain = evidence.plain.some((text) => text.includes(quote)) ? candidate : evidence.json.some((text) => text.includes(quote)) ? unescapeJson(candidate) : undefined;
 	if (plain === undefined) return undefined;
-	const line = squash(terminalSafe(plain));
-	if (line.split(" ").filter((word) => /[\p{L}\p{N}]/u.test(word)).length < QUOTE_WORDS) return undefined;
-	const kept = squash(redact(line));
+	const safe = terminalSafe(plain);
+	if (squash(safe).split(" ").filter((word) => /[\p{L}\p{N}]/u.test(word)).length < QUOTE_WORDS) return undefined;
+	// Un salto puede ser parte de una asignación. Después de aplanar, se tapan también los patrones que sólo se reconocen con espacios normalizados.
+	const kept = redact(squash(redact(safe)));
 	return kept.length <= QUOTE_MAX ? kept : undefined;
 }
 /** Lo que el pedido ya decide queda resuelto con la recomendada y `by: "request"`, sin mirar la confianza ni preguntar, si la cita que trae la inferencia está en lo que vio el modelo (`material`, y el título del issue en `issue`);

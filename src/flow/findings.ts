@@ -33,8 +33,8 @@ const BEARER = /\b(Bearer[ \t]+)[A-Za-z0-9._~+/=-]{8,}/gi;
 // Y, por nombre, el valor de algo que se llama token, key, secret o password, sin importar mayúsculas: GH_TOKEN, api_key,
 // «password», DB_PASSWORD. El nombre empieza en un borde: «monkey» no es una key.
 const SECRET_NAME = "(?:[A-Za-z0-9]+[_-])*(?:token|key|secret|passw(?:or)?d|pwd)(?:[_-][A-Za-z0-9]+)*";
-// «==» y «===» comparan, no asignan: `token == null` no tiene un valor que tapar.
-const ASSIGNED = new RegExp(`(?<![A-Za-z0-9_-])(${SECRET_NAME})(["']?[ \\t]*(=(?!=)|:)[ \\t]*)("[^"\\n]*"|'[^'\\n]*'|[^\\s"'\`,;)]+)`, "gi");
+// «==» y «===» comparan, no asignan: `token == null` no tiene un valor que tapar. Sólo `=` admite un salto, y sólo uno.
+const ASSIGNED = new RegExp(`(?<![A-Za-z0-9_-])(${SECRET_NAME})(["']?[ \\t]*(?:=(?!=)(?:[ \\t]*\\r?\\n)?|:)[ \\t]*)("[^"\\n]*"|'[^'\\n]*'|[^\\s"'\`,;)]+)`, "gi");
 /** Un valor suelto es un secreto si no parece una palabra ni código: «GH_TOKEN: queda en el log» es prosa, y
  * `key = finding.comment.key` o `key: Text(64)` son código; «password: hunter2», no. */
 const credential = (value: string) => (value.length >= 16 || (value.length >= 6 && /[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]/.test(value)))
@@ -42,11 +42,14 @@ const credential = (value: string) => (value.length >= 16 || (value.length >= 6 
 export const HIDDEN = "[tapado]";
 /** Ej.: «GH_TOKEN=ghp_abc123…» → «GH_TOKEN=[tapado]»; «Authorization: Bearer abc…» → «Authorization: Bearer [tapado]». Un
  * `NOMBRE=valor` pegado (como en un .env o una línea de comando) o un valor entre comillas siempre se tapa; con espacios, sólo
- * si el valor parece una credencial. */
+ * si el valor parece una credencial. Un `=` al final de una línea con valor en la inmediatamente siguiente (aun con sangría)
+ * cuenta como pegado: se tapan el salto y el valor. */
 export function redact(value: string): string {
 	return value.replace(KNOWN_TOKEN, HIDDEN).replace(BEARER, (_all, bearer: string) => `${bearer}${HIDDEN}`)
-		.replace(ASSIGNED, (all, name: string, separator: string, _operator: string, secret: string) =>
-			separator === "=" || /^["']/.test(secret) || credential(secret) ? `${name}${separator}${HIDDEN}` : all);
+		.replace(ASSIGNED, (all, name: string, separator: string, secret: string) => {
+			if (separator.includes("\n")) return `${name}${separator.trimEnd()}${HIDDEN}`;
+			return separator === "=" || /^["']/.test(secret) || credential(secret) ? `${name}${separator}${HIDDEN}` : all;
+		});
 }
 
 /** Una ruta relativa del repo, sin `..` ni controles: lo demás no se publica como ubicación. */
