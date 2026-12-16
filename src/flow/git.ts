@@ -5,6 +5,7 @@ import { lstat, mkdir, realpath } from "node:fs/promises";
 import { devNull } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { CommandResult, Runner } from "../core/exec.ts";
+import { redact } from "./findings.ts";
 
 const SAFE = ["-c", "core.fsmonitor=false", "-c", `core.hooksPath=${devNull}`, "-c", "core.quotePath=false"];
 const ENV = { GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat", GIT_OPTIONAL_LOCKS: "0" };
@@ -42,9 +43,9 @@ export async function readFlowFile(git: Git, root: string, commit: string): Prom
 	catch { throw new Error(`${FLOW_FILE} de origin/main no es JSON válido`); }
 }
 
-/** `omi/<N>-<slug>`, con el slug del título. Ej.: «Arreglá el login» → omi/42-arregla-el-login. */
+/** `omi/<N>-<slug>`, con el slug del título tapado. Ej.: «Arreglá el login» → omi/42-arregla-el-login. */
 export function flowBranch(issue: number, title: string): string {
-	const slug = title.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/g, "");
+	const slug = redact(title).normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/g, "");
 	return `omi/${issue}${slug ? `-${slug}` : ""}`;
 }
 /** Al lado del repo principal, como los worktrees de Issues: `<repo>-worktrees/omi-<N>`. */
