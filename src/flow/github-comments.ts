@@ -2,12 +2,12 @@
 // reviews y el permiso de cada autor. Escrituras: el comentario de la ronda (y editarlo), la respuesta a un comentario, cerrar un hilo y editar
 // el cuerpo del PR. Lo que vuelve de GitHub es dato: se valida antes de usarlo y nunca se ejecuta.
 import { redact } from "./findings.ts";
-import { gh, json, object, type GitHub } from "./github.ts";
+import { gh, GitHubError, json, object, type GitHub, type VerifyWrite } from "./github.ts";
 import { terminalSafe } from "./terminal.ts";
 
 /** Un comentario de GitHub. `bot`: lo escribió una app, no una persona. `at`: cuándo se escribió, si GitHub lo dice. `cut`: cuántos caracteres le faltan:
- * el cuerpo pasaba `MAX_BODY` y `body` es sólo el principio; lo que falta podría ser lo que importa. */
-export interface RemoteComment { id: number; author: string; bot: boolean; body: string; at?: string; cut?: number }
+ * el cuerpo pasaba `MAX_BODY` y `body` es sólo el principio; lo que falta podría ser lo que importa. `bodyUnavailable` distingue un cuerpo ausente de uno vacío. */
+export interface RemoteComment { id: number; author: string; bot: boolean; body: string; at?: string; cut?: number; bodyUnavailable?: true }
 /** Un comentario en una línea del diff; `thread` es el comentario raíz de su hilo. */
 export interface LineComment extends RemoteComment { path: string; line?: number; thread: number }
 
@@ -36,14 +36,14 @@ async function list(g: GitHub, root: string, path: string): Promise<Record<strin
 }
 function remote(item: Record<string, unknown>, redactBody = false): RemoteComment {
 	const user = item.user === null || item.user === undefined ? undefined : object(item.user);
-	const body = item.body === null || item.body === undefined ? "" : item.body;
+	const body = item.body ?? "";
 	if (typeof body !== "string") throw new Error("Comentario de GitHub inválido");
 	const login = typeof user?.login === "string" ? user.login : "";
 	const at = [item.created_at, item.submitted_at].find((value): value is string => typeof value === "string" && !Number.isNaN(Date.parse(value)));
 	const text = terminalSafe(body);
 	// Para el pedido: ni el relleno ni el corte deben borrar el contexto necesario para reconocer un secreto.
 	const safe = (redactBody ? redact(text) : text).replace(PADDING, " ");
-	return { id: id(item.id, "Comentario"), author: login, bot: !user || user.type === "Bot" || login.endsWith("[bot]"), body: safe.slice(0, MAX_BODY), ...(safe.length > MAX_BODY ? { cut: safe.length - MAX_BODY } : {}), ...(at ? { at } : {}) };
+	return { id: id(item.id, "Comentario"), author: login, bot: !user || user.type === "Bot" || login.endsWith("[bot]"), body: safe.slice(0, MAX_BODY), ...(item.body === null || item.body === undefined ? { bodyUnavailable: true } : {}), ...(safe.length > MAX_BODY ? { cut: safe.length - MAX_BODY } : {}), ...(at ? { at } : {}) };
 }
 
 /** Los comentarios generales de un PR o de un issue (en GitHub, los de un PR son los de su issue). */
@@ -87,12 +87,13 @@ export async function viewer(g: GitHub, root: string): Promise<string | undefine
 	} catch (error) { if (g.signal?.aborted) throw error; return undefined; }
 }
 /** GitHub no deja publicar ahí: el comentario ya no existe (404) o la conversación está bloqueada (403). Reintentar no cambia nada. */
-export const unreachable = (error: unknown): boolean => error instanceof Error && /HTTP 40[34]\b/.test(error.message);
+export const unreachable = (error: unknown): boolean => error instanceof Error && /HTTP 40[34]\b/.test(error.message)
+	&& !(error instanceof GitHubError && error.transient === "secondary rate limit");
 
-/** Un comentario general en el PR, o en el issue. Devuelve lo que imprime `gh`: el link del comentario nuevo (`…#issuecomment-<id>`), con el que quien publica lo reconoce sin buscarlo por su marcador. */
-export async function postComment(g: GitHub, root: string, repo: string, target: { kind: "pr" | "issue"; number: number }, body: string): Promise<string> {
+/** Un comentario general en el PR, o en el issue. Devuelve su link (`…#issuecomment-<id>`), de `gh` o del verificador si se recuperó tras un fallo. */
+export async function postComment(g: GitHub, root: string, repo: string, target: { kind: "pr" | "issue"; number: number }, body: string, verify?: VerifyWrite<string>): Promise<string> {
 	check(repo, target.number);
-	return gh(g, root, [target.kind, "comment", String(target.number), "--repo", repo, "--body-file", "-"], body);
+	return gh(g, root, [target.kind, "comment", String(target.number), "--repo", repo, "--body-file", "-"], { write: true, input: body, ...(verify ? { verify } : {}) });
 }
 /** El id del comentario que publicó `postComment`, de lo que imprimió `gh`; undefined si no trae un link a un comentario. */
 export function postedId(output: string): number | undefined {
@@ -100,19 +101,19 @@ export function postedId(output: string): number | undefined {
 	return Number.isSafeInteger(id) && id >= 1 ? id : undefined;
 }
 /** Una respuesta en el hilo de una línea del diff. `thread` es el comentario raíz. */
-export async function replyInThread(g: GitHub, root: string, repo: string, pr: number, thread: number, body: string): Promise<void> {
+export async function replyInThread(g: GitHub, root: string, repo: string, pr: number, thread: number, body: string, verify?: VerifyWrite<string>): Promise<void> {
 	check(repo, pr, thread);
-	await gh(g, root, ["api", `repos/${repo}/pulls/${pr}/comments/${thread}/replies`, "--method", "POST", "--hostname", "github.com", "--input", "-"], JSON.stringify({ body }));
+	await gh(g, root, ["api", `repos/${repo}/pulls/${pr}/comments/${thread}/replies`, "--method", "POST", "--hostname", "github.com", "--input", "-"], { write: true, input: JSON.stringify({ body }), ...(verify ? { verify } : {}) });
 }
 /** El comentario general `comment` (su id de la API, el de `RemoteComment`), con el cuerpo reemplazado. */
 export async function editComment(g: GitHub, root: string, repo: string, comment: number, body: string): Promise<void> {
 	check(repo, comment);
-	await gh(g, root, ["api", `repos/${repo}/issues/comments/${comment}`, "--method", "PATCH", "--hostname", "github.com", "--input", "-"], JSON.stringify({ body }));
+	await gh(g, root, ["api", `repos/${repo}/issues/comments/${comment}`, "--method", "PATCH", "--hostname", "github.com", "--input", "-"], { write: true, input: JSON.stringify({ body }) });
 }
 /** El cuerpo del PR, reemplazado. */
 export async function editBody(g: GitHub, root: string, repo: string, pr: number, body: string): Promise<void> {
 	check(repo, pr);
-	await gh(g, root, ["pr", "edit", String(pr), "--repo", repo, "--body-file", "-"], body);
+	await gh(g, root, ["pr", "edit", String(pr), "--repo", repo, "--body-file", "-"], { write: true, input: body });
 }
 
 const THREADS = "query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor}nodes{id isResolved comments(first:100){nodes{databaseId}}}}}}}";
@@ -132,7 +133,7 @@ export async function resolveThread(g: GitHub, root: string, repo: string, pr: n
 			if (!array(object(node.comments).nodes).some((c) => object(c).databaseId === comment)) continue;
 			if (typeof node.id !== "string") throw new Error("Hilo de GitHub inválido");
 			if (node.isResolved === true) return true;
-			const done = await gh(g, root, ["api", "graphql", "--hostname", "github.com", "-f", `query=${RESOLVE}`, "-f", `thread=${node.id}`]);
+			const done = await gh(g, root, ["api", "graphql", "--hostname", "github.com", "-f", `query=${RESOLVE}`, "-f", `thread=${node.id}`], { write: true });
 			const thread = object(object(object(object(json(done)).data).resolveReviewThread).thread);
 			if (thread.isResolved !== true) throw new Error("GitHub no cerró el hilo");
 			return true;

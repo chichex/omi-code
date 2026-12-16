@@ -2,6 +2,7 @@
 // merge (leer el PR con sus checks, pasarlo a listo y mergear el commit revisado) y los workflows de un lente de `pr` (dispararlos, listar y leer sus runs, bajar su
 // artefacto). Los comentarios del PR van en github-comments.ts.
 // Lo que vuelve de GitHub es dato: se valida antes de usarlo y nunca se ejecuta.
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Runner } from "../core/exec.ts";
 import { MERGE_METHODS, pathKind, type MergeMethod } from "./config.ts";
 import { redact } from "./findings.ts";
@@ -9,7 +10,16 @@ import { SHA } from "./git.ts";
 import { shorten } from "./words.ts";
 import { terminalSafe } from "./terminal.ts";
 
-export interface GitHub { runner: Runner; signal?: AbortSignal }
+export interface GitHub {
+	runner: Runner; signal?: AbortSignal;
+	sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+	/** Muestra el aviso y devuelve, si hace falta, cómo retirarlo al terminar la espera. */
+	onRetry?: (reason: string, ms: number) => (() => void) | void;
+	/** Una lectura para comprobar una escritura no tiene su propio presupuesto de reintentos. */
+	verifyOnly?: true;
+}
+export type WriteCheck<T> = { arrived: T } | "absent" | "unknown";
+export type VerifyWrite<T> = (g: GitHub) => Promise<WriteCheck<T>>;
 /** `cut`: cuántos caracteres del cuerpo no entraron en `body` (la lectura sin `raw` guarda hasta `BODY_READ_MAX`); quien le pasa el pedido a un modelo lo suma a la marca de corte. */
 export interface Issue { number: number; title: string; body: string; url: string; cut?: number }
 /** Cuánto del cuerpo de un issue guarda una lectura sin `raw`: es lo que acepta el estado del flujo (`issue.body`, `intake.request`). */
@@ -21,11 +31,53 @@ export interface Check { name: string; state: "passed" | "failed" | "pending" }
 export interface PullView extends PullRequest { mergeCommit?: string; mergedAt?: string; checks: Check[] }
 
 const ENV = { GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", GH_PAGER: "cat", GIT_TERMINAL_PROMPT: "0", NO_COLOR: "1" };
-export async function gh(g: GitHub, cwd: string, args: string[], input?: string): Promise<string> {
-	g.signal?.throwIfAborted();
-	const result = await g.runner.run("gh", args, { cwd, env: ENV, maxOutputBytes: 8 * 1024 * 1024, ...(g.signal ? { signal: g.signal } : {}), ...(input === undefined ? {} : { input }) });
-	if (result.code !== 0) throw new Error(`GitHub no pudo completar gh ${args[0]} ${args[1]}${result.stderr.trim() ? `: ${result.stderr.trim().split("\n").slice(-3).join(" ").slice(0, 600)}` : ""}`);
-	return result.stdout;
+const RETRY_MS = [5000, 15_000, 45_000];
+type Transient = number | "secondary rate limit" | "connection reset" | "timeout";
+
+export class GitHubError extends Error {
+	readonly transient: Transient | undefined;
+	constructor(message: string, transient?: Transient) { super(message); this.transient = transient; }
+}
+
+function transientOf(stderr: string): Transient | undefined {
+	const status = Number(/\bHTTP(?:\/\d(?:\.\d)?)?\s+([45]\d\d)\b/i.exec(stderr)?.[1]);
+	if (status === 500 || status === 502 || status === 503 || status === 504) return status;
+	if ((Number.isNaN(status) || status === 403 || status === 429) && /\bsecondary rate limit\b/i.test(stderr)) return "secondary rate limit";
+	if (!Number.isNaN(status)) return undefined;
+	if (/\bconnection reset\b/i.test(stderr)) return "connection reset";
+	if (/\b(?:timeout|connection timed out|context deadline exceeded)\b/i.test(stderr)) return "timeout";
+	return undefined;
+}
+const retryReason = (why: Transient) => typeof why === "number" ? `GitHub respondió ${why}`
+	: why === "secondary rate limit" ? "GitHub alcanzó el límite secundario"
+	: why === "connection reset" ? "Se cortó la conexión con GitHub" : "Se agotó el tiempo de conexión con GitHub";
+
+export async function gh<T = never>(g: GitHub, cwd: string, args: string[], write?: { write: true; input?: string; verify?: VerifyWrite<T> }): Promise<string | T> {
+	const signal = g.signal ?? new AbortController().signal, input = write?.input;
+	for (let attempt = 0; ; attempt++) {
+		signal.throwIfAborted();
+		const result = await g.runner.run("gh", args, { cwd, env: ENV, maxOutputBytes: 8 * 1024 * 1024, ...(g.signal ? { signal: g.signal } : {}), ...(input === undefined ? {} : { input }) })
+			.catch((error: unknown) => { signal.throwIfAborted(); throw new GitHubError(error instanceof Error ? error.message : String(error)); });
+		signal.throwIfAborted();
+		if (result.code === 0) return result.stdout;
+		const why = transientOf(result.stderr), stderr = result.stderr.trim();
+		const error = new GitHubError(`GitHub no pudo completar gh ${args[0]} ${args[1]}${stderr ? `: ${stderr.split("\n").slice(-3).join(" ").slice(0, 600)}` : ""}`, why);
+		if (why === undefined || g.verifyOnly || (write && !write.verify)) throw error;
+		const delay = RETRY_MS[attempt];
+		if (delay !== undefined) {
+			const clear = g.onRetry?.(retryReason(why), delay);
+			try { await (g.sleep ? g.sleep(delay, signal) : sleep(delay, undefined, { signal })); }
+			finally { clear?.(); }
+			signal.throwIfAborted();
+		}
+		if (write?.verify) {
+			const verified = await write.verify({ ...g, verifyOnly: true }).catch(() => "unknown" as const);
+			signal.throwIfAborted();
+			if (typeof verified === "object") return verified.arrived;
+			if (verified !== "absent") throw error;
+		}
+		if (delay === undefined) throw error;
+	}
 }
 export function json(raw: string): unknown {
 	try { return JSON.parse(raw); } catch { throw new Error("GitHub devolvió algo que no es JSON"); }
@@ -82,7 +134,7 @@ export function issueDraft(text: string, title?: string): { title: string; reque
 /** Crea el issue con ese título y cuerpo (que ya trae el pedido arriba y la sección de OMI, issue-section.ts) y devuelve su número y su link, sin leerlo de vuelta:
  * quien llama lo guarda apenas GitHub lo confirma, así un fallo después no deja un issue que nadie sabe que existe. */
 export async function createIssue(g: GitHub, root: string, repo: string, draft: { title: string; body: string }): Promise<{ number: number; url: string }> {
-	const url = (await gh(g, root, ["issue", "create", "--repo", repo, "--title", draft.title, "--body-file", "-"], draft.body)).trim().split("\n").pop() ?? "";
+	const url = (await gh(g, root, ["issue", "create", "--repo", repo, "--title", draft.title, "--body-file", "-"], { write: true, input: draft.body })).trim().split("\n").pop() ?? "";
 	const number = Number(/\/issues\/(\d+)$/.exec(url)?.[1]);
 	if (!Number.isSafeInteger(number) || number < 1) throw new Error("No se pudo confirmar el issue creado; revisalo en GitHub antes de reintentar");
 	return { number, url: `https://github.com/${repo}/issues/${number}` };
@@ -94,7 +146,7 @@ export const bodyTooLong = (error: unknown): boolean => error instanceof Error &
 /** El cuerpo del issue, reemplazado. */
 export async function editIssueBody(g: GitHub, root: string, repo: string, number: number, body: string): Promise<void> {
 	if (!Number.isSafeInteger(number) || number < 1) throw new Error("Número de issue inválido");
-	await gh(g, root, ["issue", "edit", String(number), "--repo", repo, "--body-file", "-"], body);
+	await gh(g, root, ["issue", "edit", String(number), "--repo", repo, "--body-file", "-"], { write: true, input: body });
 }
 
 const EDITS = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){userContentEdits(first:20){nodes{createdAt editor{login}}}}}}";
@@ -116,8 +168,7 @@ export async function lastEditedBy(g: GitHub, root: string, repo: string, number
 }
 
 /** Un PR de esta rama del repo; undefined si es de un fork que usa el mismo nombre de rama, que no es nuestro. */
-function pullOf(value: unknown, repo: string, branch: string): PullRequest | undefined {
-	const data = object(value);
+function pullOf(data: Record<string, unknown>, repo: string, branch: string): PullRequest | undefined {
 	if (data.isCrossRepository !== false || data.headRefName !== branch) return undefined;
 	const number = data.number, state = data.state;
 	if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1 || data.url !== `https://github.com/${repo}/pull/${number}`) throw new Error("PR inválido");
@@ -125,20 +176,39 @@ function pullOf(value: unknown, repo: string, branch: string): PullRequest | und
 	if (typeof data.headRefOid !== "string") throw new Error("PR sin HEAD");
 	return { number, url: data.url, state, isDraft: data.isDraft === true, head: branch, headSha: data.headRefOid };
 }
+const PR_LIST_LIMIT = 100;
+async function branchPulls(g: GitHub, root: string, repo: string, branch: string): Promise<{ pulls: PullRequest[]; complete: boolean }> {
+	const raw = json(await gh(g, root, ["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", String(PR_LIST_LIMIT), "--json", "number,url,state,isDraft,headRefName,headRefOid,isCrossRepository"]));
+	if (!Array.isArray(raw)) throw new Error("Lista de PRs inválida");
+	const pulls = raw.flatMap((value) => {
+		const data = object(value);
+		if (g.verifyOnly && (typeof data.isCrossRepository !== "boolean" || data.headRefName !== branch)) throw new Error("PR inválido");
+		return pullOf(data, repo, branch) ?? [];
+	});
+	// Los forks también ocupan lugares en la lista que devuelve gh.
+	return { pulls, complete: raw.length < PR_LIST_LIMIT };
+}
 /** El PR abierto de la rama, si hay uno: así un corte no abre un segundo PR. Los de forks con la misma rama no cuentan. */
 export async function findPullRequest(g: GitHub, root: string, repo: string, branch: string): Promise<PullRequest | undefined> {
-	const raw = json(await gh(g, root, ["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "100", "--json", "number,url,state,isDraft,headRefName,headRefOid,isCrossRepository"]));
-	if (!Array.isArray(raw)) throw new Error("Lista de PRs inválida");
-	const pulls = raw.flatMap((value) => pullOf(value, repo, branch) ?? []);
+	const { pulls } = await branchPulls(g, root, repo, branch);
 	return pulls.find((pr) => pr.state === "OPEN") ?? pulls.find((pr) => pr.state === "MERGED");
 }
 export async function createDraftPullRequest(g: GitHub, root: string, repo: string, pr: { branch: string; title: string; body: string }): Promise<PullRequest> {
+	const verify: VerifyWrite<PullRequest> = async (check) => {
+		const { pulls, complete } = await branchPulls(check, root, repo, pr.branch), opened = pulls.find((p) => p.state === "OPEN");
+		return opened ? { arrived: opened } : complete && !pulls.length ? "absent" : "unknown";
+	};
 	try {
-		await gh(g, root, ["pr", "create", "--repo", repo, "--draft", "--base", "main", "--head", pr.branch, "--title", pr.title, "--body-file", "-"], pr.body);
+		const result = await gh(g, root, ["pr", "create", "--repo", repo, "--draft", "--base", "main", "--head", pr.branch, "--title", pr.title, "--body-file", "-"], { write: true, input: pr.body, verify });
+		if (typeof result !== "string") return result;
 	} catch (error) {
-		// Puede haber llegado igual: se busca antes de decir que falló.
-		const found = await findPullRequest(g, root, repo, pr.branch).catch(() => undefined);
-		if (found?.state === "OPEN") return found;
+		// Como antes, también puede haber llegado con un error no transitorio. Si era transitorio, gh ya lo comprobó.
+		g.signal?.throwIfAborted();
+		if (error instanceof GitHubError && error.transient === undefined) {
+			const checked = await verify({ ...g, verifyOnly: true }).catch(() => "unknown" as const);
+			g.signal?.throwIfAborted();
+			if (typeof checked === "object") return checked.arrived;
+		}
 		throw error;
 	}
 	const created = await findPullRequest(g, root, repo, pr.branch);
@@ -189,14 +259,14 @@ export async function readPull(g: GitHub, root: string, repo: string, number: nu
 /** Pasa el PR draft a listo para revisar. */
 export async function markReady(g: GitHub, root: string, repo: string, number: number): Promise<void> {
 	if (!Number.isSafeInteger(number) || number < 1) throw new Error("Número de PR inválido");
-	await gh(g, root, ["pr", "ready", String(number), "--repo", repo]);
+	await gh(g, root, ["pr", "ready", String(number), "--repo", repo], { write: true });
 }
 
 /** Mergea el PR sólo si su HEAD sigue en `sha`: si avanzó, GitHub lo rechaza. Nunca con bypass de admin: la API de merge no
  * lo tiene y `gh pr merge --admin` no se usa. Si GitHub no puede (protección de la rama, conflictos, permisos), tira con su motivo. */
 export async function mergePull(g: GitHub, root: string, repo: string, number: number, sha: string, method: MergeMethod): Promise<void> {
 	if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !Number.isSafeInteger(number) || number < 1 || !SHA.test(sha) || !MERGE_METHODS.includes(method)) throw new Error("Merge inválido");
-	await gh(g, root, ["api", `repos/${repo}/pulls/${number}/merge`, "--method", "PUT", "--hostname", "github.com", "-f", `sha=${sha}`, "-f", `merge_method=${method}`]);
+	await gh(g, root, ["api", `repos/${repo}/pulls/${number}/merge`, "--method", "PUT", "--hostname", "github.com", "-f", `sha=${sha}`, "-f", `merge_method=${method}`], { write: true });
 }
 
 // Los workflows de un lente de `pr` (workflow-lens.ts): `gh` no devuelve el run que dispara, así que se lo busca después por su `run-name`.
@@ -234,7 +304,7 @@ export async function dispatchWorkflow(g: GitHub, root: string, repo: string, wo
 		if (!/^[a-z][a-z0-9_]{0,63}$/.test(key) || value.includes("\0")) throw new Error("Input de workflow inválido");
 		return ["-f", `${key}=${value}`];
 	});
-	await gh(g, root, ["workflow", "run", file, "--repo", checkedRepo(repo), "--ref", ref, ...fields]);
+	await gh(g, root, ["workflow", "run", file, "--repo", checkedRepo(repo), "--ref", ref, ...fields], { write: true });
 }
 
 /** Los últimos runs de `workflow` disparados a mano (`workflow_dispatch`), los más nuevos primero. */
@@ -252,5 +322,5 @@ export async function readWorkflowRun(g: GitHub, root: string, repo: string, id:
 /** Baja el artefacto `name` del run a `directory` (que ya existe y está vacío): sus archivos quedan ahí, sin subcarpeta. Lo que trae es dato: lo valida quien lo lee. */
 export async function downloadArtifact(g: GitHub, root: string, repo: string, id: number, name: string, directory: string): Promise<void> {
 	if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(name)) throw new Error("Nombre de artefacto inválido");
-	await gh(g, root, ["run", "download", runId(id), "--repo", checkedRepo(repo), "--name", name, "--dir", directory]);
+	await gh(g, root, ["run", "download", runId(id), "--repo", checkedRepo(repo), "--name", name, "--dir", directory], { write: true });
 }

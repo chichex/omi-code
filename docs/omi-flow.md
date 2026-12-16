@@ -178,8 +178,9 @@ no existen (`ship` y los steps propios) se saltean con un aviso y quedan anotado
      corte durante la espera no vuelve a preguntar.
   3. Pasa el PR draft a listo.
   4. Espera el CI hasta 30 min, mirando cada 20 s. Un check en rojo pausa enseguida con los que fallaron; el plazo vencido, con
-     los que siguen pendientes. Una lectura de GitHub que falla de a ratos no corta la espera; tres seguidas, sí. Si en un
-     minuto no aparece ningún check, el PR no tiene CI: si la rama exige alguno, GitHub rechaza el merge y el flujo pausa.
+     los que siguen pendientes. Un error pasajero de `gh` se reintenta; si `gh` termina en un error definitivo, el sondeo se corta. Se siguen tolerando hasta
+     dos fallos seguidos al interpretar una respuesta, por ejemplo si el JSON es inválido. Si en un minuto no aparece ningún check, el PR no tiene CI:
+     si la rama exige alguno, GitHub rechaza el merge y el flujo pausa.
   5. Mergea con el `method` de settings y el SHA revisado: si el PR avanzó, GitHub lo rechaza. Nunca con bypass de admin. Si
      GitHub no puede mergear (protección de la rama, conflictos, permisos), pausa con su motivo. El merge se confirma leyendo el
      PR, nunca repitiendo el pedido.
@@ -278,9 +279,9 @@ step es el de la Fase 2. Un `pr` sólo con lentes de workflow abre rondas igual.
       después del primero también lo deja sin resultado.
    3. **Lo espera** hasta 25 minutos desde el disparo (el job tiene `timeout-minutes: 20`), mirando cada 20 s. Si vence, OMI deja de esperar y **no cancela** el run; un
       artefacto que deje después se ignora. El plazo también corta cada operación de GitHub (el disparo, la lista, la lectura del run y la descarga): una que no responde no deja
-      la ronda esperando, y una lectura que vuelve después del plazo no se acepta, ni siquiera con el run terminado.
+      la ronda esperando, y una lectura que vuelve después del plazo no se acepta, ni siquiera con el run terminado. Las esperas de reintento cuentan dentro de ese plazo.
    4. **Baja y valida el artefacto**: `contract` en `omi-review-v1`; el `pr`, el `headSha`, la `correlationId`, el repo y el run esperados; y `state` en `complete`. Cualquier otra
-      cosa lo deja sin resultado, con el motivo. El artefacto se baja **aunque el run termine en rojo**: el workflow lo sube siempre y termina en `failure` con cualquier `state` que no
+      cosa lo deja sin resultado, con el motivo. La descarga se intenta una sola vez, aunque falle por un error pasajero. El artefacto se baja **aunque el run termine en rojo**: el workflow lo sube siempre y termina en `failure` con cualquier `state` que no
       sea `complete` (un diff con un binario o un archivo sensible, más de 300 KB, un veredicto `unknown`). Un run que no termina en `success` nunca da resultado, y el motivo dice
       qué pasó: «el run terminó en failure: el review no terminó (state: incomplete)». Un artefacto con `reason` (ver *El reviewer no terminó: el motivo* abajo) lo dice con un texto fijo: «el run terminó en failure: el reviewer agotó los turnos (80 de 80)». Sin artefacto, el motivo es el del run: «el run terminó en failure». Si el `workflowSha` no es la base fijada del flujo (el workflow sale de la rama default, que pudo avanzar), el comentario de la
       ronda lo dice en una nota, pero el resultado vale.
@@ -608,7 +609,9 @@ así un corte entre publicar y guardar no duplica nada. Con «¿Escribo el plan?
   - Con «sin plan», `plan` se saltea y `implementation` usa el sí del arranque: `/omi-flow #143` implementa sin preguntar. Si el setup falla o lo pausás con **Esc**, retomarlo tampoco pregunta.
   - Abre el PR y revisa cada ronda sin preguntar (`auto` y `auto_review` de `pr`). **No pregunta «¿Lo corrijo?» ni «¿Mergeo el PR?»**: con `auto_fix` y `merge.auto` en `true` corrige lo que abre ronda y mergea solo. Eso no quita las pausas: un fallo, un control del flujo (CI, gates, un comentario sin tratar, una cuenta de `gh` que no se puede comprobar) todavía lo pausa, y `/omi-flow` lo reintenta.
   - Con `merge.auto: false` sí pregunta «¿Mergeo el PR?»: ahí entran las indicaciones de la persona, y el merge no se deshace fácil. Si pausaste en esa pregunta, `/omi-flow` mergea sin volver a preguntar: pausar, revisar y retomar es decir «ya lo revisé». Si falló leer el PR antes de preguntar, `/omi-flow` reintenta y pregunta. Con `auto_fix: false`, igual, pregunta «¿Lo corrijo?» antes de cada corrección.
-- Todo fallo pausa con el motivo; `/omi-flow` reintenta ese step.
+- Ante un error pasajero de GitHub (HTTP 500, 502, 503 o 504, límite secundario de uso, conexión cortada o timeout), OMI reintenta las consultas hasta tres veces (no la descarga de artefactos): espera **5 s, 15 s y 45 s** después de cada fallo. En un flujo abierto el panel avisa, por ejemplo «GitHub respondió 503, reintento en 5 s». **Esc** corta la espera y pausa el flujo. Antes de que exista el flujo, las lecturas del arranque se reintentan sin aviso en el panel.
+- Al abrir un PR, OMI vuelve a buscarlo por rama; al publicar un comentario o una respuesta, busca su marca y autor en el destino. Si lo encuentra, sigue sin publicar de nuevo; si la búsqueda confirma que no está, puede repetir la publicación. Las demás escrituras no se reenvían automáticamente.
+- Si un fallo impide seguir (no es pasajero, se agotan los reintentos o no se puede comprobar una escritura), el flujo pausa con el motivo; `/omi-flow` reintenta ese step. Si falla el arranque antes de crear el flujo, se informa el error sin guardar una pausa. Un lente de workflow que falla queda sin resultado: la ronda puede seguir si otro lente dio resultado.
 - Con el flujo pausado, el chat es libre y trabaja sobre el worktree hasta `/omi-flow stop`.
 - Cerrar OMI con el flujo corriendo lo deja pausado.
 

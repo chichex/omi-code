@@ -10,6 +10,7 @@ import { processRunner, type Runner } from "../../core/exec.ts";
 import { CI_POLICY, type CiPolicy } from "../../flow/ci-wait.ts";
 import { defaultFlowConfig, parseFlowConfig, type FlowConfig } from "../../flow/config.ts";
 import type { GateDeps } from "../../flow/gates.ts";
+import type { GitHub } from "../../flow/github.ts";
 import { isDraft, issueTag, keyOf, processAlive, promoteFlowState, readFlowState, updateFlowState, type FlowState } from "../../flow/state.ts";
 import { stepOf } from "../../flow/steps.ts";
 import { terminalSafe } from "../../flow/terminal.ts";
@@ -46,6 +47,8 @@ export class FlowSession {
 	allowed: readonly string[] = IMPLEMENTER_TOOLS;
 	/** Qué hace OMI por su cuenta (setup, gates, push), si hace algo: lo que escribe la persona se anota como indicación. */
 	private work: string | undefined;
+	/** Un solo aviso temporal; si llega otro, reemplaza al anterior y conserva la actividad de fondo. */
+	private retry: { work: string | undefined; key: string | undefined } | undefined;
 	controller = new AbortController();
 	readonly pi: ExtensionAPI; readonly io: Io; readonly link: FlowWorkspaceLink;
 	readonly runner: Runner; readonly now: () => string; readonly gates: Pick<GateDeps, "run" | "turn">; readonly ci: CiPolicy; readonly lens: LensPolicy;
@@ -148,7 +151,7 @@ export class FlowSession {
 	/** Al abrir o retomar la sesión: un flujo que quedó corriendo en un OMI que se cerró pasa a pausado. */
 	async restore(ctx: ExtensionContext, source: "start" | "reload" | "tree"): Promise<void> {
 		this.controller.abort(); this.epoch++;
-		this.state = undefined; this.implementing = false; this.fenced = false; this.yielded = false; this.nudged = false; this.allowed = IMPLEMENTER_TOOLS; this.work = undefined; this.workKey = undefined; this.context = ctx;
+		this.state = undefined; this.implementing = false; this.fenced = false; this.yielded = false; this.nudged = false; this.allowed = IMPLEMENTER_TOOLS; this.work = undefined; this.workKey = undefined; this.retry = undefined; this.context = ctx;
 		this.link.set(this.sessionId(ctx), undefined);
 		this.loadout.recall(ctx.sessionManager.getBranch(), source);
 		this.loadout.release();
@@ -239,12 +242,25 @@ export class FlowSession {
 		for (const [key, done] of [...this.asks]) if (id === undefined || key === id) { this.asks.delete(key); done(); }
 	}
 
+	/** Sin contexto de pantalla (antes de crear el flujo), reintenta con el mismo reloj, sin aviso. */
+	github(ctx: ExtensionContext | undefined, signal: AbortSignal): GitHub {
+		return {
+			runner: this.runner, signal, sleep: this.ci.sleep,
+			...(ctx ? { onRetry: (reason: string, ms: number) => {
+				const previous = { ...(this.retry ?? { work: this.work, key: this.workKey }) };
+				this.working(ctx, `${reason}, reintento en ${ms / 1000} s`, undefined, previous.key ?? this.state?.step);
+				this.retry = previous;
+				return () => { if (this.retry === previous) this.working(ctx, previous.work, undefined, previous.key); };
+			} } : {}),
+		};
+	}
+
 	get hostBusy(): boolean { return this.work !== undefined; }
 	get doing(): string | undefined { return this.work; }
 	/** OMI empieza, sigue o termina trabajo propio. `what` va al pie; `line`, a una línea del chat que se actualiza en su lugar
 	 * mientras no aparezca otra cosa: sin ella, un setup de minutos se veía como un flujo trabado. undefined: terminó. */
 	working(ctx: ExtensionContext, what: string | undefined, line?: string, key = what): void {
-		this.work = what; this.workKey = what === undefined ? undefined : key;
+		this.retry = undefined; this.work = what; this.workKey = what === undefined ? undefined : key;
 		if (what && line && this.alive && this.state) ctx.ui.notify(`Flujo ${issueTag(this.state.issue.number)} · ${terminalSafe(line)}`, "info");
 		this.show(ctx);
 	}

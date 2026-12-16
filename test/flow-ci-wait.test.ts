@@ -15,14 +15,14 @@ const ports = <T extends { checks: Check[] }>(reads: (() => T)[], signal = new A
 	return { signal, read: async () => reads[Math.min(i++, reads.length - 1)]!(), stop: () => false, progress: () => {} };
 };
 const pull = (...checks: Check[]) => ({ checks });
-const boom = () => { throw new Error("GitHub no pudo completar gh pr view: HTTP 502"); };
+const boom = () => { throw new Error("GitHub devolvió algo que no es JSON"); };
 
-test("ci_wait: una lectura que falla de a ratos no corta la espera; más de dos seguidas, sí", async () => {
+test("ci_wait: una respuesta inválida de a ratos no corta la espera; más de dos seguidas, sí", async () => {
 	const green = () => pull({ name: "tests", state: "passed" });
 	const pending = () => pull({ name: "tests", state: "pending" });
 	const flaky = await waitForCi(clock(), ports([pending, boom, boom, pending, boom, green]));
 	assert.equal(flaky.outcome, "passed");
-	await assert.rejects(waitForCi(clock(), ports([pending, boom, boom, boom, green])), /HTTP 502/);
+	await assert.rejects(waitForCi(clock(), ports([pending, boom, boom, boom, green])), /GitHub devolvió algo que no es JSON/);
 });
 
 test("ci_wait: un check en rojo corta enseguida aunque haya otros en curso; el plazo vencido devuelve lo pendiente", async () => {

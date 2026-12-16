@@ -49,8 +49,8 @@ const issueRef = (state: FlowState): IssueRef => ({ number: state.issue.number |
 const MAX_COMMENTS = 100, COMMENT_STORED = 4_000;
 /** El pedido de un issue: su cuerpo sin la sección de OMI y los comentarios de personas con escritura (con la misma regla que en `pr`). Los que se guardan ya cuentan
  * como parte del pedido: la primera ronda de `pr` no los vuelve a leer. */
-async function gather(session: FlowSession, signal: AbortSignal): Promise<void> {
-	const state = session.current(), gh = { runner: session.runner, signal };
+async function gather(session: FlowSession, ctx: ExtensionContext, signal: AbortSignal): Promise<void> {
+	const state = session.current(), gh = session.github(ctx, signal);
 	const issue = await readIssue(gh, state.mainRoot, state.repo, state.issue.number);
 	const all = await issueRequestComments(gh, state.mainRoot, state.repo, issue.number), kept = all.slice(-MAX_COMMENTS), request = splitIssueBody(issue.body).request;
 	await session.save((s) => {
@@ -96,8 +96,8 @@ async function askInference(session: FlowSession, ctx: ExtensionContext, signal:
  * alguien editó el issue mientras tanto, arma la sección de nuevo sobre su cuerpo y no lo pisa (queda una ventana mínima entre esa lectura y la escritura: GitHub no deja
  * escribir condicionado a la versión). Devuelve el cuerpo escrito. No mide el cuerpo contra un tope supuesto (GitHub aceptó uno de 72 361 caracteres): se intenta y, si GitHub lo rechaza
  * por largo, lo ve quien llama (`bodyTooLong`). */
-export async function writeSection(session: FlowSession, signal: AbortSignal, block: string): Promise<string> {
-	const state = session.current(), gh = { runner: session.runner, signal }, number = state.issue.number;
+export async function writeSection(session: FlowSession, ctx: ExtensionContext, signal: AbortSignal, block: string): Promise<string> {
+	const state = session.current(), gh = session.github(ctx, signal), number = state.issue.number;
 	for (let attempt = 1; ; attempt++) {
 		const issue = await readIssue(gh, state.mainRoot, state.repo, number, { raw: true }), body = withSection(issue.body, block);
 		if (body === issue.body) return body;
@@ -108,8 +108,8 @@ export async function writeSection(session: FlowSession, signal: AbortSignal, bl
 
 /** `writeSection` de `disambiguation` y `triage`: si GitHub rechaza el cuerpo por largo, el flujo pausa con lo que dijo GitHub (sin controles de terminal y con los secretos tapados: va a la pausa y al estado).
  * Nada se da por publicado: `/omi-flow` lo reintenta. */
-async function writeIntakeSection(session: FlowSession, signal: AbortSignal, block: string): Promise<void> {
-	try { await writeSection(session, signal, block); }
+async function writeIntakeSection(session: FlowSession, ctx: ExtensionContext, signal: AbortSignal, block: string): Promise<void> {
+	try { await writeSection(session, ctx, signal, block); }
 	catch (error) {
 		if (!bodyTooLong(error)) throw error;
 		throw new Error(`GitHub rechazó la sección de OMI del issue #${session.current().issue.number} por largo: ${shorten(redact(terminalSafe(message(error))), 400)}. OMI no mide el cuerpo contra un tope: lo intentó y GitHub dijo que no. Acortá el issue y /omi-flow lo reintenta.`, { cause: error });
@@ -120,9 +120,9 @@ async function writeIntakeSection(session: FlowSession, signal: AbortSignal, blo
  * se toca. El número del issue creado se guarda en el estado provisorio apenas GitHub lo confirma: si falla algo después (leerlo, guardar el flujo), `/omi-flow` sigue
  * con ese issue y no crea otro. */
 async function publish(session: FlowSession, ctx: ExtensionContext, signal: AbortSignal): Promise<void> {
-	const state = session.current(), gh = { runner: session.runner, signal }, block = sectionBlock(state);
+	const state = session.current(), gh = session.github(ctx, signal), block = sectionBlock(state);
 	if (!isDraft(state)) {
-		await writeIntakeSection(session, signal, block);
+		await writeIntakeSection(session, ctx, signal, block);
 		// `intake.request` sigue siendo el pedido que vieron las llamadas: si alguien lo editó mientras tanto, la próxima revisión que lea comentarios (una ronda de `plan` o la primera de `pr`) lo cuenta como un comentario suyo.
 		await session.save((s) => { if (s.intake) s.intake.published = true; });
 		ctx.ui.notify(`Flujo ${issueTag(state.issue.number)} · actualicé la sección de OMI del issue.`, "info");
@@ -154,7 +154,7 @@ async function publish(session: FlowSession, ctx: ExtensionContext, signal: Abor
 
 /** `disambiguation`. true: el step terminó (el issue está creado o actualizado); false: el flujo quedó pausado. */
 export async function disambiguation(session: FlowSession, ctx: ExtensionContext, signal: AbortSignal): Promise<boolean> {
-	if (!session.current().intake) await gather(session, signal);
+	if (!session.current().intake) await gather(session, ctx, signal);
 	const first = session.current();
 	if (first.intake?.published) return true;
 	if (first.intake?.exploration === undefined) {
@@ -206,7 +206,7 @@ export async function triage(session: FlowSession, ctx: ExtensionContext, step: 
 		await session.save((s) => { s.triage = decided; });
 	}
 	if (!session.current().triage?.published) {
-		await writeIntakeSection(session, signal, sectionBlock(session.current()));
+		await writeIntakeSection(session, ctx, signal, sectionBlock(session.current()));
 		await session.save((s) => { if (s.triage) s.triage.published = true; });
 	}
 	const result = session.current().triage!, text = triageText(result);

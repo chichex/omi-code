@@ -10,7 +10,7 @@ import { parseFlowConfig, defaultFlowConfig, type FlowStep } from "../../flow/co
 import { green, runCommands, runLines } from "../../flow/gates.ts";
 import { listed, minutes, waitForCi } from "../../flow/ci-wait.ts";
 import { assertBranch, carryChanges, changedFiles, ensureWorktree, fetchBase, flowBranch, flowWorktreePath, headOf, pushBranch, readFlowFile, remoteHead, removeWorktree } from "../../flow/git.ts";
-import { createDraftPullRequest, findPullRequest, issueDraft, markReady, mergePull, readIssue, readPull, repoOf, type PullView } from "../../flow/github.ts";
+import { createDraftPullRequest, findPullRequest, GitHubError, issueDraft, markReady, mergePull, readIssue, readPull, repoOf, type PullView } from "../../flow/github.ts";
 import { currentPlan, planAsk } from "../../flow/plan.ts";
 import { pullRequestBody } from "../../flow/pr-body.ts";
 import { assertSameRepo, type FlowRequest } from "../../flow/request.ts";
@@ -50,7 +50,7 @@ export function drive(session: FlowSession, ctx: ExtensionContext, requested = f
 /** Arranca un flujo nuevo, o retoma el que ya tiene ese issue. Un pedido en texto o del chat no crea el issue acá: arranca con un estado provisorio y
  * `disambiguation` lo crea al terminar. */
 export async function begin(session: FlowSession, ctx: ExtensionContext, request: FlowRequest): Promise<void> {
-	const signal = (session.controller = new AbortController()).signal, git = { runner: session.runner, signal }, gh = git;
+	const signal = (session.controller = new AbortController()).signal, git = { runner: session.runner, signal }, gh = session.github(undefined, signal);
 	const snapshot = await readGit(ctx.cwd, signal);
 	if (!snapshot) throw new Error("OMI Flow trabaja sobre un repo Git: abrí OMI dentro de uno.");
 	const commonDir = await realpath(snapshot.commonDir), root = snapshot.root;
@@ -279,7 +279,7 @@ async function openPullRequest(session: FlowSession, ctx: ExtensionContext, step
 	const mentions = told ? `\nEl cuerpo incluye ${told === 1 ? "tu indicación" : `tus ${told} indicaciones`}.` : "";
 	if (ask && !await confirm(session, ctx, "pr", `PR draft · issue #${state.issue.number}\nGates en verde · ${commit.sha.slice(0, 7)} ${terminalSafe(commit.message)}${mentions}\n¿Abro el PR draft?`, {}, signal)) return false;
 	session.working(ctx, "publicando el PR draft", "publico la rama y abro el PR draft.");
-	const git = { runner: session.runner, signal };
+	const git = session.github(ctx, signal);
 	await assertBranch(git, state.worktree, state.branch);
 	const head = await headOf(git, state.worktree);
 	if (head !== commit.sha) { await session.pause(ctx, `El worktree avanzó a ${head.slice(0, 12)} después de que pasaron los gates sobre ${commit.sha.slice(0, 12)}. Volvé a ese commit y seguí con /omi-flow.`); return false; }
@@ -301,7 +301,7 @@ const CONFIRM_READS = 3;
 async function mergePullRequest(session: FlowSession, ctx: ExtensionContext, step: FlowStep, ask: boolean, signal: AbortSignal): Promise<boolean> {
 	const state = session.current(), { commit, pr } = state;
 	if (!commit || !pr) { await session.pause(ctx, "No hay un PR del flujo para mergear"); return false; }
-	const gh = { runner: session.runner, signal }, root = state.mainRoot, method = step.settings.method ?? "squash";
+	const gh = session.github(ctx, signal), root = state.mainRoot, method = step.settings.method ?? "squash";
 	const read = () => readPull(gh, root, state.repo, pr.number, state.branch);
 	session.working(ctx, `leyendo el PR #${pr.number}`);
 	let pull = await read();
@@ -346,7 +346,7 @@ async function mergePullRequest(session: FlowSession, ctx: ExtensionContext, ste
 	catch (error) { signal.throwIfAborted(); refused = message(error); }
 	// Se confirma leyendo, nunca repitiendo el PUT: un resultado incierto se mira en el PR.
 	for (let attempt = 1; ; attempt++) {
-		const seen = await read().catch((error: unknown) => { signal.throwIfAborted(); if (attempt === CONFIRM_READS) throw error; return undefined; });
+		const seen = await read().catch((error: unknown) => { signal.throwIfAborted(); if (error instanceof GitHubError || attempt === CONFIRM_READS) throw error; return undefined; });
 		if (seen) pull = seen;
 		const known = seen && (seen.state === "CLOSED" || seen.headSha !== commit.sha || (seen.state === "MERGED" && seen.mergeCommit) || (seen.state === "OPEN" && refused));
 		if (known || attempt === CONFIRM_READS) break;

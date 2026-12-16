@@ -121,6 +121,64 @@ test("flow_entrada: el panel tapa el editor mientras OMI corre el setup y con el
 	assert.deepEqual(f.active(), ["read", "bash", "edit", "write"], "al terminar el turno vuelven las tools de la persona");
 });
 
+test("flow_entrada: Esc corta la espera de un reintento de GitHub que se ve en el panel", async (t) => {
+	let interrupted = false;
+	const f = await flowFixture(t, { flow: flowFile(), ci: { sleep: (ms, signal) => new Promise<void>((_resolve, reject) => {
+		assert.equal(ms, 5000);
+		signal.addEventListener("abort", () => { interrupted = true; reject(signal.reason); }, { once: true });
+	}) } });
+	const lists = () => f.world.calls.filter(([area, verb]) => area === "pr" && verb === "list");
+	f.world.failCall = ([area, verb]) => area === "pr" && verb === "list" ? "gh: HTTP 503" : undefined;
+	const d = drive(f);
+	await d.command("#42");
+	await until(() => f.sent.length === 1, "el arranque");
+	await d.call("write", { path: "value.txt", content: "2\n" });
+	await d.call("omi_flow_done", { message: "fix: value vale 2", summary: "Listo." });
+	await d.settle();
+	await until(() => open(f).some((p) => p.text().includes("GitHub respondió 503, reintento en 5 s")), "el aviso de GitHub");
+	open(f).at(-1)!.press("\x1b");
+	await d.reached("paused");
+	assert.equal(interrupted, true);
+	assert.equal(lists().length, 1);
+	assert.equal((await d.state())!.reason, "Pausado con Esc");
+	assert.equal(f.notes.filter(({ message }) => message.includes("pausado: Pausado con Esc")).length, 1);
+	assert.deepEqual(open(f), []);
+	assert.doesNotMatch(f.statuses.at(-1) ?? "", /reintento/);
+});
+
+test("flow_entrada: el aviso de reintento conserva el reloj del paso cuando no hay texto de trabajo", async (t) => {
+	const realNow = Date.now.bind(Date);
+	let jump = 0, reads = 0, before = "", during = "", after = "";
+	const f = await flowFixture(t, { flow: flowFile(), ci: { sleep: async (ms) => {
+		during = open(f).at(-1)!.text();
+		jump += ms;
+	} } });
+	t.mock.method(Date, "now", () => realNow() + jump);
+	f.world.failCall = ([area, verb]) => {
+		if (area !== "issue" || verb !== "view") return undefined;
+		if (++reads === 2) {
+			// La primera lectura fue en el arranque; durante disambiguation ya corre el reloj del panel.
+			jump += 5000;
+			before = open(f).at(-1)!.text();
+			return "HTTP 503";
+		}
+		if (reads === 3) after = open(f).at(-1)!.text();
+		return undefined;
+	};
+	await drive(f).command("#42");
+	await until(() => f.sent.length === 1, "el arranque del Implementador");
+	const elapsed = (text: string) => {
+		const match = /· (\d+):(\d{2})$/m.exec(text);
+		assert.ok(match, text);
+		return Number(match[1]) * 60 + Number(match[2]);
+	};
+	assert.match(before, /disambiguation · \d+:\d{2}/);
+	assert.match(during, /GitHub respondió 503, reintento en 5 s/);
+	assert.match(after, /disambiguation · \d+:\d{2}/);
+	assert.ok(elapsed(before) >= 5 && elapsed(during) >= elapsed(before));
+	assert.ok(elapsed(after) >= elapsed(during) + 5);
+});
+
 test("flow_entrada: «Esc pausa» va en el título de la pregunta sólo en la TUI: Herdr y los clientes RPC lo copian y ahí Esc no es una tecla de la pregunta", async (t) => {
 	for (const mode of ["tui", "rpc"]) {
 		const f = await flowFixture(t, { flow: flowFile({}, { auto: false }) });

@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { processRunner } from "../src/core/exec.ts";
 import { carryChanges, changedFiles } from "../src/flow/git.ts";
-import { findPullRequest, readIssue } from "../src/flow/github.ts";
+import { createDraftPullRequest, findPullRequest, gh, GitHubError, readIssue } from "../src/flow/github.ts";
+import { unreachable } from "../src/flow/github-comments.ts";
 import { tempDir } from "./helpers/io.ts";
 import { fakeRunner } from "./helpers/runner.ts";
 
@@ -50,4 +51,63 @@ test("flow_github: el título y el cuerpo de un issue llegan sin controles ni ma
 	const runner = fakeRunner(() => ({ stdout: JSON.stringify({ number: 42, title: "Arreglar\x1b[2J\u202e login", body: "línea\n\tcon tab\x07", url: "https://github.com/test/repo/issues/42", state: "OPEN" }) }));
 	const issue = await readIssue({ runner }, "/", "test/repo", 42);
 	assert.equal(issue.title, "Arreglar[2J login"); assert.equal(issue.body, "línea\n\tcon tab");
+});
+
+test("flow_github: las lecturas reconocen fallos transitorios aunque el motivo esté antes del recorte", async () => {
+	for (const reason of ["HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504", "secondary rate limit (HTTP 403)", "read: connection reset by peer", "dial tcp: i/o timeout", "dial tcp: connect: connection timed out", "context deadline exceeded"]) {
+		const waits: number[] = [];
+		const runner = fakeRunner(() => runner.commands.length <= 3 ? { code: 1, stderr: `${reason}\nuno\ndos\ntres` } : { stdout: "ok" });
+		assert.equal(await gh({ runner, sleep: async (ms) => { waits.push(ms); } }, "/", ["pr", "view"]), "ok", reason);
+		assert.equal(runner.commands.length, 4, reason);
+		assert.deepEqual(waits, [5000, 15_000, 45_000], reason);
+	}
+});
+
+test("flow_github: un 4xx habitual o un número suelto no se reintenta", async () => {
+	for (const stderr of ["HTTP 404", "HTTP 422: timeout", "HTTP 403: context deadline exceeded", "HTTP 429", "error en objeto 503"]) {
+		const runner = fakeRunner(() => ({ code: 1, stderr }));
+		await assert.rejects(gh({ runner, sleep: async () => assert.fail("no debe esperar") }, "/", ["pr", "view"]), { message: `GitHub no pudo completar gh pr view: ${stderr}` });
+		assert.equal(runner.commands.length, 1);
+	}
+	const runner = fakeRunner(() => { throw new Error("fallo local: timeout"); });
+	await assert.rejects(gh({ runner, sleep: async () => assert.fail("no debe esperar") }, "/", ["pr", "view"]), GitHubError);
+	assert.equal(runner.commands.length, 1);
+	const rate = fakeRunner(() => ({ code: 1, stderr: "secondary rate limit (HTTP 403)" }));
+	await assert.rejects(gh({ runner: rate }, "/", ["pr", "comment"], { write: true }), (error: unknown) => error instanceof GitHubError && !unreachable(error));
+});
+
+test("flow_github: un create con 503 sólo se repite si la búsqueda por rama no encontró un PR", async () => {
+	const branch = "omi/42-x", repo = "test/repo", pr = { branch, title: "Arreglo", body: "Closes #42" };
+	const opened = { number: 8, url: `https://github.com/${repo}/pull/8`, state: "OPEN", isDraft: true, headRefName: branch, headRefOid: "a".repeat(40), isCrossRepository: false };
+	for (const mode of ["ausente", "abierto", "último intento", "búsqueda fallida", "sólo forks al tope", "abierto al tope"] as const) {
+		let attempts = 0;
+		const calls: string[] = [];
+		const runner = fakeRunner((_command, args) => {
+			calls.push(args[1]!);
+			if (args[1] === "create") {
+				attempts++;
+				return mode === "ausente" && attempts === 2 ? {} : { code: 1, stderr: "HTTP 503 (create)" };
+			}
+			if (mode === "búsqueda fallida") return { code: 1, stderr: "HTTP 502 (list)" };
+			if (mode === "sólo forks al tope" || mode === "abierto al tope") {
+				const limit = Number(args[args.indexOf("--limit") + 1]);
+				assert.equal(limit, 100);
+				const items = Array.from({ length: limit }, (_, i) => ({ ...opened, number: i + 100, isCrossRepository: true }));
+				if (mode === "abierto al tope") items[limit - 1] = opened;
+				return { stdout: JSON.stringify(items) };
+			}
+			const found = mode === "abierto" || (mode === "ausente" && attempts === 2) || attempts === 4;
+			return { stdout: JSON.stringify(found ? [opened] : []) };
+		});
+		const result = createDraftPullRequest({ runner, sleep: async (ms) => { calls.push(`espera ${ms}`); } }, "/", repo, pr);
+		if (mode === "búsqueda fallida" || mode === "sólo forks al tope") {
+			await assert.rejects(result, /HTTP 503 \(create\)/);
+			assert.deepEqual(calls, ["create", "espera 5000", "list"]);
+		} else {
+			assert.equal((await result).number, 8);
+			assert.deepEqual(calls, mode === "ausente" ? ["create", "espera 5000", "list", "create", "list"]
+				: mode === "abierto" || mode === "abierto al tope" ? ["create", "espera 5000", "list"]
+					: ["create", "espera 5000", "list", "create", "espera 15000", "list", "create", "espera 45000", "list", "create", "list"]);
+		}
+	}
 });

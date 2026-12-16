@@ -50,6 +50,33 @@ test("flow_fase2: con merge en auto, pasa el PR a listo, espera el CI, mergea el
 	assert.ok(!f.notes.some((n) => n.type === "warning" || n.type === "error"), f.notes.map((n) => n.message).join("\n"));
 });
 
+for (const [failures, code, want, delays] of [
+	[1, 503, "done", [5000]], [4, 503, "paused", [5000, 15_000, 45_000]], [1, 422, "paused", []],
+] as const) {
+	test(`flow_fase2: ${failures} fallo(s) HTTP ${code} durante el CI: termina ${want}`, async (t) => {
+		const waits: number[] = [];
+		const f = await flowFixture(t, { flow: withMerge({ auto: true }), ci: { sleep: async (ms) => { waits.push(ms); } } });
+		let reads = 0;
+		f.world.failCall = ([area, verb]) => area === "pr" && verb === "view" && ++reads > 1 && reads <= failures + 1 ? `HTTP ${code}: lectura ${reads}` : undefined;
+		const d = drive(f);
+		await toMerge(f, d);
+		await status(d, want);
+		assert.deepEqual(waits, delays);
+		if (want === "done") {
+			await finished(f);
+			assert.equal(puts(f).length, 1);
+			assert.equal(reads, 4, "lectura inicial, fallo, verde y confirmación");
+			const retry = f.flows.findIndex((flow) => flow?.work === "GitHub respondió 503, reintento en 5 s");
+			assert.ok(retry >= 0);
+			assert.equal(f.flows[retry + 1]?.work, "esperando el CI del PR #100");
+		} else {
+			assert.equal(puts(f).length, 0);
+			assert.equal(reads, failures + 1, "el sondeo no agrega otro intento");
+			assert.equal((await d.state())!.reason, `GitHub no pudo completar gh pr view: HTTP ${code}: lectura ${reads}`);
+		}
+	});
+}
+
 test("flow_fase2: con el CI en rojo, pausa y dice qué checks fallaron, sin mergear", async (t) => {
 	const f = await flowFixture(t, { flow: withMerge({ auto: true }) });
 	f.world.checks = () => [check("tests", "FAILURE"), check("lint", "SUCCESS"), check("packaging")];
@@ -180,6 +207,22 @@ test("flow_fase2: un corte después del PUT y antes de guardar no mergea dos vec
 	assert.equal(state.merge!.commit, f.git(f.bare, "rev-parse", "main"));
 	assert.equal(await exists(state.worktree), false);
 });
+
+for (const [code, attempts] of [[503, 4], [422, 1]] as const) {
+	test(`flow_fase2: HTTP ${code} al confirmar el merge no abre otro presupuesto de lecturas`, async (t) => {
+		const f = await flowFixture(t, { flow: withMerge({ auto: true }) });
+		let reads = 0;
+		f.world.onMerge = () => {
+			f.world.failCall = ([area, verb]) => area === "pr" && verb === "view" ? `HTTP ${code}: confirmación ${++reads}` : undefined;
+		};
+		const d = drive(f);
+		await toMerge(f, d);
+		await status(d, "paused");
+		assert.equal(puts(f).length, 1);
+		assert.equal(reads, attempts);
+		assert.equal((await d.state())!.reason, `GitHub no pudo completar gh pr view: HTTP ${code}: confirmación ${attempts}`);
+	});
+}
 
 test("flow_fase2: un worktree con cambios que no son del flujo no se borra al terminar; avisa con la ruta", async (t) => {
 	const f = await flowFixture(t, { flow: withMerge({ auto: true }) });
