@@ -18,8 +18,8 @@ import { numbered, opensRound, PERSON, redact, safePath } from "../../flow/findi
 import { assertBranch, headOf, pushBranch, readCommitDiff, remoteHead } from "../../flow/git.ts";
 import { editBody, issueComments, lineComments, postComment, postedId, replyInThread, resolveThread, unreachable, viewer, type RemoteComment } from "../../flow/github-comments.ts";
 import { readPull } from "../../flow/github.ts";
-import { classifierSystem, classifierUser, cutMarked, LENS_MAX_PARTS, lensParts, lensSystem, lensUser, readableByVerifier, verifierDiff, verifierSystem, verifierUser } from "../../flow/lenses.ts";
-import { planContextOf } from "../../flow/plan.ts";
+import { classifierSystem, classifierUser, completenessContext, cutMarked, LENS_MAX_PARTS, lensParts, lensSystem, lensUser, readableByVerifier, verifierDiff, verifierSystem, verifierUser } from "../../flow/lenses.ts";
+import { approvedExpansions, planContextOf } from "../../flow/plan.ts";
 import { classesOf, commentUrl, markHandled, peopleComments, sortByClass, type CommentClass, type Person } from "../../flow/people.ts";
 import { pullRequestBody } from "../../flow/pr-body.ts";
 import { hasMarker, REPLY_MARKER, replyBody, ROUND_MARKER, roundComment } from "../../flow/review-comment.ts";
@@ -304,13 +304,16 @@ async function review(run: Run, round: Round): Promise<boolean> {
 	// Los lentes y el verificador leen el repo en el commit revisado, con un tope de llamadas por lente y por parte.
 	const tools = readKit({ runner: session.runner, worktree: state.worktree, commit: round.commit });
 	const people = await peopleComments(git, state.mainRoot, state.repo, { pr: pr.number, ...issueScope(state, round.number === 1), handled: state.handled ?? [] });
+	const subject = { issue: state.issue, material: intakeMaterial(state), indications: state.indications, base: state.base.commit, commit: round.commit, total: all.length };
+	const plan = planContextOf(state);
+	const scope = run.lenses.includes("completeness") ? [...subject.material, ...completenessContext(approvedExpansions(state), roundsOf(state), round.number)] : subject.material;
 	const calls = models.flatMap(({ lens, model }) => parts.map((part, index) => ({ lens, model, part, index })));
 	// Los lentes de workflow se disparan junto con los de OMI y la ronda espera al último. Un lente de workflow nunca tira por un fallo suyo: sin resultado, queda anotado.
 	const waiting = Promise.all(run.workflows.map((lens) => runWorkflowLens({ runner: session.runner, signal, root: state.mainRoot, repo: state.repo, lens, flow: state.issue.number, round: round.number, pr: pr.number, sha: round.commit, base: state.base.commit, clock: session.ci })));
 	// Si los lentes de OMI cortan la ronda (un corte del flujo), el que espera no queda como un rechazo sin atender.
 	waiting.catch(() => {});
 	const results = await pooled(calls, LENS_CALLS_AT_ONCE, async ({ lens, model, part, index }) => ({
-		lens, index, result: await callLens(ctx, { lens, model, system: lensSystem(lens), user: lensUser({ issue: state.issue, material: intakeMaterial(state), indications: state.indications, plan: planContextOf(state), base: state.base.commit, commit: round.commit, part, index, total: all.length }), tools }, signal, session.lens),
+		lens, index, result: await callLens(ctx, { lens, model, system: lensSystem(lens), user: lensUser({ ...subject, part, index, ...(lens === "completeness" ? { material: scope } : { plan }) }), tools }, signal, session.lens),
 	}));
 	const flows = await waiting;
 	// Sin un solo resultado (de un lente de OMI o de workflow) no hubo revisión: seguir a merge sería mergear algo que ningún lente leyó.

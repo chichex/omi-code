@@ -55,9 +55,9 @@ test("Review local del harness viejo pasa de una vez a todas las filas pr · <le
 	const read = (models: ModelProfile["models"]) => parseProfileCatalog({ version: 1, defaultProfile: null, profiles: [{ name: "P", models }] }).profiles[0]!.models;
 	const lenses = PR_LENSES.map((lens) => `pr.${lens}`);
 	assert.deepEqual(PR_LENS_ROWS.map((row) => row.key), lenses);
-	assert.deepEqual([...PR_LENSES], defaultFlowConfig().steps.find((step) => step.id === "pr")!.lenses.map((lens) => lens.id), "son los lentes de pr del default");
+	assert.deepEqual([...PR_LENSES], [...defaultFlowConfig().steps.find((step) => step.id === "pr")!.lenses.map((lens) => lens.id), "completeness"], "son las filas del default más pr · completeness");
 	assert.deepEqual(read({ reviewLocal: fast, smoke: deep }), { ...Object.fromEntries(lenses.map((row) => [row, fast])), smoke: deep }, "Review local alimenta a todas");
-	assert.deepEqual(read({ reviewLocal: fast, "pr.security": deep }), Object.fromEntries(lenses.map((row) => [row, row === "pr.security" ? deep : fast])), "la fila ya elegida gana y Review local se va");
+	assert.deepEqual(read({ reviewLocal: fast, "pr.completeness": deep }), Object.fromEntries(lenses.map((row) => [row, row === "pr.completeness" ? deep : fast])), "la fila ya elegida gana y Review local se va");
 	assert.deepEqual(read({ "pr.security": deep }), { "pr.security": deep }, "sin Review local no se inventa nada");
 	const moved = read({ reviewLocal: fast });
 	assert.deepEqual(read(moved), moved, "leerlo otra vez no cambia nada");
@@ -88,21 +88,21 @@ test("Planificar del harness viejo pasa a Planificador y Verificar a todas las f
 });
 
 test("un perfil válido con muchas filas sigue siendo válido después de migrar: Verificar y Review local se copian a varias filas y el resultado se puede guardar y volver a leer", () => {
-	// 60 filas propias más `verify` y `reviewLocal`: antes de migrar son 62 (válido); migradas, 60 + 7 + 5 = 72, que se escriben y se leen de nuevo.
+	// 60 filas propias más `verify` y `reviewLocal`: antes de migrar son 62 (válido); migradas, 60 + 7 + 6 = 73, que se escriben y se leen de nuevo.
 	const own = Object.fromEntries(Array.from({ length: 60 }, (_, index) => [`extra_${index}`, fast]));
 	const parse = (models: ModelProfile["models"]) => parseProfileCatalog({ version: 1, defaultProfile: null, profiles: [{ name: "P", models }] });
 	const migrated = parse({ ...own, verify: deep, reviewLocal: fast });
-	assert.equal(Object.keys(migrated.profiles[0]!.models).length, 72);
+	assert.equal(Object.keys(migrated.profiles[0]!.models).length, 73);
 	assert.deepEqual(parseProfileCatalog(JSON.parse(JSON.stringify(migrated))), migrated, "lo que se escribió migrado se vuelve a leer");
 });
 
-test("un perfil válido de 128 filas con Verificar y Review local sigue siendo válido después de migrar (138 filas), se guarda y se vuelve a leer; el legado pasa de 128 y lo migrado de 138, no", async t => {
+test("un perfil válido de 128 filas con Verificar y Review local sigue siendo válido después de migrar (139 filas), se guarda y se vuelve a leer; el legado pasa de 128 y lo migrado de 139, no", async t => {
 	const own = Object.fromEntries(Array.from({ length: 126 }, (_, index) => [`extra_${index}`, fast]));
 	const catalog = (models: ModelProfile["models"]) => ({ version: 1, defaultProfile: null, profiles: [{ name: "P", models }] });
-	// 126 propias más `verify` y `reviewLocal` son 128 (válido): migradas, 126 + 7 + 5 = 138.
+	// 126 propias más `verify` y `reviewLocal` son 128 (válido): migradas, 126 + 7 + 6 = 139.
 	const migrated = parseProfileCatalog(catalog({ ...own, verify: deep, reviewLocal: fast }));
 	const rows = migrated.profiles[0]!.models;
-	assert.equal(Object.keys(rows).length, 138);
+	assert.equal(Object.keys(rows).length, 139);
 	assert.deepEqual(PLAN_LENS_ROWS.map((row) => rows[row.key]), PLAN_LENS_ROWS.map(() => deep)); assert.deepEqual(PR_LENS_ROWS.map((row) => rows[row.key]), PR_LENS_ROWS.map(() => fast));
 	assert.ok(rows.verify === undefined && rows.reviewLocal === undefined, "las viejas se fueron");
 	// Lo que guarda `saveCatalog` se vuelve a leer: sin migrar de nuevo ni perder celdas.
@@ -113,11 +113,11 @@ test("un perfil válido de 128 filas con Verificar y Review local sigue siendo v
 	// Lo ya elegido gana sobre lo que copia la fila vieja.
 	const kept = parseProfileCatalog(catalog({ verify: deep, "plan.security": fast })).profiles[0]!.models;
 	assert.deepEqual([kept["plan.security"], kept["plan.quality"], kept.verify], [fast, deep, undefined]);
-	// El formato anterior pasa de 128 filas: se rechaza (con las filas viejas, antes de migrar). Ya migrado, el tope es el de lo que puede salir de 128 (138).
+	// El formato anterior pasa de 128 filas: se rechaza (con las filas viejas, antes de migrar). Ya migrado, el tope es el de lo que puede salir de 128 (139).
 	assert.throws(() => parseProfileCatalog(catalog({ ...own, extra_126: fast, verify: deep, reviewLocal: fast })), /Catálogo de perfiles inválido/, "129 filas con filas viejas");
 	const normalized = (count: number) => catalog(Object.fromEntries(Array.from({ length: count }, (_, index) => [`extra_${index}`, fast])));
-	assert.equal(Object.keys(parseProfileCatalog(normalized(138)).profiles[0]!.models).length, 138);
-	assert.throws(() => parseProfileCatalog(normalized(139)), /Catálogo de perfiles inválido/, "139 filas ya migradas");
+	assert.equal(Object.keys(parseProfileCatalog(normalized(139)).profiles[0]!.models).length, 139);
+	assert.throws(() => parseProfileCatalog(normalized(140)), /Catálogo de perfiles inválido/, "140 filas ya migradas");
 });
 
 test("persiste el catálogo con permisos privados, en el directorio de siempre", async t => {

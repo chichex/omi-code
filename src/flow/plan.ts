@@ -8,7 +8,7 @@ import { jsonOf, lensesOf, redact, safePath, where } from "./findings.ts";
 import type { Handled } from "./handled.ts";
 import { fence, indicationsSection, PLAN_MARK_DEPARTS, PLAN_MARK_EXPANDS, PLAN_TOOLS, requestFence, type Indication, type PlanContext } from "./lenses.ts";
 import { planMarkdown, PLAN_MAX, planPlain, planTitle, type PlanBody } from "./plan-text.ts";
-import type { Finding, Plan, PlanItem, PlanVersion, Triage } from "./state.ts";
+import type { Finding, FlowState, Plan, PlanItem, PlanVersion, Triage } from "./state.ts";
 import { terminalSafe } from "./terminal.ts";
 import { shorten } from "./words.ts";
 
@@ -172,6 +172,11 @@ export function parsePlanReply(raw: string, fixing = false): PlanReply {
 
 /** El plan vigente: la última versión. */
 export const currentPlan = (state: { plan?: Plan | undefined }): PlanVersion | undefined => state.plan?.versions.at(-1);
+/** Para `pr · completeness`: sólo las ampliaciones marcadas de la versión que la persona aceptó. Revisar un plan no es aprobarlo. */
+export function approvedExpansions(state: Pick<FlowState, "plan" | "approvedPlanVersion">): string[] {
+	const plan = currentPlan(state);
+	return plan && plan.number === state.approvedPlanVersion ? plan.decisions.filter((decision) => decision.startsWith(PLAN_MARK_EXPANDS)) : [];
+}
 /** Lo que revisó un lente de `plan` de esta versión: una ronda que no se salteó y en la que al menos un lente dio resultado. */
 export const wasReviewed = (plan: Plan, version: number): boolean => plan.rounds.some((round) => round.version === version && !round.skipped && (round.reviewed?.length ?? 0) > 0);
 /** El plan vigente como contexto de los lentes de `pr` y de su verificador (ver `planContext`), con si algún lente lo revisó. Sin plan, undefined. */

@@ -93,6 +93,43 @@ test("flow_fase3: una ronda completa: un lente encuentra un medium, el Implement
 	assert.ok(!f.notes.some((n) => n.type === "error"), f.notes.map((n) => n.message).join("\n"));
 });
 
+test("flow_fase3: completeness ve los hallazgos marcados como corregidos por ronda, en cada parte del diff", async (t) => {
+	const f = await flowFixture(t, { flow: withLenses({ max_rounds: 3 }, { lenses: ["completeness", "consistency"], merge: false }), model: MODEL });
+	let round = 1;
+	const seen = new Map<LensCall, number>();
+	f.world.lens = (call) => {
+		seen.set(call, round);
+		if (call.lens === "verificador") return JSON.stringify({ findings: [], discarded: [] });
+		if (call.lens !== "consistency" || !call.user.includes("parte 1 de")) return NONE;
+		if (round === 1) return found({ severity: "high", text: "Validar la entrada vacía" }, { severity: "medium", text: "Pedir un segundo valor" }, { severity: "low", text: "Cambiar un nombre" });
+		return round === 2 ? found({ severity: "medium", text: "Validar el límite superior" }) : NONE;
+	};
+	const d = drive(f);
+	await d.command("#42");
+	await until(() => f.sent.length === 1, "el arranque");
+	await d.call("write", { path: "value.txt", content: "2\n" });
+	await d.call("write", { path: "grande.txt", content: "una línea de relleno para partir el diff\n".repeat(2_000) });
+	assert.match((await d.call("omi_flow_done", { message: "fix: agrega datos", summary: "Agrega datos." })).text, /^Gates en verde/);
+	await d.settle();
+	await until(() => f.sent.length === 2, "la primera corrección");
+	round = 2;
+	assert.match((await correct(f, d, 2, [{ id: "h1", fixed: true, note: "Validada" }, { id: "h2", fixed: false, note: "No aplica" }])).text, /^Gates en verde/);
+	await until(() => f.sent.length === 3, "la segunda corrección");
+	round = 3;
+	assert.match((await correct(f, d, 3, [{ id: "h1", fixed: true, note: "Validado" }])).text, /^Gates en verde/);
+	await status(d, "done");
+
+	const history = "## Hallazgos marcados como corregidos en rondas anteriores del PR";
+	for (const [call, number] of seen) {
+		if (call.lens !== "completeness" || number === 1) { assert.ok(!call.user.includes(history)); continue; }
+		assert.match(call.user, /## Hallazgos marcados como corregidos[\s\S]*"ronda": 1,[\s\S]*"Validar la entrada vacía"/);
+		assert.doesNotMatch(call.user, /Pedir un segundo valor|Cambiar un nombre/);
+		if (number === 2) assert.doesNotMatch(call.user, /Validar el límite superior/);
+		else assert.match(call.user, /"ronda": 2,[\s\S]*"Validar el límite superior"/);
+	}
+	for (const number of [1, 2, 3]) assert.ok([...seen].filter(([call, n]) => call.lens === "completeness" && n === number).length > 1);
+});
+
 test("flow_fase3: la última revisión sólo anota: con max_rounds 1 y un hallazgo nadie corrige y el flujo sigue a merge con el commit revisado", async (t) => {
 	const f = await flowFixture(t, { flow: withLenses({ max_rounds: 1 }), model: MODEL });
 	f.world.lens = ({ lens }) => lens === "security" ? found({ severity: "high", text: "Se escapa el path" }) : NONE;
@@ -704,10 +741,11 @@ test("flow_fase3: sin lentes en pr no hay rondas ni lecturas de comentarios: el 
 	assert.equal(f.world.lensCalls.length, 0);
 });
 
-test("flow_fase3: el .omi/flow.json de este repo corre en pr los lentes del default: abre el PR, revisa y corrige sin preguntar, y merge mergea sin preguntar", async () => {
+test("flow_fase3: el .omi/flow.json de este repo suma completeness a los lentes de pr del default y mantiene la revisión en auto", async () => {
 	const config = parseFlowConfig(JSON.parse(await readFile(new URL("../.omi/flow.json", import.meta.url), "utf8")));
 	const pr = config.steps.find((step) => step.id === "pr")!;
-	assert.deepEqual(pr.lenses.filter((lens) => lens.kind === "omi").map((lens) => lens.id), defaultFlowConfig().steps.find((step) => step.id === "pr")!.lenses.map((lens) => lens.id));
+	const defaults = defaultFlowConfig().steps.find((step) => step.id === "pr")!.lenses.map((lens) => lens.id);
+	assert.deepEqual(pr.lenses.filter((lens) => lens.kind === "omi").map((lens) => lens.id), [...defaults, "completeness"]);
 	// Y Claude Review, que corre en cada ronda como un lente de workflow (#174).
 	assert.deepEqual(pr.lenses.filter((lens) => lens.kind === "workflow"), [{ id: "claude_review", kind: "workflow", path: ".github/workflows/claude-review.yml" }]);
 	assert.deepEqual([pr.settings.auto, pr.settings.auto_review, pr.settings.auto_fix, pr.settings.max_rounds], [true, true, true, 2]);

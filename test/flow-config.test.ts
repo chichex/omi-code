@@ -15,7 +15,7 @@ test("flow_config: el default pide confirmación en todo y completa las perillas
 	assert.deepEqual(config.confidence, { what: 80, how: 80 });
 	assert.deepEqual(config.steps[0]!.settings, {}, "disambiguation no tiene perillas");
 	assert.deepEqual(config.steps[3]!.settings, { auto: false, setup: [], gates: [], max_attempts: 3 });
-	assert.deepEqual(config.steps[4]!.lenses.map((l) => l.id), ["consistency", "quality", "breaking_changes", "best_practices", "security"]);
+	assert.deepEqual(config.steps[4]!.lenses.map((l) => l.id), ["consistency", "quality", "breaking_changes", "best_practices", "security"], "completeness de pr se activa por repo, no en el default");
 	assert.equal(config.steps[5]!.settings.method, "squash");
 	assert.ok(config.steps.every((s) => s.id === "disambiguation" || s.settings.auto === false));
 });
