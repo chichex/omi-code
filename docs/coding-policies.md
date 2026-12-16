@@ -180,6 +180,6 @@ Copia de las secciones Clean Code y TypeScript de las coding policies de `chiche
 
 ## Ajustes de este proyecto
 
-- Tamaño de archivo: el límite es 500 líneas por `.ts` que no sea de test (gate en `AGENTS.md`), no los 300 de `max-lines` que cita la sección general.
-- `skipLibCheck: true` está documentado como decisión en `tsconfig.json` y en `AGENTS.md`.
+- Tamaño de archivo: el límite es 500 líneas por `.ts` que no sea de test, no los 300 de `max-lines` que cita la sección general.
+- `skipLibCheck: true` está documentado como decisión en `tsconfig.json`.
 - Los scripts de `package.json` son los comandos de verificación: no se agrega linter ni formatter como efecto de un cambio funcional.

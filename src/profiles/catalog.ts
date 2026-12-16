@@ -12,9 +12,8 @@ export const ORCHESTRATOR_ROW: ProfileRowDef = { key: "orchestrator", label: "Or
 export const IMPLEMENTER_ROW: ProfileRowDef = { key: "implementer", label: "Implementador" };
 /** La exploración de `disambiguation` en OMI Flow (#133, Fase 4): lee el repo en la base fijada y dice qué partes toca el pedido. Vacía, usa el modelo del Orquestador. */
 export const EXPLORER_ROW: ProfileRowDef = { key: "explorer", label: "Exploración" };
-/** Los lentes de `pr` en OMI Flow (#133, Fase 3): los del default de `.omi/flow.json`. Cada uno tiene su fila `pr · <lens>`; sin
- * celda, el lente usa el modelo del Orquestador. */
-export const PR_LENSES = ["consistency", "quality", "breaking_changes", "best_practices", "security"] as const;
+/** Las filas de lentes de `pr`: las del default de OMI más `completeness`, que se activa por repo. Sin celda, el lente usa el modelo del Orquestador. */
+export const PR_LENSES = ["consistency", "quality", "breaking_changes", "best_practices", "security", "completeness"] as const;
 export const PR_LENS_ROWS: readonly ProfileRowDef[] = PR_LENSES.map((lens) => ({ key: `pr.${lens}`, label: `pr · ${lens}` }));
 /** El verificador de las rondas de `pr` (#150): junta los hallazgos repetidos de los lentes, revisa su severidad y descarta lo que el
  * material contradice. Fila nueva: no viene de ninguna vieja (no es un lente) y, vacía, usa el modelo del Orquestador. */
@@ -73,10 +72,10 @@ export const PROFILE_ROW_KEY = "^(?!orchestrator$)(?:reviewLocal|[a-z][a-z0-9_]{
 const MAX_ROWS = 128;
 /** Las filas viejas: lo que `withRowOrigins` mueve o borra. Un perfil que tiene alguna está en el formato anterior; uno que no, ya está migrado. */
 const LEGACY_ROWS: ReadonlySet<string> = new Set([...Object.values(ROW_ORIGINS), ...RETIRED_ROWS]);
-/** Cuánto puede crecer un perfil al migrar, como mucho: una fila vieja que alimenta a N nuevas se borra y deja N, así que suma N - 1 (`verify` → siete `plan · <lente>`: 6; `reviewLocal` → cinco
- * `pr · <lente>`: 4). Se deriva de `ROW_ORIGINS`: una fila nueva que se agregue ahí lo sube sola. */
+/** Cuánto puede crecer un perfil al migrar, como mucho: una fila vieja que alimenta a N nuevas se borra y deja N, así que suma N - 1 (`verify` → siete `plan · <lente>`: 6; `reviewLocal` → seis
+ * `pr · <lente>`: 5). Se deriva de `ROW_ORIGINS`: una fila nueva que se agregue ahí lo sube sola. */
 const MIGRATION_GROWTH = [...Object.values(ROW_ORIGINS).reduce((counts, origin) => counts.set(origin, (counts.get(origin) ?? 0) + 1), new Map<string, number>()).values()].reduce((total, count) => total + count - 1, 0);
-/** Cuántas filas guarda un perfil ya migrado, como mucho: lo que puede salir de uno válido de `MAX_ROWS` filas (128 + 10 = 138). Es lo que valida el formato nuevo: un perfil que `saveCatalog` guardó después de migrar
+/** Cuántas filas guarda un perfil ya migrado, como mucho: lo que puede salir de uno válido de `MAX_ROWS` filas (128 + 11 = 139). Es lo que valida el formato nuevo: un perfil que `saveCatalog` guardó después de migrar
  * se vuelve a leer, sin migrarse de nuevo ni perder celdas. */
 const MAX_MIGRATED_ROWS = MAX_ROWS + MIGRATION_GROWTH;
 const Models = Type.Record(Type.String({ pattern: PROFILE_ROW_KEY }), Cell, { additionalProperties: false, maxProperties: MAX_MIGRATED_ROWS });

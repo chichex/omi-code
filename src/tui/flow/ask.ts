@@ -26,10 +26,13 @@ export async function ask(session: FlowSession, ctx: ExtensionContext, step: str
 	return session.withoutPanel(ctx, () => choose(session, ctx, step, title, question, signal), true);
 }
 
-/** Pregunta por un step entero: el sí queda guardado y retomarlo no vuelve a preguntar. */
-export async function confirm(session: FlowSession, ctx: ExtensionContext, step: string, title: string, question: Question, signal: AbortSignal): Promise<boolean> {
+/** Pregunta por un step entero: el sí queda guardado y retomarlo no vuelve a preguntar. `planVersion` es la versión mostrada en «¿Implemento este plan?». */
+export async function confirm(session: FlowSession, ctx: ExtensionContext, step: string, title: string, question: Question, signal: AbortSignal, planVersion?: number): Promise<boolean> {
 	const yes = await ask(session, ctx, step, title, question, signal) === "yes";
-	if (yes) await session.save((s) => { s.approved = step; });
+	if (yes) await session.save((s) => {
+		s.approved = step;
+		if (planVersion !== undefined) s.approvedPlanVersion = planVersion;
+	});
 	return yes;
 }
 

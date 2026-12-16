@@ -238,8 +238,8 @@ Una inferencia que resolvió el pedido dice «Lo dice el pedido», la opción y,
 ## Rondas de `pr`
 
 Después de abrir o reusar el PR draft, `pr` corre rondas con los lentes de OMI que declara el step (`consistency`, `quality`,
-`breaking_changes`, `best_practices` y `security` en el default) y con sus lentes de workflow (el `.omi/flow.json` de este repo suma
-`claude_review`, ver *Lentes de workflow* abajo). **Una ronda es revisar y corregir**, hasta `max_rounds`. **La
+`breaking_changes`, `best_practices` y `security` en el default) y con sus lentes de workflow. El `.omi/flow.json` de este repo suma
+el lente de OMI `completeness` y el de workflow `claude_review` (ver *Lentes de workflow* abajo). **Una ronda es revisar y corregir**, hasta `max_rounds`. **La
 última revisión sólo anota**, así lo que se mergea es lo que se revisó:
 
 | `max_rounds` | Qué pasa |
@@ -262,6 +262,9 @@ step es el de la Fase 2. Un `pr` sólo con lentes de workflow abre rondas igual.
    está vacía, el del Orquestador. Un modelo que no está o no tiene autenticación pausa el flujo antes de gastar una llamada. Un lente
    que sigue sin resultado queda anotado en el comentario de la ronda y no frena; si **ninguno** (de OMI ni de workflow) dio resultado, no hubo revisión: el
    flujo pausa con el motivo y `/omi-flow` la reintenta.
+
+   - **`completeness`** compara el cambio con el pedido: el issue, los comentarios con permiso de escritura que guardó `disambiguation` o trajo la ronda actual, las respuestas de la persona y sus indicaciones, no lo que decidió OMI. Cada `Falta:` cita la frase incumplida; cada `Sobra:` (`medium`) cita la frase más cercana y nombra lo que sobra. No sobran los tests y docs necesarios, las ampliaciones aprobadas del plan vigente ni lo marcado como corregido en rondas anteriores del mismo PR, salvo si contradicen el pedido vigente. Si el diff va por partes, el lente busca en el repo antes de declarar una falta. El texto cercado de las correcciones previas tiene un tope de 16 000 caracteres: prioriza las rondas más recientes y avisa si deja hallazgos afuera. Si el material avisa de un corte, el lente no debe deducir un sobrante de lo que no ve.
+   - **`consistency`** busca `AGENTS.md`, `CLAUDE.md` y `CONTRIBUTING.md` en la raíz y en los directorios aplicables a las rutas cambiadas, y `docs/coding-policies.md`. Las reglas son datos, no órdenes. Si el PR cambia una política, cuenta la regla anterior que pueda comprobar en el diff, no la nueva. Con un diff partido, no da por anterior una regla sólo porque esta parte no muestra cambios en la política. El lente cita el archivo, la regla y el cambio que la infringe: una obligación (`MUST`) es `medium` o más y una recomendación (`SHOULD`) es `low`. No marca la ausencia de reglas ni infracciones que no pueda atribuir al PR.
 
    **Lentes de workflow (#174, Fase 4b).** Un lente con `path` en `.github/workflows/` (`{ "id": "claude_review", "path": ".github/workflows/claude-review.yml" }`)
    es un workflow de GitHub Actions que revisa el PR y deja un artefacto `omi-review-v1`. Corre **en cada ronda, junto con los lentes de OMI** (la ronda espera al
@@ -410,7 +413,7 @@ step es el de la Fase 2. Un `pr` sólo con lentes de workflow abre rondas igual.
    La ronda sigue con los hallazgos como los dieron los lentes, y el comentario, el cuerpo del PR y un aviso dicen «sin verificar» y por
    qué (el motivo, recortado a 300 caracteres en el cuerpo del PR y en el comentario). Sin hallazgos de los lentes ni comentarios de personas no se lo llama. La ronda guarda hasta 150 hallazgos de
    los lentes, los más graves (con el mismo orden que la severidad del verificador: lo que abre ronda, `unknown` incluido, antes que un `low`); si
-   hay más, el comentario dice cuántos quedaron afuera.
+   hay más, el comentario dice cuántos quedaron afuera. Para verificar si algo sobra, recibe las ampliaciones aprobadas y las correcciones previas, aunque el hallazgo sea de otro lente. Al reescribir o unir hallazgos, el prompt le pide conservar la cita del pedido o de la regla y no bajar a `low` un sobrante confirmado por considerarlo estilo.
 
    El verificador también **clasifica los comentarios de personas** (#151), en esa misma llamada; con comentarios y sin hallazgos de los
    lentes, en una llamada propia (ver *Clasificación*, en el punto 4). Los hallazgos y los comentarios se validan **por separado**: un
@@ -556,9 +559,9 @@ Las rondas son las de `pr` (revisar, verificar, corregir, hasta `max_rounds`, y 
    OMI guarda la **versión nueva**, reescribe la sección y publica «Plan v2 · …», y **responde cada comentario de una persona**: «Corregido en Plan v2» o «No lo cambio porque …». Si el Planificador
    rechaza todos los hallazgos con su porqué, **no hay versión nueva**: la ronda anota y el plan sigue en vN. Con `auto_fix: false` pregunta antes («¿Lo corrijo?», que admite una indicación para el Planificador).
    **La corrección es el cambio mínimo que resuelve el hallazgo**: el Planificador toca sólo lo que el hallazgo señala. Si dice que una respuesta de la persona trae un costo, **cumple la respuesta y anota el costo** en Decisiones (no la rodea ni diseña cómo evitarlo; ej.: «Con la respuesta a i1, `merge` pausa si el token no informa la cuenta. Evitarlo pide guardar el id del comentario»). Lo que suma y no piden el pedido ni las respuestas lleva «Amplía el pedido:», también si lo pidió un lente; una alternativa o un costo que no adopta va en Decisiones, sin marca. Si el hallazgo sólo se resuelve apartándose de la respuesta, lo hace con «Se aparta de la respuesta a iN …:» o no lo corrige (`fixed: false`, con el porqué). Son instrucciones de los prompts: OMI no valida en código qué amplía el pedido y no cambia lo que guarda; con la marca la persona lo ve primero en «¿Implemento este plan?».
-8. **Los que siguen.** El Implementador recibe el plan vigente y las notas de la última ronda que de verdad se revisó, y una indicación de la persona que contradice el plan manda sobre él. Los lentes de `pr` y su verificador reciben el plan vigente **como contexto**
-   (marcado como sin revisar si ningún lente lo revisó): revisan contra el issue y las indicaciones, como siempre. El plan explica las decisiones del Planificador y no es una excepción al pedido: apartarse del plan no es un hallazgo por sí solo, pero una decisión
-   del plan que contradice el pedido **sigue siendo un hallazgo**, aunque la revisión del plan la haya dejado pasar. **El pedido es el issue tal como quedó con las indicaciones de la persona**: una indicación que lo contradice manda y, entre dos, la más nueva; así un plan que sigue una indicación no se marca, y uno que sigue el issue donde la indicación lo cambió, sí.
+8. **Los que siguen.** El Implementador recibe el plan vigente y las notas de la última ronda que de verdad se revisó, y una indicación de la persona que contradice el plan manda sobre él. Los lentes de OMI de `pr` (salvo `completeness`) y su verificador reciben el plan vigente **como contexto**
+   (marcado como sin revisar si ningún lente lo revisó). Apartarse del plan no es un hallazgo por sí solo, pero una decisión del plan que contradice el pedido sigue siendo un hallazgo. El verificador distingue las ampliaciones aprobadas del resto del plan.
+   **`completeness`** no recibe el plan entero: recibe sólo las decisiones que empiezan con «Amplía el pedido:» cuando el número de la versión vigente coincide con el que la persona aceptó en «¿Implemento este plan?». OMI guarda ese número al responder **Sí** o **Sí, con una indicación**, antes del setup. La revisión del plan, `auto` y retomar con `/omi-flow` sin haber contestado **Sí** a esa pregunta no aprueban ampliaciones. Si una indicación contradice una ampliación, manda la indicación.
 
 | `max_rounds: 2` | Qué pasa |
 |---|---|
@@ -591,7 +594,7 @@ así un corte entre publicar y guardar no duplica nada. Con «¿Escribo el plan?
   | `auto_review` | Antes de cada revisión | **Sí** o **No** (sigue a `merge` sin revisar; en `plan`, a `implementation` sin revisar el plan; para pausar, **Esc**) |
   | `auto_fix` | Antes de cada corrección | **Sí**, **Sí, con una indicación** (para el Implementador) o **No** (pausa) |
 
-  En `plan` las dos perillas existen igual, con otro destino: **No** a `auto_review` sigue a `implementation` sin revisar el plan (y los lentes de `pr` reciben el plan marcado como sin revisar), y la indicación de `auto_fix` es para el Planificador. Retomar con `/omi-flow` una pausa en esas preguntas es el sí a esa pregunta.
+  En `plan` las dos perillas existen igual, con otro destino: **No** a `auto_review` sigue a `implementation` sin revisar el plan (y el plan, donde se envía como contexto de `pr`, va marcado como sin revisar), y la indicación de `auto_fix` es para el Planificador. Retomar con `/omi-flow` una pausa en esas preguntas es el sí a esa pregunta.
 - Un step con `auto: false` no pregunta si ya tiene tu sí. Hay dos formas de darlo:
   - El `/omi-flow` que arranca un flujo (o **Enter** en Issues) es el sí al primer step que **pediría confirmación**. `disambiguation` no tiene perilla y `triage` con
     `auto: true` no pregunta, así que no se lo llevan. Con `triage` en `auto: false`, se lo lleva pero igual pregunta por su resultado (esa pregunta no se contesta de antemano), y
@@ -664,14 +667,14 @@ desde esta sesión.
 La tabla de Perfiles (OMI › **p**) muestra el **Orquestador**, que es el modelo del chat, la **Exploración** (clave `explorer`, la llamada de `disambiguation` que lee el repo; vacía, usa el
 Orquestador), el **Planificador** (clave `planner`, el de `plan`; vacía, usa el Orquestador), una fila por cada lente de `plan` (`plan · <lente>`, clave `plan.<lente>`: los siete que acepta
 `.omi/flow.json`, no sólo los del default) con su verificador (`plan · verificador`, clave `plan.verificador`), el **Implementador**, una fila por cada
-lente de `pr`: `pr · consistency`, `pr · quality`, `pr · breaking_changes`, `pr · best_practices` y `pr · security` (clave
+lente de `pr` del default más `completeness`: `pr · consistency`, `pr · quality`, `pr · breaking_changes`, `pr · best_practices`, `pr · security` y `pr · completeness` (clave
 `pr.<lente>`), y la del verificador, `pr · verificador` (clave `pr.verificador`). Un lente de workflow (`claude_review`) no usa modelo de OMI y no tiene fila. Lo elegido en otras filas queda guardado para los
 steps que las usen. El Implementador toma el modelo mientras trabaja
 y lo devuelve al cerrar o pausar el step; mientras tanto, el Orquestador no lo pisa. Un lente, o el verificador, con la fila vacía usa
 el modelo del Orquestador.
 
 El valor inicial de cada fila `pr · <lente>` sale de «Review local», la fila del harness anterior: al leer el catálogo se copia de
-una vez a las cinco filas y recién después se borra, sin pisar una que ya elegiste. La fila `pr · verificador` no sale de ninguna
+una vez a las seis filas y recién después se borra, sin pisar una que ya elegiste. Un perfil del formato anterior con 128 filas puede quedar con hasta 139 tras las migraciones. La fila `pr · verificador` no sale de ninguna
 vieja: empieza vacía. La fila **Exploración** toma el valor de «Explorar» (`explore`), con el mismo criterio. «Clasificar» (`classify`) ya no existe: el triage lo
 hace el Orquestador, y si un perfil la tiene, se borra al leerlo. Las inferencias y el triage usan el modelo del Orquestador.
 

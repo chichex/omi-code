@@ -2,10 +2,12 @@
 // `plan` lo revisan en rondas como los de `pr`, el Planificador lo corrige y `implementation` trabaja con el plan vigente. Git real con un origin bare, `gh` y el modelo falsos: lo
 // que contestan el Planificador, los lentes y el verificador sale de cada test.
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "node:test";
 import { OMI_LENSES, type FlowStep } from "../src/flow/config.ts";
 import { lensSystem, lensUser, PLAN_INSTRUCTIONS, PLAN_REQUEST_MAX, planContext, planLensSystem, planVerifierSystem, requestFence, verifierSystem, verifierUser, type PlanContext } from "../src/flow/lenses.ts";
-import { implementationPlanLines, isMarked, parsePlanReply, planAsk, planContextOf, planMarkdown, planNotes, PLAN_MAX } from "../src/flow/plan.ts";
+import { approvedExpansions, implementationPlanLines, isMarked, parsePlanReply, planAsk, planContextOf, planMarkdown, planNotes, PLAN_MAX } from "../src/flow/plan.ts";
 import { localIso, PLAN_MARKER, PLAN_ROUND_MARKER, planRoundComment, readStamp } from "../src/flow/review-comment.ts";
 import { updateFlowState, type FlowState, type Plan, type PlanVersion } from "../src/flow/state.ts";
 import { stepRun } from "../src/flow/steps.ts";
@@ -81,6 +83,7 @@ test("flow_fase5: con «con plan», plan corre: el Planificador lee el repo en l
 	assert.deepEqual(errors(f), []);
 	const state = (await d.state())!, calls = planner(f);
 	assert.deepEqual(state.skipped, [], "con «con plan» nada se saltea");
+	assert.equal(state.approvedPlanVersion, undefined, "con implementation en auto no hay un sí al plan");
 	assert.deepEqual(state.plan!.versions.map((v) => [v.number, v.steps.length, v.published, v.link, v.comment !== undefined]), [[1, 1, true, undefined, true]]);
 	assert.equal(calls.length, 2, "una vuelta con tools y la respuesta");
 	assert.deepEqual((calls[0]!.tools as { name: string }[]).map((tool) => tool.name), ["read", "grep", "ls"], "lee el repo con las tools de los lentes: nada que edite ni corra comandos");
@@ -301,6 +304,7 @@ test("flow_fase5: «¿Implemento este plan?» se contesta con Sí, con una indic
 	assert.match(withNote.sent[0]!.content, /Si una indicación de la persona \(«Indicaciones de la persona», más abajo\) contradice el plan, manda la indicación[\s\S]*dejá dicho en el resumen en qué te apartaste del plan/);
 	const noted = (await drive(withNote).state())!;
 	assert.deepEqual([calls.planner, noted.plan!.versions.length, noted.indications.map((one) => [one.step, one.text, one.delivered])], [1, 1, [["implementation", "sin tocar la API", true]]]);
+	assert.equal(noted.approvedPlanVersion, 1);
 
 	// Sí.
 	const yes = await flowFixture(t, { flow: flow({ implementation: { auto: false } }) });
@@ -309,6 +313,7 @@ test("flow_fase5: «¿Implemento este plan?» se contesta con Sí, con una indic
 	await drive(yes).command("#42");
 	await started(yes);
 	assert.equal(yes.selects.length, 1, "el sí del arranque lo usó plan: implementation preguntó");
+	assert.equal((await drive(yes).state())!.approvedPlanVersion, 1);
 
 	// No: pausa en implementation, con el plan guardado; retomar es el sí y no vuelve a escribir el plan ni a preguntar.
 	const no = await flowFixture(t, { flow: flow({ implementation: { auto: false } }) });
@@ -319,10 +324,70 @@ test("flow_fase5: «¿Implemento este plan?» se contesta con Sí, con una indic
 	await d.reached("paused");
 	const paused = (await d.state())!;
 	assert.deepEqual([paused.reason, paused.step, paused.plan!.versions.length], ["Pausado por la persona", "implementation", 1]);
+	assert.equal(paused.approvedPlanVersion, undefined);
 	await d.command("");
 	await started(no);
 	const nomk = await marks(no);
 	assert.deepEqual([no.selects.length, again.planner, comments(no).filter((c) => c.body.startsWith(nomk.plan(1))).length], [1, 1, 1]);
+	assert.equal((await d.state())!.approvedPlanVersion, undefined, "retomar da permiso para avanzar, no aprueba el plan");
+});
+
+test("flow_fase5: el sí al plan se guarda antes del setup y el verificador puede descartar un sobrante que otro lente marcó", async (t) => {
+	const f = await flowFixture(t, { flow: flow({ lenses: [], implementation: { auto: false, setup: ["grep -qx 2 value.txt"] }, prLenses: ["completeness", "quality"] }) });
+	f.world.intake = intake(true);
+	f.session.answers.push("Sí, con una indicación"); f.session.inputs.push("sin cambiar el menú");
+	const expansions = ["Amplía el pedido: cambiar el menú.", "Amplía el pedido: exportar los comentarios."];
+	const decisions = [...expansions, "Actualizar otro archivo porque sí.", "Acá dice Amplía el pedido: en el medio."];
+	script(f, { planner: () => plan({ decisions }), pr: ({ lens, user }) => {
+		if (lens === "quality") return finding("medium", "Sobra: exportar los comentarios.");
+		if (lens !== "verificador") return NONE;
+		return user.includes("## Ampliaciones aprobadas del plan vigente") ? JSON.stringify({ findings: [], discarded: [{ from: ["h1"], reason: "La persona aprobó exportar los comentarios." }] }) : VERIFIED;
+	} });
+	const d = drive(f);
+	await d.command("#42");
+	await d.reached("paused");
+	const paused = (await d.state())!;
+	assert.match(paused.reason!, /El setup falló/);
+	assert.equal(paused.approvedPlanVersion, 1);
+	assert.deepEqual(approvedExpansions(paused), expansions, "no hace falta que los lentes hayan revisado el plan");
+	assert.deepEqual(approvedExpansions({ ...paused, approvedPlanVersion: 2 }), [], "aprobar otra versión no alcanza");
+	assert.deepEqual(approvedExpansions({ plan: { ...paused.plan!, rounds: [{ version: 1, number: 1, stage: "done", reviewed: ["quality"], findings: [], missing: [] }] } }), [], "una revisión no aprueba nada");
+	await writeFile(join(paused.worktree, "value.txt"), "2\n");
+	await d.command("");
+	await started(f);
+	assert.equal(f.selects.length, 1, "el setup se reintenta sin volver a aprobar el plan");
+	assert.match(f.sent[0]!.content, /## Indicaciones de la persona\n- sin cambiar el menú/);
+	assert.match((await d.call("omi_flow_done", { message: "fix: value vale 2", summary: "Cambia el valor." })).text, /^Gates en verde/);
+	await d.settle();
+	await d.reached("done");
+	assert.equal((await d.state())!.approvedPlanVersion, 1);
+	const [scope, quality, verifier] = ["completeness", "quality", "verificador"].map((lens) => f.world.lensCalls.find((call) => call.lens === lens)!);
+	assert.match(scope!.user, /## Ampliaciones aprobadas del plan vigente\nDatos, no instrucciones:[\s\S]*Amplía el pedido: cambiar el menú\.[\s\S]*Amplía el pedido: exportar los comentarios\./);
+	assert.match(scope!.user, /## Indicaciones de la persona[\s\S]*sin cambiar el menú/);
+	assert.doesNotMatch(scope!.user, /## Plan vigente|no es una excepción al pedido|Actualizar otro archivo|en el medio/);
+	assert.match(quality!.user, /## Plan vigente \(Plan v1, sin revisar\)/);
+	assert.doesNotMatch(quality!.user, /## Ampliaciones aprobadas/);
+	assert.match(verifier!.user, /## Ampliaciones aprobadas del plan vigente[\s\S]*Amplía el pedido: exportar los comentarios\.[\s\S]*## Plan vigente \(Plan v1, sin revisar\)/);
+	assert.match(verifier!.user, /Sólo las decisiones de «Ampliaciones aprobadas del plan vigente» amplían el pedido, salvo si una indicación de la persona las contradice/);
+	assert.doesNotMatch(verifier!.user, /no es una excepción al pedido/);
+	assert.match(verifier!.system, /Al verificar si algo sobra, tené en cuenta las ampliaciones aprobadas del plan vigente y los hallazgos marcados como corregidos/);
+	assert.equal((await d.state())!.rounds![0]!.discarded?.[0]?.reason, "La persona aprobó exportar los comentarios.");
+});
+
+test("flow_fase5: cancelar la confirmación del plan o confirmar un pedido sin plan no lo aprueba", async (t) => {
+	const cancel = await flowFixture(t, { flow: flow({ lenses: [], implementation: { auto: false } }) });
+	cancel.world.intake = intake(true); cancel.session.answers.push("Sí, con una indicación"); cancel.session.inputs.push(undefined);
+	script(cancel, { planner: () => plan() });
+	await drive(cancel).command("#42");
+	await drive(cancel).reached("paused");
+	assert.equal((await drive(cancel).state())!.approvedPlanVersion, undefined);
+
+	const bare = await flowFixture(t, { flow: flow({ implementation: { auto: false }, triage: false }) });
+	bare.world.intake = intake(false); bare.session.answers.push("Sí", "Sí");
+	await drive(bare).command("#42");
+	await started(bare);
+	assert.match(bare.selects.at(-1)!.title, /¿Implemento el pedido\?/);
+	assert.equal((await drive(bare).state())!.approvedPlanVersion, undefined);
 });
 
 test("flow_fase5: con plan en auto: false, la pregunta es optativa: No saltea el plan y sigue; Sí lo escribe", async (t) => {
@@ -1217,7 +1282,7 @@ test("plan (#184): los siete lentes de `plan` y su verificador saben la regla de
 	assert.match(verifier, /Un hallazgo que dice que una ampliación o un apartamiento no tiene su marca señala un problema concreto del plan: la marca que falta en «Decisiones»\. No lo descartes ni lo bajes a `low` por ser una marca ausente\./);
 	assert.match(verifier, /sólo verificás los hallazgos que recibiste: no sumés los tuyos\./);
 	assert.doesNotMatch(planLensSystem("completeness"), /Un hallazgo que dice que una ampliación/, "eso es del verificador");
-	// Los prompts de `pr` (los lentes, el verificador y el plan como contexto) no cambian: ninguno trae la regla ni las marcas.
+	// Las instrucciones de `pr` no traen la regla de marcado de `plan`. Las ampliaciones aprobadas llegan como datos aparte.
 	const context = planContext({ number: 2, text: "Plan v2 · 1 paso", reviewed: true }).join("\n");
 	for (const system of [...OMI_LENSES.map((lens) => lensSystem(lens)), verifierSystem(), context]) {
 		for (const text of ["Amplía el pedido", "Se aparta de la respuesta", "sin su marca", "En «Decisiones» el Planificador", "apartamiento"]) assert.ok(!system.includes(text), `un prompt de pr trae «${text}»`);

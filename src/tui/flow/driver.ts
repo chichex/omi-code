@@ -222,8 +222,11 @@ async function implementation(session: FlowSession, ctx: ExtensionContext, step:
 	const resumed = state.stage === "working";
 	if (!resumed) {
 		// Con un plan, la pregunta es por el plan vigente (y se puede contestar con una indicación que le llega al Implementador, junto al plan); sin él, por el pedido.
-		const plan = currentPlan(state);
-		if (ask && !await confirm(session, ctx, "implementation", plan ? `${planAsk(plan, state.issue.number, state.issue.url)}\n¿Implemento este plan?` : `Implementación · issue #${state.issue.number}\n${state.issue.title}\n¿Implemento el pedido?`, { note: true }, signal)) return;
+		if (ask) {
+			const plan = currentPlan(state);
+			const title = plan ? `${planAsk(plan, state.issue.number, state.issue.url)}\n¿Implemento este plan?` : `Implementación · issue #${state.issue.number}\n${state.issue.title}\n¿Implemento el pedido?`;
+			if (!await confirm(session, ctx, "implementation", title, { note: true }, signal, plan?.number)) return;
+		}
 		// Setup y gates de base pueden tardar minutos: cada comando se ve en el chat y en el pie, no sólo en la línea de estado.
 		const total = (step.settings.setup ?? []).length + (step.settings.gates ?? []).length;
 		// El panel, con sus teclas, sólo está en la TUI; en RPC y JSON lo escrito se sigue anotando.

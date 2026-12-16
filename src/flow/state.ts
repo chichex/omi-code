@@ -176,6 +176,8 @@ const StateSchema = Type.Object({
 	reason: Type.Optional(Text(4000)),
 	/** El step con `auto: false` que ya tiene el sí de la persona (Sí, o el /omi-flow que lo pidió): retomarlo no pregunta. */
 	approved: Type.Optional(Text(64)),
+	/** La versión aceptada explícitamente en «¿Implemento este plan?», no el permiso genérico para avanzar. */
+	approvedPlanVersion: Type.Optional(Type.Integer({ minimum: 1 })),
 	attempts: Type.Integer({ minimum: 0 }),
 	/** Los gates antes de tocar código y la última corrida al cerrar. */
 	baseline: Type.Array(GateRunSchema, { maxItems: 20 }), gates: Type.Array(GateRunSchema, { maxItems: 20 }),
