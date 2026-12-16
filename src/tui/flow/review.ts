@@ -17,7 +17,7 @@ import { intakeMaterial } from "../../flow/disambiguation.ts";
 import { numbered, opensRound, PERSON, redact, safePath } from "../../flow/findings.ts";
 import { assertBranch, headOf, pushBranch, readCommitDiff, remoteHead } from "../../flow/git.ts";
 import { editBody, issueComments, lineComments, postComment, postedId, replyInThread, resolveThread, unreachable, viewer, type RemoteComment } from "../../flow/github-comments.ts";
-import { readPull } from "../../flow/github.ts";
+import { readPull, type GitHub, type VerifyWrite } from "../../flow/github.ts";
 import { classifierSystem, classifierUser, completenessComments, completenessContext, cutMarked, LENS_MAX_PARTS, lensParts, lensSystem, lensUser, readableByVerifier, verifierDiff, verifierSystem, verifierUser } from "../../flow/lenses.ts";
 import { approvedExpansions, planContextOf } from "../../flow/plan.ts";
 import { classesOf, commentUrl, markHandled, peopleComments, sortByClass, type CommentClass, type Person } from "../../flow/people.ts";
@@ -47,7 +47,7 @@ export function roundOf(state: FlowState, number: number): Round {
 	if (!round) throw new Error(`La ronda ${number} no está en el estado del flujo`);
 	return round;
 }
-export const gitOf = (run: Run) => ({ runner: run.session.runner, signal: run.signal });
+export const gitOf = (run: Run) => run.session.github(run.ctx, run.signal);
 /** Dónde mira OMI un marcador y qué iba a publicar, para el mensaje de pausa: `where` (ej.: «El issue #42», «El PR #100»), `what` (ej.: «la ronda 2 del plan») y `flow`, el issue del flujo (para «/omi-flow #N»). */
 export interface Marked { where: string; what: string; flow: number }
 /** Lo que va a la pausa sale sin controles de terminal, con los secretos tapados y corto: puede traer texto de un comentario (un autor, una clave). */
@@ -69,6 +69,20 @@ export function ownComment(comments: readonly RemoteComment[], marker: string, m
 	return marked.find((comment) => comment.author === me);
 }
 export const published = (comments: readonly RemoteComment[], marker: string, me: string | undefined, at: Marked) => ownComment(comments, marker, me, at) !== undefined;
+
+/** Tras un POST incierto se vuelve a leer el destino. Sólo una lectura válida sin marcador propio, con autoría comprobable, permite repetirlo. */
+function verifyComment(load: (g: GitHub) => Promise<RemoteComment[]>, marker: string, me: string | undefined, at: Marked, output: (id: number) => string): VerifyWrite<string> | undefined {
+	if (me === undefined) return undefined;
+	return async (g) => {
+		const comments = await load(g), mine = ownComment(comments, marker, me, at);
+		if (mine) return { arrived: output(mine.id) };
+		return comments.some((c) => !c.author && hasMarker(c.body, marker)) ? "unknown" : "absent";
+	};
+}
+export function verifyPost(root: string, repo: string, target: Parameters<typeof postComment>[3], marker: string, me: string | undefined, at: Marked): VerifyWrite<string> | undefined {
+	const area = target.kind === "pr" ? "pull" : "issues";
+	return verifyComment((g) => issueComments(g, root, repo, target.number), marker, me, at, (id) => `https://github.com/${repo}/${area}/${target.number}#issuecomment-${id}`);
+}
 /** De dónde lee comentarios del issue una ronda de `pr` y la comprobación tardía de `merge` (`peopleComments`): la ronda 1 (`first`) siempre; con un plan guardado, también las siguientes y `merge`: una revisión
  * del plan trata hasta 150 comentarios y una ronda de `pr`, hasta `LOT`, y lo que no entró queda sin marcar en `handled` para la próxima lectura. Sin plan, el issue se lee sólo en la ronda 1, como siempre. */
 export function issueScope(state: FlowState, first: boolean): { issue?: { number: number; since: string; request?: string } } {
@@ -311,7 +325,7 @@ async function review(run: Run, round: Round): Promise<boolean> {
 	const scope = run.lenses.includes("completeness") ? [...subject.material, ...completenessContext(approvedExpansions(state), roundsOf(state), round.number), ...completenessComments(people)] : subject.material;
 	const calls = models.flatMap(({ lens, model }) => parts.map((part, index) => ({ lens, model, part, index })));
 	// Los lentes de workflow se disparan junto con los de OMI y la ronda espera al último. Un lente de workflow nunca tira por un fallo suyo: sin resultado, queda anotado.
-	const waiting = Promise.all(run.workflows.map((lens) => runWorkflowLens({ runner: session.runner, signal, root: state.mainRoot, repo: state.repo, lens, flow: state.issue.number, round: round.number, pr: pr.number, sha: round.commit, base: state.base.commit, clock: session.ci })));
+	const waiting = Promise.all(run.workflows.map((lens) => runWorkflowLens({ runner: git.runner, onRetry: git.onRetry, signal, root: state.mainRoot, repo: state.repo, lens, flow: state.issue.number, round: round.number, pr: pr.number, sha: round.commit, base: state.base.commit, clock: session.ci })));
 	// Si los lentes de OMI cortan la ronda (un corte del flujo), el que espera no queda como un rechazo sin atender.
 	waiting.catch(() => {});
 	const results = await pooled(calls, LENS_CALLS_AT_ONCE, async ({ lens, model, part, index }) => ({
@@ -369,7 +383,8 @@ async function decide(run: Run, round: Round, yes: boolean): Promise<"fix" | "no
 		const marker = ROUND_MARKER(round.number), me = await viewer(git, state.mainRoot), at = { where: `El PR #${pr.number}`, what: `la ronda ${round.number} de pr`, flow: state.issue.number };
 		if (!published(await issueComments(git, state.mainRoot, state.repo, pr.number), marker, me, at)) {
 			// Sin la cuenta de OMI ni el link que imprime `gh` no hay cómo reconocer lo que se publicó: no se da por comentado. Al retomar, el marcador que ya está pausa en vez de repetirse.
-			const link = await postComment(git, state.mainRoot, state.repo, { kind: "pr", number: pr.number }, roundComment(round, run.max));
+			const target = { kind: "pr", number: pr.number } as const;
+			const link = await postComment(git, state.mainRoot, state.repo, target, roundComment(round, run.max), verifyPost(state.mainRoot, state.repo, target, marker, me, at));
 			if (me === undefined && postedId(link) === undefined) throw new Error(`Publiqué el comentario de la ronda ${round.number} pero no pude reconocerlo en el PR #${pr.number}: /omi-flow lo vuelve a mirar antes de repetirlo.`);
 		}
 		await session.save((s) => { roundOf(s, round.number).commented = true; });
@@ -437,8 +452,13 @@ export async function answer(run: Run, round: Round): Promise<void> {
 			const at = { where: onIssue ? `El issue #${target}` : `El PR #${pr}`, what: `su respuesta al comentario ${comment.key}`, flow: state.issue.number };
 			const already = published(await (comment.kind === "line" ? listed("line", () => lineComments(git, root, repo, pr)) : listed(`issue:${target}`, () => issueComments(git, root, repo, target))), marker, me, at);
 			try {
-				if (!already && comment.kind === "line") await replyInThread(git, root, repo, pr, thread, body);
-				else if (!already) await postComment(git, root, repo, { kind: onIssue ? "issue" : "pr", number: target }, body);
+				if (!already && comment.kind === "line") {
+					const verify = verifyComment(async (g) => (await lineComments(g, root, repo, pr)).filter((c) => c.thread === thread), marker, me, at, () => "");
+					await replyInThread(git, root, repo, pr, thread, body, verify);
+				} else if (!already) {
+					const where = { kind: onIssue ? "issue" : "pr", number: target } as const;
+					await postComment(git, root, repo, where, body, verifyPost(root, repo, where, marker, me, at));
+				}
 			} catch (error) {
 				// Un comentario borrado o una conversación bloqueada: no hay a quién responder, y reintentar trabaría el flujo acá.
 				if (!unreachable(error)) throw error;

@@ -82,6 +82,8 @@ export interface FlowWorld {
 	noViewer?: boolean;
 	/** Corre después de publicar un comentario; si devuelve un texto, `gh` falla con él, como un corte entre publicar y guardar. */
 	afterPost?: (comment: GhComment) => string | void; onCall?: (args: string[]) => void | Promise<void>;
+	/** Devuelve stderr para fallar antes de ejecutar el comando de GitHub. */
+	failCall?: (args: string[]) => string | void;
 	/** La hora que ve el flujo (`session.now`: `createdAt`, `updatedAt` y la lectura de comentarios de `plan`), en ms desde la época (#180). Sin esto, la real. */
 	clock?: () => number;
 	/** `gh` publica el comentario pero no imprime su link (#180): quien publica no puede reconocerlo por ahí. Con `true`, el comentario queda publicado y `gh` no imprime nada. */
@@ -151,11 +153,13 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 		if (command !== "gh") { if (command === "git") await world.onGit?.(args); return processRunner.run(command, args, opts); }
 		world.calls.push(args);
 		await world.onCall?.(args);
+		const fail = (stderr: string) => ({ code: 1, stdout: "", stderr });
+		const failure = world.failCall?.(args);
+		if (failure) return fail(failure);
 		const out = (value: unknown) => ({ code: 0, stdout: JSON.stringify(value), stderr: "" });
 		const issueJson = (n: number) => { const issue = world.issues.get(n); return issue && { number: n, title: issue.title, body: issue.body, url: `https://github.com/${REPO}/issues/${n}`, state: issue.closed ? "CLOSED" : "OPEN" }; };
 		const pullJson = (p: Pull) => ({ number: p.number, url: `https://github.com/${REPO}/pull/${p.number}`, state: p.state, isDraft: p.isDraft ?? true, headRefName: p.head, headRefOid: ((sha: string) => world.headOf?.(sha) ?? sha)(git(bare, "rev-parse", `refs/heads/${p.head}`)), isCrossRepository: false });
 		const pull = (n: number) => world.pulls.find((p) => p.number === n);
-		const fail = (stderr: string) => ({ code: 1, stdout: "", stderr });
 		if (args[0] === "repo" && args[1] === "view") return out({ nameWithOwner: REPO, hasIssuesEnabled: true, isFork: false, defaultBranchRef: { name: "main" } });
 		if (args[0] === "issue" && args[1] === "view") { const issue = issueJson(Number(args[2])); return issue ? out(issue) : { code: 1, stdout: "", stderr: "no existe" }; }
 		// Editar el cuerpo de un issue (la sección de OMI): queda a nombre de quien usa `gh`.

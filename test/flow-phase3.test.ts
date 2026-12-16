@@ -570,28 +570,42 @@ test("flow_fase3: Esc y No pausan, según la pregunta, y /omi-flow retoma en la 
 	await status(e, "done");
 });
 
-test("flow_fase3: un corte después de publicar el comentario de la ronda o una respuesta no duplica nada al retomar", async (t) => {
+test("flow_fase3: un error pasajero después de publicar la ronda o una respuesta recupera lo publicado sin pausa ni duplicados", async (t) => {
 	const f = await flowFixture(t, { flow: withLenses({}, { merge: false }), model: MODEL });
 	person(f, "maria", "write");
-	f.world.comments.push({ id: 6001, kind: "pr", number: 100, login: "maria", body: "falta validar el input" });
+	f.world.comments.push({ id: 6001, kind: "line", number: 100, login: "maria", body: "falta validar el input", path: "value.txt", line: 1 });
 	f.world.lens = ({ lens, attempt }) => lens === "security" && attempt === 1 ? MEDIUM : NONE;
 	// GitHub publica, pero la respuesta no vuelve: el estado no se enteró.
 	const cuts = new Set<string>();
 	f.world.afterPost = (c) => { const kind = c.body.startsWith("<!-- omi-flow:round:1") ? "round" : c.body.startsWith("<!-- omi-flow:reply:") ? "reply" : ""; if (kind && !cuts.has(kind)) { cuts.add(kind); return "gh: connection reset by peer"; } };
 	const d = drive(f);
 	await implement(f, d);
-	await status(d, "paused");
-	assert.match((await d.state())!.reason!, /connection reset by peer/); assert.equal(rounds(f).length, 1); assert.equal((await d.state())!.rounds![0]!.commented, undefined);
-	await d.command("");
 	await until(() => f.sent.length === 2, "la corrección");
 	assert.equal(rounds(f).length, 1, "el comentario de la ronda no se duplicó");
+	assert.equal((await d.state())!.rounds![0]!.commented, true);
 	await correct(f, d, 2, [{ id: "h1", fixed: true, note: "Uno" }, { id: "h2", fixed: true, severity: "medium", note: "Otro" }]);
-	await status(d, "paused");
-	assert.equal(replies(f).length, 1); assert.equal((await d.state())!.rounds![0]!.stage, "pushed");
-	await d.command("");
 	await status(d, "done");
+	assert.deepEqual([...cuts], ["round", "reply"]);
 	assert.equal(replies(f).length, 1, "la respuesta no se duplicó"); assert.equal(rounds(f).length, 2);
 	assert.equal((await d.state())!.rounds![0]!.findings.find((x) => x.comment)!.replied, true);
+	assert.equal(f.world.calls.filter(([area, verb]) => area === "pr" && verb === "comment").length, 2, "dos rondas, sin reenvíos");
+	assert.equal(f.world.calls.filter(([, endpoint]) => endpoint?.endsWith("/6001/replies")).length, 1, "un solo envío de la respuesta al hilo");
+});
+
+test("flow_fase3: si el comentario de ronda no llegó, una lectura nueva permite reenviarlo", async (t) => {
+	const f = await flowFixture(t, { flow: withLenses({ max_rounds: 1 }, { merge: false }), model: MODEL });
+	f.world.lens = () => NONE;
+	let posts = 0;
+	f.world.failCall = ([area, verb]) => area === "pr" && verb === "comment" && ++posts === 1 ? "HTTP 503" : undefined;
+	const d = drive(f);
+	await implement(f, d);
+	await status(d, "done");
+	const first = f.world.calls.findIndex(([area, verb]) => area === "pr" && verb === "comment");
+	assert.ok(first >= 0);
+	assert.deepEqual(f.world.calls.slice(first, first + 3).map(([area, verb]) => `${area} ${verb}`), ["pr comment", "api repos/test/repo/issues/100/comments", "pr comment"]);
+	assert.equal(posts, 2);
+	assert.equal(rounds(f).length, 1);
+	assert.equal((await d.state())!.rounds![0]!.commented, true);
 });
 
 test("flow_fase3: lo que se publica sale con los secretos tapados y nada activo", async (t) => {

@@ -28,7 +28,7 @@ import { ask } from "./ask.ts";
 import { modelCall, writeSection } from "./intake.ts";
 import { callLens, lensModel } from "./lens-call.ts";
 import { readKit } from "./lens-tools.ts";
-import { asFinding, classifyComments, gitOf, hasLenses, issueScope, LENS_CALLS_AT_ONCE, LOT, maxRounds, omiLenses, ownComment, pooled, published, unaskedOf, verifyRound, type Run } from "./review.ts";
+import { asFinding, classifyComments, gitOf, hasLenses, issueScope, LENS_CALLS_AT_ONCE, LOT, maxRounds, omiLenses, ownComment, pooled, published, unaskedOf, verifyPost, verifyRound, type Run } from "./review.ts";
 import type { FlowSession } from "./session.ts";
 
 const versionOf = (state: FlowState, number: number): PlanVersion => {
@@ -114,7 +114,8 @@ async function publishComment(run: Run, version: PlanVersion): Promise<{ id: num
 	const at = { where: `El issue #${state.issue.number}`, what: planTitle(version), flow: state.issue.number };
 	const already = ownComment(listed, marker, me, at);
 	if (already) return { id: already.id, url: issueUrl(state, already.id) };
-	let id = postedId(await postComment(git, state.mainRoot, state.repo, { kind: "issue", number: state.issue.number }, planComment(version, state.id)));
+	const target = { kind: "issue", number: state.issue.number } as const;
+	let id = postedId(await postComment(git, state.mainRoot, state.repo, target, planComment(version, state.id), verifyPost(state.mainRoot, state.repo, target, marker, me, at)));
 	// Sin el link que imprime `gh`, se lo busca por su marcador, y sólo si se sabe de quién es.
 	if (id === undefined && me !== undefined) id = ownComment(await issueComments(git, state.mainRoot, state.repo, state.issue.number), marker, me, at)?.id;
 	if (id === undefined) throw new Error(`Publiqué el comentario de ${planTitle(version)} pero no pude reconocerlo en el issue: /omi-flow lo vuelve a mirar antes de repetirlo.`);
@@ -131,11 +132,11 @@ async function publish(run: Run): Promise<void> {
 	}
 	if (!versionOf(session.current(), version.number).published) {
 		session.working(ctx, `escribiendo ${planTitle(version)} en el issue`);
-		try { await writeSection(session, signal, sectionBlock(session.current())); }
+		try { await writeSection(session, ctx, signal, sectionBlock(session.current())); }
 		catch (error) {
 			if (!bodyTooLong(error) || versionOf(session.current(), version.number).link) throw error;
 			await session.save((s) => { versionOf(s, version.number).link = true; });
-			await writeSection(session, signal, sectionBlock(session.current()));
+			await writeSection(session, ctx, signal, sectionBlock(session.current()));
 			ctx.ui.notify(`Flujo #${session.current().issue.number} · ${planTitle(version)} no entra en el cuerpo del issue: la sección enlaza a su comentario.`, "warning");
 		}
 		await session.save((s) => { versionOf(s, version.number).published = true; });
@@ -264,7 +265,8 @@ async function decide(run: Run, round: PlanRound, yes: boolean): Promise<"fix" |
 		const marker = PLAN_ROUND_MARKER(state.id, round.number), me = await viewer(git, state.mainRoot), at = { where: `El issue #${state.issue.number}`, what: `la ronda ${round.number} del plan`, flow: state.issue.number };
 		if (!published(await issueComments(git, state.mainRoot, state.repo, state.issue.number), marker, me, at)) {
 			// Sin la cuenta de OMI ni el link que imprime `gh` no hay cómo reconocer lo que se publicó: no se da por comentado. Al retomar, el marcador que ya está pausa en vez de repetirse.
-			const link = await postComment(git, state.mainRoot, state.repo, { kind: "issue", number: state.issue.number }, planRoundComment(round, run.max, state.id));
+			const target = { kind: "issue", number: state.issue.number } as const;
+			const link = await postComment(git, state.mainRoot, state.repo, target, planRoundComment(round, run.max, state.id), verifyPost(state.mainRoot, state.repo, target, marker, me, at));
 			if (me === undefined && postedId(link) === undefined) throw new Error(`Publiqué el comentario de la ronda ${round.number} del plan pero no pude reconocerlo en el issue #${state.issue.number}: /omi-flow lo vuelve a mirar antes de repetirlo.`);
 		}
 		await session.save((s) => { roundOf(s, round.number).commented = true; });
@@ -339,8 +341,9 @@ async function answer(run: Run, round: PlanRound): Promise<void> {
 		const comment = finding.comment;
 		if (!comment || finding.replied) continue;
 		const at = { where: `El issue #${state.issue.number}`, what: `su respuesta al comentario ${comment.key}`, flow: state.issue.number };
-		const already = published(await issueComments(git, state.mainRoot, state.repo, state.issue.number), REPLY_MARKER(comment.key), me, at);
-		try { if (!already) await postComment(git, state.mainRoot, state.repo, { kind: "issue", number: state.issue.number }, planReplyBody(finding, roundOf(session.current(), round.number).fixed)); }
+		const marker = REPLY_MARKER(comment.key), target = { kind: "issue", number: state.issue.number } as const;
+		const already = published(await issueComments(git, state.mainRoot, state.repo, state.issue.number), marker, me, at);
+		try { if (!already) await postComment(git, state.mainRoot, state.repo, target, planReplyBody(finding, roundOf(session.current(), round.number).fixed), verifyPost(state.mainRoot, state.repo, target, marker, me, at)); }
 		catch (error) {
 			// Un comentario borrado o una conversación bloqueada: no hay a quién responder, y reintentar trabaría el flujo acá.
 			if (!unreachable(error)) throw error;

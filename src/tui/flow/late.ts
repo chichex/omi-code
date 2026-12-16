@@ -8,7 +8,7 @@ import { pullRequestBody } from "../../flow/pr-body.ts";
 import { ROUND_MARKER, roundComment } from "../../flow/review-comment.ts";
 import type { Round } from "../../flow/state.ts";
 import { workflowLenses } from "../../flow/workflow-lens.ts";
-import { answer, asFinding, classifyComments, gitOf, hasLenses, issueScope, LOT, maxRounds, omiLenses, ownComment, roundOf, roundsOf, unaskedOf, UnknownAccount, type Run } from "./review.ts";
+import { answer, asFinding, classifyComments, gitOf, hasLenses, issueScope, LOT, maxRounds, omiLenses, ownComment, roundOf, roundsOf, unaskedOf, UnknownAccount, verifyPost, type Run } from "./review.ts";
 import type { FlowSession } from "./session.ts";
 
 /** El tope de hallazgos por ronda del estado (`findings` del schema de la ronda). */
@@ -33,9 +33,13 @@ async function showQuiet(run: Run, round: Round): Promise<boolean> {
 	};
 	await attempt("el comentario de la ronda", async () => {
 		const me = await viewer(git, state.mainRoot), body = roundComment(roundOf(state, round.number), run.max);
-		const mine = ownComment(await issueComments(git, state.mainRoot, state.repo, pr), ROUND_MARKER(round.number), me, { where: `El PR #${pr}`, what: `la ronda ${round.number} de pr`, flow: state.issue.number });
+		const marker = ROUND_MARKER(round.number), at = { where: `El PR #${pr}`, what: `la ronda ${round.number} de pr`, flow: state.issue.number };
+		const mine = ownComment(await issueComments(git, state.mainRoot, state.repo, pr), marker, me, at);
 		if (mine) await editComment(git, state.mainRoot, state.repo, mine.id, body);
-		else await postComment(git, state.mainRoot, state.repo, { kind: "pr", number: pr }, body);
+		else {
+			const target = { kind: "pr", number: pr } as const;
+			await postComment(git, state.mainRoot, state.repo, target, body, verifyPost(state.mainRoot, state.repo, target, marker, me, at));
+		}
 	});
 	await attempt("el cuerpo", () => editBody(git, state.mainRoot, state.repo, pr, pullRequestBody(state)));
 	return shown;
@@ -60,7 +64,7 @@ export async function lateComments(session: FlowSession, ctx: ExtensionContext, 
 	if (roundOf(first, last.number).findings.some((finding) => finding.comment && !finding.replied)) await answer(run, roundOf(first, last.number));
 	reading: for (;;) {
 		const state = session.current();
-		const pending = await peopleComments({ runner: session.runner, signal }, state.mainRoot, state.repo, { pr: pr.number, ...issueScope(state, false), handled: [...state.handled ?? [], ...seen] });
+		const pending = await peopleComments(gitOf(run), state.mainRoot, state.repo, { pr: pr.number, ...issueScope(state, false), handled: [...state.handled ?? [], ...seen] });
 		if (!pending.length) break;
 		for (let at = 0; at < pending.length; at += LOT) {
 			// Antes de cada lote, no sólo entre lecturas: una con cientos de comentarios no sigue clasificando mucho después del tope. Lo que falta no se marca.

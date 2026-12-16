@@ -14,7 +14,7 @@ import type { Runner } from "../core/exec.ts";
 import { CI_POLICY, minutes, type CiPolicy } from "./ci-wait.ts";
 import type { FlowStep } from "./config.ts";
 import { redact, safePath, type RawFinding } from "./findings.ts";
-import { downloadArtifact, dispatchWorkflow, listWorkflowRuns, readWorkflowRun, type GitHub, type WorkflowRun } from "./github.ts";
+import { downloadArtifact, dispatchWorkflow, GitHubError, listWorkflowRuns, readWorkflowRun, type GitHub, type WorkflowRun } from "./github.ts";
 import { terminalSafe } from "./terminal.ts";
 import { shorten } from "./words.ts";
 
@@ -35,7 +35,7 @@ export const WORKFLOW_FIND_MS = CI_POLICY.workflowFindMs;
 const FIND_POLL_MS = 5_000;
 /** El reloj de GitHub y el de esta máquina pueden diferir unos segundos: un run creado hasta este margen antes del disparo todavía cuenta como posterior. */
 const SKEW_MS = 60_000;
-/** Lecturas de GitHub que fallan seguidas antes de rendirse: GitHub falla de a ratos y la siguiente lectura sale. */
+/** Fallos de lectura seguidos que se toleran, sin contar errores definitivos de `gh`. */
 const READ_FAILURES = 3;
 const MAX_ARTIFACT_BYTES = 8 * 1024 * 1024;
 
@@ -124,6 +124,7 @@ export type WorkflowLensResult = { ok: true; findings: RawFinding[]; notes: stri
 export interface WorkflowLensRun {
 	runner: Runner; signal: AbortSignal; root: string; repo: string; lens: WorkflowLens;
 	flow: number; round: number; pr: number; sha: string; base: string; clock: Pick<CiPolicy, "now" | "sleep" | "pollMs" | "workflowMs" | "workflowFindMs">;
+	onRetry?: GitHub["onRetry"];
 }
 
 /** Un plazo que se venció: el lente queda sin resultado con este motivo. No es una lectura fallida de las que se toleran. */
@@ -133,23 +134,32 @@ class Late extends Error {}
  * la mire. Una que termina después del plazo no cuenta: el plazo manda sobre lo que llega tarde. Un corte del flujo tira como siempre, también con la operación colgada: no deja el
  * plazo corriendo detrás. */
 async function within<T>(run: WorkflowLensRun, until: number, late: string, work: (g: GitHub) => Promise<T>): Promise<T> {
-	run.signal.throwIfAborted();
-	if (run.clock.now() >= until) throw new Late(late);
-	const stop = new AbortController(), g: GitHub = { runner: run.runner, signal: AbortSignal.any([run.signal, stop.signal]) };
+	const stop = new AbortController(), timeout = new Late(late);
+	const checkTime = () => { run.signal.throwIfAborted(); if (stop.signal.aborted || run.clock.now() >= until) throw timeout; };
+	checkTime();
+	const g: GitHub = {
+		runner: run.runner, signal: AbortSignal.any([run.signal, stop.signal]),
+		...(run.onRetry ? { onRetry: run.onRetry } : {}),
+		sleep: async (ms, signal) => {
+			checkTime();
+			await run.clock.sleep(Math.min(ms, until - run.clock.now()), signal);
+			checkTime();
+		},
+	};
 	let timer: ReturnType<typeof setTimeout> | undefined, onCut: (() => void) | undefined;
-	const expired = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { stop.abort(); reject(new Late(late)); }, Math.max(0, until - run.clock.now())); });
+	const expired = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { stop.abort(timeout); reject(timeout); }, Math.max(0, until - run.clock.now())); });
 	const cut = new Promise<never>((_resolve, reject) => { onCut = () => reject(run.signal.reason); run.signal.addEventListener("abort", onCut, { once: true }); });
 	const working = work(g);
 	// Si vence el plazo o se corta el flujo, lo que haga `work` después (fallar porque se le cortó la señal) ya no le importa a nadie.
 	working.catch(() => {});
 	try { return await Promise.race([working, expired, cut]); }
-	finally { clearTimeout(timer); if (onCut) run.signal.removeEventListener("abort", onCut); }
+	finally { clearTimeout(timer); if (onCut) run.signal.removeEventListener("abort", onCut); checkTime(); }
 }
 
-/** Una lectura de GitHub que tolera unos fallos seguidos: devuelve undefined y la espera sigue; pasados `READ_FAILURES`, tira el error de la última. Un plazo vencido (`Late`) no se tolera. */
+/** Tolera hasta `READ_FAILURES` fallos de lectura seguidos, no un error definitivo de `gh` ni un plazo vencido (`Late`). */
 async function steady<T>(signal: AbortSignal, failures: { count: number }, read: () => Promise<T>): Promise<T | undefined> {
 	try { const value = await read(); failures.count = 0; return value; }
-	catch (error) { signal.throwIfAborted(); if (error instanceof Late || ++failures.count > READ_FAILURES) throw error; return undefined; }
+	catch (error) { signal.throwIfAborted(); if (error instanceof Late || error instanceof GitHubError || ++failures.count > READ_FAILURES) throw error; return undefined; }
 }
 
 /** La conclusión de un run para un mensaje: sólo palabras de GitHub (success, failure, cancelled, timed_out…). */
