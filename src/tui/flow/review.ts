@@ -70,16 +70,18 @@ export function ownComment(comments: readonly RemoteComment[], marker: string, m
 }
 export const published = (comments: readonly RemoteComment[], marker: string, me: string | undefined, at: Marked) => ownComment(comments, marker, me, at) !== undefined;
 
-/** Tras un POST incierto se vuelve a leer el destino. Sólo una lectura válida sin marcador propio, con autoría comprobable, permite repetirlo. */
-function verifyComment(load: (g: GitHub) => Promise<RemoteComment[]>, marker: string, me: string | undefined, at: Marked, output: (id: number) => string): VerifyWrite<string> | undefined {
-	if (me === undefined) return undefined;
+/** Tras un POST incierto, se puede repetir si la lectura descarta la marca aunque no se sepa el login. Si aparece, `ownComment` exige poder atribuirla. */
+function verifyComment(load: (g: GitHub) => Promise<RemoteComment[]>, marker: string, me: string | undefined, at: Marked, output: (id: number) => string): VerifyWrite<string> {
 	return async (g) => {
 		const comments = await load(g), mine = ownComment(comments, marker, me, at);
 		if (mine) return { arrived: output(mine.id) };
-		return comments.some((c) => !c.author && hasMarker(c.body, marker)) ? "unknown" : "absent";
+		const inconclusive = comments.some((c) => c.bodyUnavailable
+			? me === undefined || !c.author || c.author === me
+			: !c.author && hasMarker(c.body, marker));
+		return inconclusive ? "unknown" : "absent";
 	};
 }
-export function verifyPost(root: string, repo: string, target: Parameters<typeof postComment>[3], marker: string, me: string | undefined, at: Marked): VerifyWrite<string> | undefined {
+export function verifyPost(root: string, repo: string, target: Parameters<typeof postComment>[3], marker: string, me: string | undefined, at: Marked): VerifyWrite<string> {
 	const area = target.kind === "pr" ? "pull" : "issues";
 	return verifyComment((g) => issueComments(g, root, repo, target.number), marker, me, at, (id) => `https://github.com/${repo}/${area}/${target.number}#issuecomment-${id}`);
 }

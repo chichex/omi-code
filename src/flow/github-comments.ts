@@ -6,8 +6,8 @@ import { gh, GitHubError, json, object, type GitHub, type VerifyWrite } from "./
 import { terminalSafe } from "./terminal.ts";
 
 /** Un comentario de GitHub. `bot`: lo escribió una app, no una persona. `at`: cuándo se escribió, si GitHub lo dice. `cut`: cuántos caracteres le faltan:
- * el cuerpo pasaba `MAX_BODY` y `body` es sólo el principio; lo que falta podría ser lo que importa. */
-export interface RemoteComment { id: number; author: string; bot: boolean; body: string; at?: string; cut?: number }
+ * el cuerpo pasaba `MAX_BODY` y `body` es sólo el principio; lo que falta podría ser lo que importa. `bodyUnavailable` distingue un cuerpo ausente de uno vacío. */
+export interface RemoteComment { id: number; author: string; bot: boolean; body: string; at?: string; cut?: number; bodyUnavailable?: true }
 /** Un comentario en una línea del diff; `thread` es el comentario raíz de su hilo. */
 export interface LineComment extends RemoteComment { path: string; line?: number; thread: number }
 
@@ -36,14 +36,14 @@ async function list(g: GitHub, root: string, path: string): Promise<Record<strin
 }
 function remote(item: Record<string, unknown>, redactBody = false): RemoteComment {
 	const user = item.user === null || item.user === undefined ? undefined : object(item.user);
-	const body = item.body === null || item.body === undefined ? "" : item.body;
+	const body = item.body ?? "";
 	if (typeof body !== "string") throw new Error("Comentario de GitHub inválido");
 	const login = typeof user?.login === "string" ? user.login : "";
 	const at = [item.created_at, item.submitted_at].find((value): value is string => typeof value === "string" && !Number.isNaN(Date.parse(value)));
 	const text = terminalSafe(body);
 	// Para el pedido: ni el relleno ni el corte deben borrar el contexto necesario para reconocer un secreto.
 	const safe = (redactBody ? redact(text) : text).replace(PADDING, " ");
-	return { id: id(item.id, "Comentario"), author: login, bot: !user || user.type === "Bot" || login.endsWith("[bot]"), body: safe.slice(0, MAX_BODY), ...(safe.length > MAX_BODY ? { cut: safe.length - MAX_BODY } : {}), ...(at ? { at } : {}) };
+	return { id: id(item.id, "Comentario"), author: login, bot: !user || user.type === "Bot" || login.endsWith("[bot]"), body: safe.slice(0, MAX_BODY), ...(item.body === null || item.body === undefined ? { bodyUnavailable: true } : {}), ...(safe.length > MAX_BODY ? { cut: safe.length - MAX_BODY } : {}), ...(at ? { at } : {}) };
 }
 
 /** Los comentarios generales de un PR o de un issue (en GitHub, los de un PR son los de su issue). */

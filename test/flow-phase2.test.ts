@@ -208,6 +208,22 @@ test("flow_fase2: un corte después del PUT y antes de guardar no mergea dos vec
 	assert.equal(await exists(state.worktree), false);
 });
 
+for (const [code, attempts] of [[503, 4], [422, 1]] as const) {
+	test(`flow_fase2: HTTP ${code} al confirmar el merge no abre otro presupuesto de lecturas`, async (t) => {
+		const f = await flowFixture(t, { flow: withMerge({ auto: true }) });
+		let reads = 0;
+		f.world.onMerge = () => {
+			f.world.failCall = ([area, verb]) => area === "pr" && verb === "view" ? `HTTP ${code}: confirmación ${++reads}` : undefined;
+		};
+		const d = drive(f);
+		await toMerge(f, d);
+		await status(d, "paused");
+		assert.equal(puts(f).length, 1);
+		assert.equal(reads, attempts);
+		assert.equal((await d.state())!.reason, `GitHub no pudo completar gh pr view: HTTP ${code}: confirmación ${attempts}`);
+	});
+}
+
 test("flow_fase2: un worktree con cambios que no son del flujo no se borra al terminar; avisa con la ruta", async (t) => {
 	const f = await flowFixture(t, { flow: withMerge({ auto: true }) });
 	const d = drive(f);

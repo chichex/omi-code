@@ -10,7 +10,7 @@ import { parseFlowConfig, defaultFlowConfig, type FlowStep } from "../../flow/co
 import { green, runCommands, runLines } from "../../flow/gates.ts";
 import { listed, minutes, waitForCi } from "../../flow/ci-wait.ts";
 import { assertBranch, carryChanges, changedFiles, ensureWorktree, fetchBase, flowBranch, flowWorktreePath, headOf, pushBranch, readFlowFile, remoteHead, removeWorktree } from "../../flow/git.ts";
-import { createDraftPullRequest, findPullRequest, issueDraft, markReady, mergePull, readIssue, readPull, repoOf, type PullView } from "../../flow/github.ts";
+import { createDraftPullRequest, findPullRequest, GitHubError, issueDraft, markReady, mergePull, readIssue, readPull, repoOf, type PullView } from "../../flow/github.ts";
 import { currentPlan, planAsk } from "../../flow/plan.ts";
 import { pullRequestBody } from "../../flow/pr-body.ts";
 import { assertSameRepo, type FlowRequest } from "../../flow/request.ts";
@@ -346,7 +346,7 @@ async function mergePullRequest(session: FlowSession, ctx: ExtensionContext, ste
 	catch (error) { signal.throwIfAborted(); refused = message(error); }
 	// Se confirma leyendo, nunca repitiendo el PUT: un resultado incierto se mira en el PR.
 	for (let attempt = 1; ; attempt++) {
-		const seen = await read().catch((error: unknown) => { signal.throwIfAborted(); if (attempt === CONFIRM_READS) throw error; return undefined; });
+		const seen = await read().catch((error: unknown) => { signal.throwIfAborted(); if (error instanceof GitHubError || attempt === CONFIRM_READS) throw error; return undefined; });
 		if (seen) pull = seen;
 		const known = seen && (seen.state === "CLOSED" || seen.headSha !== commit.sha || (seen.state === "MERGED" && seen.mergeCommit) || (seen.state === "OPEN" && refused));
 		if (known || attempt === CONFIRM_READS) break;

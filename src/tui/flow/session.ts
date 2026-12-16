@@ -248,7 +248,7 @@ export class FlowSession {
 			runner: this.runner, signal, sleep: this.ci.sleep,
 			...(ctx ? { onRetry: (reason: string, ms: number) => {
 				const previous = { ...(this.retry ?? { work: this.work, key: this.workKey }) };
-				this.working(ctx, `${reason}, reintento en ${ms / 1000} s`, undefined, previous.key);
+				this.working(ctx, `${reason}, reintento en ${ms / 1000} s`, undefined, previous.key ?? this.state?.step);
 				this.retry = previous;
 				return () => { if (this.retry === previous) this.working(ctx, previous.work, undefined, previous.key); };
 			} } : {}),

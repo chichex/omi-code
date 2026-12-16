@@ -45,7 +45,7 @@ function transientOf(stderr: string): Transient | undefined {
 	if ((Number.isNaN(status) || status === 403 || status === 429) && /\bsecondary rate limit\b/i.test(stderr)) return "secondary rate limit";
 	if (!Number.isNaN(status)) return undefined;
 	if (/\bconnection reset\b/i.test(stderr)) return "connection reset";
-	if (/\btimeout\b/i.test(stderr)) return "timeout";
+	if (/\b(?:timeout|connection timed out|context deadline exceeded)\b/i.test(stderr)) return "timeout";
 	return undefined;
 }
 const retryReason = (why: Transient) => typeof why === "number" ? `GitHub respondió ${why}`
@@ -176,24 +176,27 @@ function pullOf(data: Record<string, unknown>, repo: string, branch: string): Pu
 	if (typeof data.headRefOid !== "string") throw new Error("PR sin HEAD");
 	return { number, url: data.url, state, isDraft: data.isDraft === true, head: branch, headSha: data.headRefOid };
 }
-async function branchPulls(g: GitHub, root: string, repo: string, branch: string): Promise<PullRequest[]> {
-	const raw = json(await gh(g, root, ["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", "100", "--json", "number,url,state,isDraft,headRefName,headRefOid,isCrossRepository"]));
+const PR_LIST_LIMIT = 100;
+async function branchPulls(g: GitHub, root: string, repo: string, branch: string): Promise<{ pulls: PullRequest[]; complete: boolean }> {
+	const raw = json(await gh(g, root, ["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--limit", String(PR_LIST_LIMIT), "--json", "number,url,state,isDraft,headRefName,headRefOid,isCrossRepository"]));
 	if (!Array.isArray(raw)) throw new Error("Lista de PRs inválida");
-	return raw.flatMap((value) => {
+	const pulls = raw.flatMap((value) => {
 		const data = object(value);
 		if (g.verifyOnly && (typeof data.isCrossRepository !== "boolean" || data.headRefName !== branch)) throw new Error("PR inválido");
 		return pullOf(data, repo, branch) ?? [];
 	});
+	// Los forks también ocupan lugares en la lista que devuelve gh.
+	return { pulls, complete: raw.length < PR_LIST_LIMIT };
 }
 /** El PR abierto de la rama, si hay uno: así un corte no abre un segundo PR. Los de forks con la misma rama no cuentan. */
 export async function findPullRequest(g: GitHub, root: string, repo: string, branch: string): Promise<PullRequest | undefined> {
-	const pulls = await branchPulls(g, root, repo, branch);
+	const { pulls } = await branchPulls(g, root, repo, branch);
 	return pulls.find((pr) => pr.state === "OPEN") ?? pulls.find((pr) => pr.state === "MERGED");
 }
 export async function createDraftPullRequest(g: GitHub, root: string, repo: string, pr: { branch: string; title: string; body: string }): Promise<PullRequest> {
 	const verify: VerifyWrite<PullRequest> = async (check) => {
-		const pulls = await branchPulls(check, root, repo, pr.branch), opened = pulls.find((p) => p.state === "OPEN");
-		return opened ? { arrived: opened } : pulls.length ? "unknown" : "absent";
+		const { pulls, complete } = await branchPulls(check, root, repo, pr.branch), opened = pulls.find((p) => p.state === "OPEN");
+		return opened ? { arrived: opened } : complete && !pulls.length ? "absent" : "unknown";
 	};
 	try {
 		const result = await gh(g, root, ["pr", "create", "--repo", repo, "--draft", "--base", "main", "--head", pr.branch, "--title", pr.title, "--body-file", "-"], { write: true, input: pr.body, verify });
