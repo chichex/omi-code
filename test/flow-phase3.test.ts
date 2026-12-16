@@ -121,11 +121,13 @@ test("flow_fase3: completeness ve los hallazgos marcados como corregidos por ron
 
 	const history = "## Hallazgos marcados como corregidos en rondas anteriores del PR";
 	for (const [call, number] of seen) {
-		if (call.lens !== "completeness" || number === 1) { assert.ok(!call.user.includes(history)); continue; }
-		assert.match(call.user, /## Hallazgos marcados como corregidos[\s\S]*"ronda": 1,[\s\S]*"Validar la entrada vacía"/);
-		assert.doesNotMatch(call.user, /Pedir un segundo valor|Cambiar un nombre/);
-		if (number === 2) assert.doesNotMatch(call.user, /Validar el límite superior/);
-		else assert.match(call.user, /"ronda": 2,[\s\S]*"Validar el límite superior"/);
+		if (!["completeness", "verificador"].includes(call.lens) || number === 1) { assert.ok(!call.user.includes(history)); continue; }
+		assert.ok(call.user.includes(history));
+		const block = call.user.slice(call.user.indexOf(history)).split("\n## ", 1)[0]!;
+		assert.match(block, /- Ronda 1: Validar la entrada vacía/);
+		assert.doesNotMatch(block, /Pedir un segundo valor|Cambiar un nombre/);
+		if (number === 2) assert.doesNotMatch(block, /Validar el límite superior/);
+		else assert.match(block, /- Ronda 2: Validar el límite superior/);
 	}
 	for (const number of [1, 2, 3]) assert.ok([...seen].filter(([call, n]) => call.lens === "completeness" && n === number).length > 1);
 });
@@ -207,7 +209,7 @@ test("flow_fase3: un lente sin resultado se reintenta, queda anotado en el comen
 });
 
 test("flow_fase3: el comentario de una persona con escritura abre una ronda; el de alguien sin escritura, el de una app y el de OMI no, y la primera ronda lee también el del issue", async (t) => {
-	const f = await flowFixture(t, { flow: withLenses({}, { merge: false }), model: MODEL });
+	const f = await flowFixture(t, { flow: withLenses({}, { merge: false, lenses: ["consistency", "completeness"] }), model: MODEL });
 	person(f, "maria", "write"); person(f, "curioso", "read");
 	f.world.comments.push(
 		{ id: 6001, kind: "pr", number: 100, login: "maria", body: "falta validar el input" },
@@ -228,8 +230,13 @@ test("flow_fase3: el comentario de una persona con escritura abre una ronda; el 
 	await implement(f, d);
 	await until(() => f.sent.length === 2, "la corrección");
 	const kickoff = f.sent[1]!.content;
-	for (const wanted of ["falta validar el input", "este valor viene de afuera", "falta el límite superior", "ojo con los negativos", "revisá los límites"]) assert.ok(kickoff.includes(wanted), wanted);
-	for (const ignored of ["yo opino otra cosa", "coverage 80%", "una ronda vieja", "LGTM"]) assert.ok(!kickoff.includes(ignored), ignored);
+	const scope = f.world.lensCalls.find((call) => call.lens === "completeness")!.user;
+	const consistency = f.world.lensCalls.find((call) => call.lens === "consistency")!.user;
+	assert.match(scope, /## Comentarios de personas con escritura leídos en esta ronda/);
+	for (const wanted of ["falta validar el input", "este valor viene de afuera", "falta el límite superior", "ojo con los negativos", "revisá los límites"]) {
+		assert.ok(kickoff.includes(wanted), wanted); assert.ok(scope.includes(wanted), wanted); assert.ok(!consistency.includes(wanted), wanted);
+	}
+	for (const ignored of ["yo opino otra cosa", "coverage 80%", "una ronda vieja", "LGTM"]) { assert.ok(!kickoff.includes(ignored), ignored); assert.ok(!scope.includes(ignored), ignored); }
 	assert.match(kickoff, /## Comentarios del issue[\s\S]*discusión vieja del pedido[\s\S]*## Hallazgos de la revisión/, "la discusión del pedido le llega al Implementador como parte del pedido, no como un hallazgo");
 	assert.ok(!(await d.state())!.rounds![0]!.findings.some((finding) => finding.text.includes("discusión vieja")));
 	assert.match(kickoff, /"from": "comentario de @maria \(en una línea del diff\)"/); assert.match(kickoff, /"severity": "sin asignar"/);

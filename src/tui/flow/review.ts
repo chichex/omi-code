@@ -18,7 +18,7 @@ import { numbered, opensRound, PERSON, redact, safePath } from "../../flow/findi
 import { assertBranch, headOf, pushBranch, readCommitDiff, remoteHead } from "../../flow/git.ts";
 import { editBody, issueComments, lineComments, postComment, postedId, replyInThread, resolveThread, unreachable, viewer, type RemoteComment } from "../../flow/github-comments.ts";
 import { readPull } from "../../flow/github.ts";
-import { classifierSystem, classifierUser, completenessContext, cutMarked, LENS_MAX_PARTS, lensParts, lensSystem, lensUser, readableByVerifier, verifierDiff, verifierSystem, verifierUser } from "../../flow/lenses.ts";
+import { classifierSystem, classifierUser, completenessComments, completenessContext, cutMarked, LENS_MAX_PARTS, lensParts, lensSystem, lensUser, readableByVerifier, verifierDiff, verifierSystem, verifierUser } from "../../flow/lenses.ts";
 import { approvedExpansions, planContextOf } from "../../flow/plan.ts";
 import { classesOf, commentUrl, markHandled, peopleComments, sortByClass, type CommentClass, type Person } from "../../flow/people.ts";
 import { pullRequestBody } from "../../flow/pr-body.ts";
@@ -283,9 +283,11 @@ export async function verifyRound(run: Run, number: number, found: Finding[], pe
 /** `verifyRound` para el diff de un PR: lo que recibe es el pedido, el plan vigente, los hallazgos y el diff. */
 async function verify(run: Run, round: Round, found: Finding[], people: readonly Person[], parts: readonly string[], profile: ModelProfile | null, tools: ToolKit): Promise<Verified> {
 	const state = run.session.current(), { diff, shown } = verifierDiff(parts);
+	const expansions = approvedExpansions(state);
+	const material = [...intakeMaterial(state), ...completenessContext(expansions, roundsOf(state), round.number)];
 	return verifyRound(run, round.number, found, people, {
 		where: `del PR #${state.pr?.number ?? "?"}`, system: verifierSystem(),
-		user: (comments) => verifierUser({ issue: state.issue, material: intakeMaterial(state), indications: state.indications, plan: planContextOf(state), base: state.base.commit, commit: round.commit, findings: found, comments, diff, shown, total: parts.length }),
+		user: (comments) => verifierUser({ issue: state.issue, material, indications: state.indications, plan: planContextOf(state), hasApprovedExpansions: expansions.length > 0, base: state.base.commit, commit: round.commit, findings: found, comments, diff, shown, total: parts.length }),
 	}, profile, tools);
 }
 
@@ -306,7 +308,7 @@ async function review(run: Run, round: Round): Promise<boolean> {
 	const people = await peopleComments(git, state.mainRoot, state.repo, { pr: pr.number, ...issueScope(state, round.number === 1), handled: state.handled ?? [] });
 	const subject = { issue: state.issue, material: intakeMaterial(state), indications: state.indications, base: state.base.commit, commit: round.commit, total: all.length };
 	const plan = planContextOf(state);
-	const scope = run.lenses.includes("completeness") ? [...subject.material, ...completenessContext(approvedExpansions(state), roundsOf(state), round.number)] : subject.material;
+	const scope = run.lenses.includes("completeness") ? [...subject.material, ...completenessContext(approvedExpansions(state), roundsOf(state), round.number), ...completenessComments(people)] : subject.material;
 	const calls = models.flatMap(({ lens, model }) => parts.map((part, index) => ({ lens, model, part, index })));
 	// Los lentes de workflow se disparan junto con los de OMI y la ronda espera al último. Un lente de workflow nunca tira por un fallo suyo: sin resultado, queda anotado.
 	const waiting = Promise.all(run.workflows.map((lens) => runWorkflowLens({ runner: session.runner, signal, root: state.mainRoot, repo: state.repo, lens, flow: state.issue.number, round: round.number, pr: pr.number, sha: round.commit, base: state.base.commit, clock: session.ci })));
