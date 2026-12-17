@@ -15,9 +15,9 @@ export const CI_POLICY: CiPolicy = {
 };
 
 /** `late`: todos en verde, pero la lectura llegó fuera de plazo. `expired`: venció con pendientes (o sin un rollup concluyente).
- * `names`: los checks rojos o pendientes. `deadline`: el mismo vencimiento para la verificación final. */
+ * `names`: los checks rojos o pendientes (de la última lectura válida si `readFailed`). `deadline`: el mismo vencimiento para la verificación final. */
 export type CiResult<T> = { deadline: number; names: string[] } & (
-	{ outcome: "stopped"; pull: T } | { outcome: "failed"; detail?: string } | { outcome: "passed" | "none" | "late" | "expired" }
+	{ outcome: "stopped"; pull: T } | { outcome: "failed"; detail?: string } | { outcome: "expired"; readFailed?: true } | { outcome: "passed" | "none" | "late" }
 );
 export type SeenChecks = Map<string, CiCheck>;
 export interface CiPorts<T> {
@@ -65,7 +65,7 @@ export function evaluateCi(seen: SeenChecks, checks: readonly Check[]): Check[] 
 	return [...seen.values()].map(({ key, name, rerun }) => {
 		const check = shown.get(key);
 		if (!check) return { key, name, state: "pending", url: "", startedAt: "" };
-		const stale = rerun && (!check.startedAt || (check.startedAt === rerun.startedAt && (!check.url || check.url === rerun.url)));
+		const stale = rerun && (!check.startedAt || (check.startedAt === rerun.startedAt && check.url === rerun.url));
 		return stale ? { ...check, state: "pending" } : check;
 	});
 }
@@ -87,6 +87,7 @@ export function failedRuns(checks: readonly Check[]): number[] {
 export async function waitForCi<T extends { checks: readonly Check[] }>(policy: CiPolicy, ports: CiPorts<T>): Promise<CiResult<T>> {
 	const started = policy.now(), deadline = started + policy.limitMs, seen = ports.seen ?? new Map<string, CiCheck>();
 	let failures = 0, rerun = ports.rerun;
+	let lastPending: string[] = [];
 	for (;;) {
 		ports.signal.throwIfAborted();
 		let pull: T | undefined;
@@ -94,12 +95,13 @@ export async function waitForCi<T extends { checks: readonly Check[] }>(policy: 
 		catch (error) { ports.signal.throwIfAborted(); if (error instanceof GitHubError || ++failures > policy.tolerated) throw error; }
 		const now = policy.now();
 		if (!pull) {
-			if (now >= deadline) return { outcome: "expired", names: [...seen.values()].map((check) => check.name), deadline };
+			if (now >= deadline) return { outcome: "expired", names: lastPending, deadline, readFailed: true };
 		} else {
 			if (ports.stop(pull)) return { pull, outcome: "stopped", names: [], deadline };
 			if (rememberChecks(seen, pull.checks)) await ports.saveSeen?.();
 			ports.signal.throwIfAborted();
 			const checks = evaluateCi(seen, pull.checks), failed = failuresOf(checks), pending = names(checks.filter((check) => check.state === "pending"));
+			lastPending = pending;
 			if (failed.length) {
 				if (!rerun) return { outcome: "failed", names: names(failed), deadline };
 				if (!pending.length) {

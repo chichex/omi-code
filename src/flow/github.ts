@@ -233,7 +233,8 @@ function checkOf(value: unknown, repo: string): Check {
 	} else state = typeof data.state === "string" ? STATUS[data.state] : undefined;
 	if (!state) throw new Error("Check de GitHub con un estado desconocido");
 	const label = terminalSafe(workflow ? `${workflow} / ${name}` : name).replace(/\s+/g, " ").trim().slice(0, 200);
-	const key = `${workflow}\0${name}`, startedAt = typeof data.startedAt === "string" ? data.startedAt : "";
+	// gh serializa un inicio ausente como la fecha cero de Go.
+	const key = `${workflow}\0${name}`, startedAt = typeof data.startedAt === "string" && data.startedAt !== "0001-01-01T00:00:00Z" ? data.startedAt : "";
 	const url = typeof data.detailsUrl === "string" ? data.detailsUrl : "", job = run && workflow.trim() ? JOB_URL.exec(url) : null;
 	const id = Number(job?.[2]);
 	const actions = job && job[0] === url && job[1]!.toLowerCase() === repo.toLowerCase() && Number.isSafeInteger(id) && Number.isSafeInteger(Number(job[3]))

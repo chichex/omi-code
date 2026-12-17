@@ -119,6 +119,20 @@ test("flow_fase2: si el CI no termina en el plazo, pausa con lo pendiente; /omi-
 	assert.equal(puts(f).length, 1);
 });
 
+test("flow_fase2 (#198): al vencer con una lectura inválida, distingue la falta de confirmación de los pendientes", async (t) => {
+	const limitMs = 60_000;
+	const f = await flowFixture(t, { flow: withMerge({ auto: true }), ci: { limitMs } });
+	f.world.checks = () => f.ci!.now() >= limitMs ? [{ __typename: "Desconocido" }] : [check("tests"), check("lint", "SUCCESS")];
+	const d = drive(f);
+	await toMerge(f, d);
+	const saved = await mergeStopped(d);
+	assert.equal(saved.status, "paused");
+	assert.match(saved.reason!, /no pude confirmar el estado del CI.*lectura inválida/i);
+	assert.match(saved.reason!, /última lectura válida: sigue pendiente `CI \/ tests`/);
+	assert.doesNotMatch(saved.reason!, /CI \/ lint/);
+	assert.equal(puts(f).length, 0);
+});
+
 test("flow_fase2: si GitHub rechaza el merge (rama protegida), pausa con su motivo y nunca pide bypass de admin", async (t) => {
 	const f = await flowFixture(t, { flow: withMerge({ auto: true }) });
 	f.world.refuse = 'gh: Required status check "cierre" is expected. (HTTP 405)';
@@ -362,11 +376,19 @@ test("flow_fase2 (#198.3): conserva el rojo visto antes del Sí aunque GitHub de
 	assert.match((await mergeStopped(first)).reason ?? "", /sigue pendiente `CI \/ tests`/);
 	assert.equal(f.ci!.now(), 80_000);
 	await first.emit("session_shutdown", {});
-	f.world.checks = () => [check("lint", "SUCCESS")];
+	let reads = 0;
+	f.world.checks = () => ++reads <= 2 ? [] : [check("lint", "SUCCESS")]; // `lint` aparece recién en el sondeo.
 	const d = drive(f, await load(f));
 	await d.emit("session_start", { reason: "resume" });
 	await d.command("");
 	assert.match((await mergeStopped(d)).reason ?? "", /sigue pendiente `CI \/ tests`/);
+	assert.equal(puts(f).length, 0);
+	await d.emit("session_shutdown", {});
+	f.world.checks = () => [check("tests", "SUCCESS")];
+	const third = drive(f, await load(f));
+	await third.emit("session_start", { reason: "resume" });
+	await third.command("");
+	assert.match((await mergeStopped(third)).reason ?? "", /sigue pendiente `CI \/ lint`/);
 	assert.equal(reruns(f).length, 0);
 	assert.equal(puts(f).length, 0);
 });
@@ -394,6 +416,7 @@ for (const lateAt of ["sondeo", "comentarios", "relectura"] as const) {
 		const d = drive(f);
 		await toMerge(f, d);
 		assert.match((await mergeStopped(d)).reason ?? "", /CI .*llegó fuera de plazo/);
+		assert.ok(!f.notes.some((note) => /CI en verde: mergeo el PR/.test(note.message)), "no anuncia un merge que no puede pedir");
 		assert.equal(puts(f).length, 0);
 		assert.equal(reruns(f).length, 0);
 		assert.equal(reads, lateAt === "sondeo" ? 1 : 2);
@@ -420,7 +443,7 @@ for (const changed of ["rojo", "en curso", "ausente", "verde"] as const) {
 				return [green, lint];
 			}
 			if (!classified) return [green, lint];
-			return changed === "rojo" ? [check("tests", "FAILURE"), lint] : changed === "en curso" ? [green, { ...check("tests", undefined, ""), status: "QUEUED" }, lint]
+			return changed === "rojo" ? [check("tests", "FAILURE"), lint] : changed === "en curso" ? [green, { ...check("tests", undefined, "0001-01-01T00:00:00Z"), status: "QUEUED" }, lint]
 				: changed === "ausente" ? [lint] : [green, lint];
 		};
 		await toMerge(f, d);

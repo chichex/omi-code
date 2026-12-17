@@ -421,7 +421,12 @@ async function mergePullRequest(session: FlowSession, ctx: ExtensionContext, ste
 	if (ci.outcome === "stopped") return await blocked(await remember(ci.pull)) ?? false;
 	if (ci.outcome === "failed") return pause(`${red(ci.names)}${ci.detail ? ` ${ci.detail}` : ""}${used() ? " El reintento para este commit ya se usó." : ""} Si es intermitente, volvé a correrlo en GitHub y seguí con /omi-flow. Un commit nuevo no se mergea desde el flujo: mergearlo en GitHub también cuenta.`);
 	if (ci.outcome === "late") return tooLate();
-	if (ci.outcome === "expired") return pause(`El CI del PR #${pr.number} no terminó en ${limit} min: ${pending(ci.names)}. ${used() ? "Revisá el reintento en GitHub: /omi-flow vuelve a esperar el CI, pero no repite el pedido." : "/omi-flow vuelve a esperarlo."}`);
+	if (ci.outcome === "expired") {
+		const why = ci.readFailed
+			? `no pude confirmar el estado del CI: GitHub devolvió una lectura inválida al vencer el plazo.${ci.names.length ? ` En la última lectura válida: ${pending(ci.names)}.` : ""}`
+			: `${pending(ci.names)}.`;
+		return pause(`El CI del PR #${pr.number} no terminó en ${limit} min: ${why} ${used() ? "Revisá el reintento en GitHub: /omi-flow vuelve a esperar el CI, pero no repite el pedido." : "/omi-flow vuelve a esperarlo."}`);
+	}
 	// Los comentarios pudieron llegar durante el CI. Después de tratarlos, el PR es la última lectura antes del PUT.
 	const again = await lateComments(session, ctx, signal);
 	if (again === "pr") return true;
@@ -435,8 +440,10 @@ async function mergePullRequest(session: FlowSession, ctx: ExtensionContext, ste
 	const waiting = last.filter((check) => check.state === "pending").map((check) => check.name);
 	if (failed.length) return pause(`${red(failed)} Cambió antes del merge; /omi-flow vuelve a esperar el CI.`);
 	if (waiting.length) return pause(`El CI del PR #${pr.number} cambió antes del merge: ${pending(waiting)}. /omi-flow vuelve a esperarlo.`);
+	const mergeExpired = () => last.length ? tooLate() : pause(`Se venció el plazo del CI del PR #${pr.number} antes del merge. /omi-flow vuelve a esperarlo.`);
+	if (session.ci.now() >= ci.deadline) return mergeExpired();
 	session.working(ctx, `mergeando el PR #${pr.number}`, `${last.length ? "CI en verde" : "el PR no tiene checks"}: mergeo el PR #${pr.number} con ${method}, en ${commit.sha.slice(0, 7)}.`);
-	if (session.ci.now() >= ci.deadline) return last.length ? tooLate() : pause(`Se venció el plazo del CI del PR #${pr.number} antes del merge. /omi-flow vuelve a esperarlo.`);
+	if (session.ci.now() >= ci.deadline) return mergeExpired();
 	let refused: string | undefined;
 	try { await mergePull(gh, root, state.repo, pr.number, commit.sha, method); }
 	catch (error) { signal.throwIfAborted(); refused = message(error); }

@@ -182,11 +182,13 @@ no existen (`ship` y los steps propios) se saltean con un aviso y quedan anotado
   4. Espera el CI hasta 30 min, mirando cada 20 s; si aparece un conflicto, pausa. Para seguir, **todos los checks guardados tienen que verse en verde en la misma lectura**.
      Uno ausente sigue pendiente y el plazo vencido lo nombra. Un check en curso sin inicio prevalece sobre uno terminado con la misma identidad.
      Si todos están en verde pero la lectura llegó en el vencimiento o después, pausa por **CI fuera de plazo**. Si nunca se vio ningún check, puede seguir tras un minuto sin checks.
-     Un error pasajero de lectura de `gh` se reintenta; uno definitivo corta el sondeo. Se toleran hasta dos respuestas seguidas inválidas.
+     Un error pasajero de lectura de `gh` se reintenta; uno definitivo corta el sondeo. Se toleran hasta dos respuestas seguidas inválidas. Si la lectura al vencer es inválida,
+     la pausa dice que no se pudo confirmar el CI y sólo nombra como pendientes los de la última lectura válida.
 
      Con el **Sí** de `merge` o con `auto: true`, una vez que todos los checks terminaron, OMI puede pedir una sola ronda de `--failed`, una vez por run.
      Antes de reservar la ronda o mandar pedidos, confirma en GitHub que **cada run** fallido pertenece al SHA revisado. Si falta un run o no se puede confirmar su commit, pausa nombrando los fallos y no reintenta ninguno.
-     Guarda el SHA y el enlace y el inicio de cada rojo que motivó el reintento antes del primer pedido. El check reintentado sigue pendiente, aunque figure en verde, si no trae inicio o si conserva el enlace y el inicio anteriores.
+     Antes del primer pedido, guarda el SHA y, por cada rojo que motivó el reintento, el enlace y el inicio. El check reintentado sigue pendiente, aunque figure en verde,
+     si no trae inicio o si conserva el enlace y el inicio anteriores. Con un inicio informado, un enlace distinto (incluso si desapareció) o un inicio distinto cuentan como una observación nueva.
      Un rojo nuevo o un pedido que no se pudo confirmar pausan con el motivo. Al retomar, OMI exige ver en verde una observación nueva de cada check reintentado y no repite los pedidos.
      Si el estado anterior ya registraba el reintento para ese SHA pero no qué checks fallaron, pausa: revisá el CI y mergeá en GitHub.
   5. Después de tratar los comentarios tardíos, **relee el PR como última consulta antes del merge**. Con el mismo plazo, exige el CI completo en verde (o que siga vacío si nunca vio checks y ya pasó la gracia).

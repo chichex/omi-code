@@ -26,9 +26,9 @@ test("ci_wait: una respuesta inválida de a ratos no corta la espera; más de do
 	await assert.rejects(waitForCi(clock(), ports([pending, boom, boom, boom, green])), /GitHub devolvió algo que no es JSON/);
 });
 
-test("ci_wait (#198): si una lectura inválida llega al vencer, no olvida lo visto ni vuelve a sondear", async () => {
+test("ci_wait (#198): si una lectura inválida llega al vencer, conserva sólo los pendientes de la última lectura válida", async () => {
 	const policy = clock({ limitMs: 20_000 });
-	const result = await waitForCi(policy, ports([() => pull(job("tests", "pending")), boom, () => assert.fail("no debe volver a leer")]));
+	const result = await waitForCi(policy, ports([() => pull(job("tests", "pending"), job("lint", "passed")), boom, () => assert.fail("no debe volver a leer")]));
 	assert.deepEqual([result.outcome, result.names], ["expired", ["tests"]]);
 });
 
@@ -111,7 +111,7 @@ test("ci_wait (#198.6): tras el rerun, exige una observación nueva con inicio, 
 		assert.deepEqual([result.outcome, result.names, runs], ["expired", [old.name], [[42]]]);
 		assert.deepEqual(policy.slept, [20_000, 20_000, 20_000]);
 	}
-	for (const next of [green, { ...old, url: otherUrl, state: "passed" } as const]) {
+	for (const next of [green, { ...old, url: otherUrl, state: "passed" } as const, { ...old, url: "", state: "passed" } as const]) {
 		const result = await waitForCi(clock(), { ...ports([first, current({ ...old, state: "passed" }), current(next)]), rerun: async () => {} });
 		assert.equal(result.outcome, "passed");
 	}
@@ -172,7 +172,7 @@ test("flow_github: readPull clasifica los checks del HEAD; de uno que se volvió
 
 test("flow_github (#198): latest no deja que el verde anterior tape un check encolado sin inicio", async () => {
 	const job = { __typename: "CheckRun", name: "tests", workflowName: "CI" };
-	for (const start of ["", undefined]) {
+	for (const start of ["", undefined, "0001-01-01T00:00:00Z"]) {
 		const rows = [{ ...job, status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-09T10:00:00Z" }, { ...job, status: "QUEUED", startedAt: start }];
 		for (const statusCheckRollup of [rows, [...rows].reverse()]) {
 			assert.deepEqual((await read(view({ statusCheckRollup }))).checks.map((row) => row.state), ["pending"]);
