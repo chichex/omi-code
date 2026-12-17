@@ -151,6 +151,11 @@ export type PlanRound = Static<typeof PlanRoundSchema>;
 /** El plan del flujo (#177): sus versiones, en orden (la última es la vigente) y las rondas de revisión de `plan`. */
 const PlanSchema = Type.Object({ versions: Type.Array(PlanVersionSchema, { minItems: 1, maxItems: 50 }), rounds: Type.Array(PlanRoundSchema, { maxItems: 50 }) }, { additionalProperties: false });
 export type Plan = Static<typeof PlanSchema>;
+const CiCheckSchema = Type.Object({
+	key: Type.String({ minLength: 1 }), name: Text(200),
+	rerun: Type.Optional(Type.Object({ url: Type.String({ minLength: 1 }), startedAt: Type.String() }, { additionalProperties: false })),
+}, { additionalProperties: false });
+export type CiCheck = Static<typeof CiCheckSchema>;
 const StateSchema = Type.Object({
 	version: Type.Literal(1), id: Text(64), revision: Type.Integer({ minimum: 0 }),
 	repo: Type.String({ pattern: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", maxLength: 200 }),
@@ -200,6 +205,8 @@ const StateSchema = Type.Object({
 	classified: Type.Optional(Type.Array(Type.Object({ key: Text(64), class: CommentClassSchema }, { additionalProperties: false }), { maxItems: 5000 })),
 	/** El SHA para el que `merge` ya usó el reintento de CI. Se guarda antes de pedir el primer rerun. */
 	ciRerunSha: Type.Optional(Sha()),
+	/** Checks vistos del SHA revisado. `rerun` guarda la observación roja anterior al pedido, incluso si no se confirmó la escritura. */
+	ciSeen: Type.Optional(Type.Object({ sha: Sha(), checks: Type.Array(CiCheckSchema) }, { additionalProperties: false })),
 	/** El merge del PR: el commit que dejó en main y cuándo. Lo recibe `ship`. */
 	merge: Type.Optional(Type.Object({ commit: Sha(), at: Text(64) }, { additionalProperties: false })),
 	/** Lo que la persona escribió para el flujo (Sí, con una indicación, o mientras corría) y el step que lo recibe. `round`: la ronda de `pr`

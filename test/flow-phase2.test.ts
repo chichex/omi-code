@@ -2,16 +2,22 @@ import assert from "node:assert/strict";
 import { access, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { GATE, check, drive, flowFile, flowFixture, load, until, type Fixture } from "./helpers/flow.ts";
+import { updateFlowState } from "../src/flow/state.ts";
+import { GATE, MODEL, check, drive, flowFile, flowFixture, load, until, type Fixture } from "./helpers/flow.ts";
 
 // #137, Fase 2 de #133: el step merge, del PR draft al merge. Git real con un origin bare, `gh` y Pi falsos.
 const withMerge = (settings: Record<string, unknown>, implementation: Record<string, unknown> = {}) => flowFile(implementation, { auto: true }, [{ id: "merge", settings }]);
+const withReview = () => {
+	const file = flowFile({}, { auto: true, auto_review: true, max_rounds: 1 }, [{ id: "merge", settings: { auto: true } }]) as { version: number; steps: { id: string; lenses?: { id: string }[] }[] };
+	file.steps.find((step) => step.id === "pr")!.lenses = [{ id: "security" }];
+	return file;
+};
 type Driver = ReturnType<typeof drive>;
 
 /** Del arranque al step merge: el Implementador deja value en 2 y cierra; OMI abre el PR draft. */
 async function toMerge(f: Fixture, d: Driver): Promise<void> {
 	await d.command("#42");
-	await until(() => f.sent.length === 1, "el arranque del Implementador");
+	await until(() => f.sent.length === 1, "el arranque del Implementador", 30000, d.diagnose);
 	await d.call("write", { path: "value.txt", content: "2\n" });
 	await d.call("omi_flow_done", { message: "fix: value vale 2", summary: "Cambia value.txt a 2." });
 	await d.settle();
@@ -24,6 +30,8 @@ const puts = (f: Fixture) => f.world.calls.filter((args) => args[0] === "api" &&
 const reruns = (f: Fixture) => f.world.calls.filter(([area, verb]) => area === "run" && verb === "rerun");
 const ready = (f: Fixture) => f.world.calls.some(([area, verb]) => area === "pr" && verb === "ready");
 const JOB = "https://github.com/test/repo/actions/runs/101/job/";
+const NEW_START = "2026-12-09T12:01:00Z";
+const runViews = (f: Fixture) => f.world.calls.filter(([area, verb]) => area === "run" && verb === "view");
 const exists = (path: string) => access(path).then(() => true, () => false);
 const noAdmin = (f: Fixture) => assert.ok(!f.world.calls.flat().some((arg) => /admin/i.test(arg)), "nunca un flag ni un parámetro de admin");
 
@@ -68,7 +76,7 @@ for (const [failures, code, want, delays] of [
 		if (want === "done") {
 			await finished(f);
 			assert.equal(puts(f).length, 1);
-			assert.equal(reads, 5, "dos lecturas antes de listo, fallo, verde y confirmación");
+			assert.equal(reads, 6, "dos lecturas antes de listo, fallo, verde, relectura y confirmación");
 			const retry = f.flows.findIndex((flow) => flow?.work === "GitHub respondió 503, reintento en 5 s");
 			assert.ok(retry >= 0);
 			assert.equal(f.flows[retry + 1]?.work, "esperando el CI del PR #100");
@@ -193,7 +201,7 @@ test("flow_fase2: muestra el rojo antes del Sí, reintenta una vez y sólo merge
 	};
 	await toMerge(f, d);
 	await status(d, "done"); await finished(f);
-	assert.equal(reads, 3, "vio el rojo viejo, los jobs en curso y recién después el verde");
+	assert.equal(reads, 4, "vio el rojo viejo, los jobs en curso y recién después el verde y la relectura");
 	assert.deepEqual(reruns(f), [["run", "rerun", "101", "--failed", "--repo", "test/repo"]]);
 	const sha = (await d.state())!.commit!.sha;
 	assert.equal(puts(f).length, 1);
@@ -300,10 +308,235 @@ test("flow_fase2: un HTTP 503 al pedir el rerun conserva la reserva y al retomar
 		const saved = await d.state();
 		return saved?.status === "paused" && saved.revision > before.revision;
 	}, "la pausa con el rollup vacío", 30000, d.diagnose);
-	assert.match((await d.state())!.reason!, /GitHub no informó ningún check.*no repite el pedido/);
+	assert.match((await d.state())!.reason!, /sigue pendiente `CI \/ tests`.*no repite el pedido/);
 	assert.equal(reruns(f).length, 1);
 	assert.equal(puts(f).length, 0);
 });
+
+async function mergeStopped(d: Driver) {
+	await until(async () => (await d.state())?.status !== "running", "el resultado del merge", 30000, d.diagnose);
+	await status(d, (await d.state())!.status);
+	return (await d.state())!;
+}
+
+test("flow_fase2 (#198.2): un rerun consumido exige ver de nuevo el mismo check en verde al retomar", async (t) => {
+	const f = await flowFixture(t, { flow: withMerge({ auto: true }), ci: { limitMs: 80_000 } });
+	const old = check("tests", "FAILURE", undefined, JOB + "201"), lint = check("lint", "SUCCESS");
+	f.world.checks = () => [old];
+	f.world.onRerun = () => { f.world.checks = () => [check("tests", "FAILURE", NEW_START, JOB + "301")]; };
+	const first = drive(f);
+	await toMerge(f, first);
+	await status(first, "paused");
+	assert.equal((await first.state())!.ciRerunSha, (await first.state())!.commit!.sha);
+	await first.emit("session_shutdown", {});
+	const d = drive(f, await load(f));
+	await d.emit("session_start", { reason: "resume" });
+	for (const rollup of [[lint], [lint, { ...old, conclusion: "SUCCESS" }], [lint, check("tests", "SUCCESS", "", JOB + "301")]]) {
+		f.world.checks = () => rollup;
+		await d.command("");
+		const saved = await mergeStopped(d);
+		assert.equal(saved.status, "paused");
+		assert.match(saved.reason!, /sigue pendiente `CI \/ tests`/);
+		assert.equal(reruns(f).length, 1);
+		assert.equal(puts(f).length, 0);
+	}
+	f.world.checks = () => [lint, check("tests", "SUCCESS", NEW_START, JOB + "301")];
+	await d.command("");
+	await status(d, "done"); await finished(f);
+	assert.equal(reruns(f).length, 1);
+	assert.equal(puts(f).length, 1);
+});
+
+test("flow_fase2 (#198.3): conserva el rojo visto antes del Sí aunque GitHub después no muestre ningún check", async (t) => {
+	const f = await flowFixture(t, { flow: withMerge({ auto: false }), ci: { limitMs: 80_000 } });
+	f.world.checks = () => [check("tests", "FAILURE", undefined, JOB + "201")];
+	const first = drive(f), select = f.ctx.ui.select;
+	f.ctx.ui.select = async (title, options, opts) => {
+		assert.match(title, /CI en rojo: falló `CI \/ tests`/);
+		assert.deepEqual((await first.state())!.ciSeen?.checks, [{ key: "CI\0tests", name: "CI / tests" }]);
+		f.world.checks = () => [];
+		return select(title, options, opts);
+	};
+	f.session.answers.push("Sí");
+	await toMerge(f, first);
+	assert.match((await mergeStopped(first)).reason ?? "", /sigue pendiente `CI \/ tests`/);
+	assert.equal(f.ci!.now(), 80_000);
+	await first.emit("session_shutdown", {});
+	f.world.checks = () => [check("lint", "SUCCESS")];
+	const d = drive(f, await load(f));
+	await d.emit("session_start", { reason: "resume" });
+	await d.command("");
+	assert.match((await mergeStopped(d)).reason ?? "", /sigue pendiente `CI \/ tests`/);
+	assert.equal(reruns(f).length, 0);
+	assert.equal(puts(f).length, 0);
+});
+
+for (const lateAt of ["sondeo", "comentarios", "relectura"] as const) {
+	test(`flow_fase2 (#198.4): el CI en verde no habilita un PUT fuera de plazo (${lateAt})`, async (t) => {
+		let now = 0, reads = 0;
+		const f = await flowFixture(t, {
+			flow: lateAt === "comentarios" ? withReview() : withMerge({ auto: true }),
+			model: MODEL, ci: { now: () => now, limitMs: 60_000, sleep: async (ms) => { now += ms; } },
+		});
+		f.world.permissions.set("maria", "write");
+		f.world.lens = (call) => {
+			if (call.lens !== "verificador") return JSON.stringify({ findings: [] });
+			now = 60_000;
+			return JSON.stringify({ comments: [{ id: "c1", class: "informa" }] });
+		};
+		f.world.checks = (p) => {
+			if (p.isDraft !== false || p.state !== "OPEN") return [check("tests", "SUCCESS")];
+			reads++;
+			if (reads === 1 && lateAt === "comentarios") f.world.comments.push({ id: 7100, kind: "pr", number: 100, login: "maria", body: "Corregido en abc1234." });
+			if (reads === (lateAt === "sondeo" ? 1 : 2) && lateAt !== "comentarios") now = 60_000;
+			return [check("tests", "SUCCESS")];
+		};
+		const d = drive(f);
+		await toMerge(f, d);
+		assert.match((await mergeStopped(d)).reason ?? "", /CI .*llegó fuera de plazo/);
+		assert.equal(puts(f).length, 0);
+		assert.equal(reruns(f).length, 0);
+		assert.equal(reads, lateAt === "sondeo" ? 1 : 2);
+	});
+}
+
+for (const changed of ["rojo", "en curso", "ausente", "verde"] as const) {
+	test(`flow_fase2 (#198.5): vuelve a leer el CI tras tratar comentarios (${changed})`, async (t) => {
+		const f = await flowFixture(t, { flow: withReview(), model: MODEL, ci: { limitMs: 80_000 } });
+		const d = drive(f);
+		const green = check("tests", "SUCCESS"), lint = check("lint", "SUCCESS");
+		let reads = 0, classified = false;
+		f.world.permissions.set("maria", "write");
+		f.world.lens = (call) => {
+			if (call.lens !== "verificador") return JSON.stringify({ findings: [] });
+			assert.equal(reads, 1, "el comentario se trata después del verde del sondeo");
+			classified = true;
+			return JSON.stringify({ comments: [{ id: "c1", class: "informa" }] });
+		};
+		f.world.checks = (p) => {
+			if (p.isDraft !== false || p.state !== "OPEN") return [green, lint];
+			if (++reads === 1) {
+				f.world.comments.push({ id: 7100, kind: "pr", number: 100, login: "maria", body: "Corregido en abc1234." });
+				return [green, lint];
+			}
+			if (!classified) return [green, lint];
+			return changed === "rojo" ? [check("tests", "FAILURE"), lint] : changed === "en curso" ? [green, { ...check("tests", undefined, ""), status: "QUEUED" }, lint]
+				: changed === "ausente" ? [lint] : [green, lint];
+		};
+		await toMerge(f, d);
+		const saved = await mergeStopped(d);
+		assert.ok(classified);
+		assert.ok(saved.handled?.includes("pr:7100"));
+		assert.equal(reruns(f).length, 0);
+		if (changed === "verde") {
+			assert.equal(reads, 2, "sondeo y una relectura previa al PUT");
+			assert.equal(saved.status, "done"); await finished(f);
+			assert.equal(puts(f).length, 1);
+			const at = f.world.calls.indexOf(puts(f)[0]!);
+			assert.deepEqual(f.world.calls.slice(at - 1, at + 2).map((args) => args.slice(0, 2)), [["pr", "view"], ["api", "repos/test/repo/pulls/100/merge"], ["pr", "view"]]);
+		} else {
+			assert.equal(puts(f).length, 0, "no manda el PUT con el verde viejo");
+			assert.equal(reads, 2, "sondeo y una relectura previa al PUT, sin volver a esperar");
+			assert.match(saved.reason!, changed === "rojo" ? /falló `CI \/ tests`/ : /pendiente `CI \/ tests`/);
+			if (changed === "ausente") {
+				f.world.checks = () => [lint];
+				await d.command("");
+				assert.match((await mergeStopped(d)).reason!, /sigue pendiente `CI \/ tests`/);
+				assert.equal(puts(f).length, 0);
+			}
+		}
+	});
+}
+
+for (const mode of ["otro SHA", "sin confirmar", "confirmados"] as const) {
+	test(`flow_fase2 (#198.7): confirma todos los runs antes de reservar el reintento (${mode})`, async (t) => {
+		const f = await flowFixture(t, { flow: withMerge({ auto: true }) });
+		const d = drive(f), other = JOB.replace("/101/", "/102/");
+		f.world.checks = () => [check("tests", "FAILURE", undefined, JOB + "201"), check("lint", "FAILURE", undefined, other + "202")];
+		f.world.ciRun = (databaseId, headSha) => ({ databaseId, headSha: databaseId !== 102 || mode === "confirmados" ? headSha : mode === "otro SHA" ? "b".repeat(40) : undefined });
+		f.world.onRerun = async () => {
+			assert.deepEqual(runViews(f).map((args) => args[2]), ["101", "102"], "las dos confirmaciones preceden a cualquier rerun");
+			const saved = (await d.state())!;
+			assert.equal(saved.ciRerunSha, saved.commit!.sha);
+			assert.deepEqual(saved.ciSeen, { sha: saved.commit!.sha, checks: [
+				{ key: "CI\0tests", name: "CI / tests", rerun: { url: JOB + "201", startedAt: "2026-12-09T12:00:00Z" } },
+				{ key: "CI\0lint", name: "CI / lint", rerun: { url: other + "202", startedAt: "2026-12-09T12:00:00Z" } },
+			] });
+			f.world.checks = () => [check("tests", "SUCCESS", NEW_START, JOB + "301"), check("lint", "SUCCESS", NEW_START, other + "302")];
+		};
+		await toMerge(f, d);
+		const saved = await mergeStopped(d);
+		if (mode === "confirmados") {
+			assert.equal(saved.status, "done"); await finished(f);
+			assert.deepEqual(reruns(f).map((args) => args[2]), ["101", "102"]);
+			assert.equal(puts(f).length, 1);
+		} else {
+			assert.equal(saved.status, "paused");
+			assert.match(saved.reason!, /fallaron `CI \/ tests` y `CI \/ lint`.*No reintenté/);
+			assert.match(saved.reason!, mode === "otro SHA" ? /run 102.*otro commit/ : /no pude confirmar.*run 102/i);
+			assert.equal(saved.ciRerunSha, undefined);
+			assert.ok(saved.ciSeen?.checks.every((entry) => !entry.rerun), "no guarda las referencias del rerun sin confirmar el SHA");
+			assert.equal(reruns(f).length, 0);
+			assert.equal(puts(f).length, 0);
+		}
+	});
+}
+
+test("flow_fase2 (#198.8): se recupera de un corte de red breve durante el sondeo", async (t) => {
+	const waits: number[] = [];
+	const f = await flowFixture(t, { flow: withMerge({ auto: true }), ci: { sleep: async (ms) => { waits.push(ms); } } });
+	let reads = 0;
+	f.world.failCall = ([area, verb]) => area === "pr" && verb === "view" && ++reads === 3 ? "dial tcp 4.228.31.149:443: connect: network is unreachable" : undefined;
+	const d = drive(f);
+	await toMerge(f, d);
+	assert.equal((await mergeStopped(d)).status, "done"); await finished(f);
+	assert.deepEqual(waits, [5000]);
+	assert.equal(puts(f).length, 1);
+});
+
+test("flow_fase2 (#198): un estado versión 1 sin datos del rerun pausa con explicación", async (t) => {
+	const f = await flowFixture(t, { flow: withMerge({ auto: false }) });
+	f.session.answers.push("No");
+	const first = drive(f);
+	await toMerge(f, first);
+	await status(first, "paused");
+	await first.emit("session_shutdown", {});
+	const saved = (await first.state())!;
+	await updateFlowState(saved.commonDir, 42, saved.revision, (s) => {
+		assert.ok(s);
+		s.ciRerunSha = saved.commit!.sha;
+		delete s.ciSeen;
+		s.revision++;
+		return s;
+	});
+	f.world.checks = () => [check("lint", "SUCCESS")];
+	const d = drive(f, await load(f));
+	await d.emit("session_start", { reason: "resume" });
+	await d.command("");
+	assert.match((await mergeStopped(d)).reason ?? "", /no se puede confirmar qué checks debían volver a verde/i);
+	assert.equal(reruns(f).length, 0);
+	assert.equal(puts(f).length, 0);
+});
+
+for (const last of [undefined, "FAILURE", "QUEUED"] as const) {
+	test(`flow_fase2 (#198): un PR sin checks espera la gracia y vuelve a leer antes del PUT (${last ?? "vacío"})`, async (t) => {
+		const f = await flowFixture(t, { flow: withMerge({ auto: true }) });
+		let final = 0;
+		f.world.checks = (p) => p.state === "OPEN" && f.ci!.now() === 60_000 && ++final === 2 && last
+			? [check("tests", last === "QUEUED" ? undefined : last)] : [];
+		const d = drive(f);
+		await toMerge(f, d);
+		const saved = await mergeStopped(d);
+		assert.equal(f.ci!.now(), 60_000);
+		assert.equal(final, 2, "el sondeo al minuto y la relectura final");
+		if (!last) { assert.equal(saved.status, "done"); await finished(f); assert.equal(puts(f).length, 1); }
+		else {
+			assert.match(saved.reason!, last === "FAILURE" ? /falló `CI \/ tests`/ : /pendiente `CI \/ tests`/);
+			assert.equal(reruns(f).length, 0);
+			assert.equal(puts(f).length, 0);
+		}
+	});
+}
 
 test("flow_fase2: si vence el plazo con un rerun en vuelo, pausa e ignora la respuesta tardía", async (t) => {
 	const f = await flowFixture(t, { flow: withMerge({ auto: true }), ci: { limitMs: 40, now: () => 0 } });

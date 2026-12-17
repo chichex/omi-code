@@ -66,6 +66,8 @@ export interface FlowWorld {
 	issues: Map<number, { title: string; body: string; closed?: true }>; pulls: Pull[]; calls: string[][];
 	checks: (pull: Pull) => unknown[]; refuse?: string; onMerge?: (pull: Pull) => void | Promise<void>; onCreate?: () => void | Promise<void>; onNow?: () => void;
 	onRerun?: (id: number) => void | Promise<void>;
+	/** Respuesta de `run view` para confirmar el commit antes de un rerun de CI, no para los lentes. */
+	ciRun?: (id: number, headSha: string) => unknown;
 	/** Los comentarios de GitHub, de las personas y de OMI (que publica con el login `me`). */
 	comments: GhComment[]; me: string;
 	/** El permiso de cada login en el repo; sin entrada, GitHub responde 404 (una app, o alguien que no existe). */
@@ -283,6 +285,12 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 			return out([...shown].reverse().map(runJson));
 		}
 		if (args[0] === "run" && args[1] === "view") {
+			if (flag("--json") === "databaseId,headSha") {
+				const p = world.pulls.find((item) => item.state === "OPEN");
+				if (!p || flag("--repo") !== REPO) return fail("no existe");
+				const databaseId = Number(args[2]), headSha = pullJson(p).headRefOid;
+				return out(world.ciRun ? world.ciRun(databaseId, headSha) : { databaseId, headSha });
+			}
 			const r = world.runs.find((item) => item.id === Number(args[2]));
 			if (!r) return fail("no existe");
 			if (r.status !== "completed" && r.waits !== undefined && r.waits-- <= 0) r.status = "completed";

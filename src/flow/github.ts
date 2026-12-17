@@ -25,8 +25,8 @@ export interface Issue { number: number; title: string; body: string; url: strin
 /** Cuánto del cuerpo de un issue guarda una lectura sin `raw`: es lo que acepta el estado del flujo (`issue.body`, `intake.request`). */
 const BODY_READ_MAX = 200_000;
 export interface PullRequest { number: number; url: string; state: "OPEN" | "CLOSED" | "MERGED"; isDraft: boolean; head: string; headSha: string }
-/** Un check del HEAD del PR, ya clasificado. En Actions, `job` identifica el nombre dentro del run y `observation` incluye el enlace y el inicio. */
-export interface Check { name: string; state: "passed" | "failed" | "pending"; actions?: { runId: number; job: string; observation: string } }
+/** `key`: workflow y nombre, sin el recorte de la etiqueta. El enlace y el inicio distinguen observaciones de ese check. */
+export interface Check { key: string; name: string; state: "passed" | "failed" | "pending"; url: string; startedAt: string; actions?: { runId: number } }
 /** El PR con lo que mira `merge`: si choca con la base, el commit del merge (si ya se mergeó) y los checks de su HEAD. */
 export interface PullView extends PullRequest { conflicting: boolean; mergeCommit?: string; mergedAt?: string; checks: Check[] }
 
@@ -44,8 +44,8 @@ function transientOf(stderr: string): Transient | undefined {
 	if (status === 500 || status === 502 || status === 503 || status === 504) return status;
 	if ((Number.isNaN(status) || status === 403 || status === 429) && /\bsecondary rate limit\b/i.test(stderr)) return "secondary rate limit";
 	if (!Number.isNaN(status)) return undefined;
-	if (/\bconnection reset\b/i.test(stderr)) return "connection reset";
-	if (/\b(?:timeout|connection timed out|context deadline exceeded)\b/i.test(stderr)) return "timeout";
+	if (/\b(?:connection reset|connection refused|network is unreachable|no such host|error connecting to|unexpected EOF)\b/i.test(stderr)) return "connection reset";
+	if (/\b(?:timeout|connection timed out|context deadline exceeded|operation timed out|request timed out)\b/i.test(stderr)) return "timeout";
 	return undefined;
 }
 const retryReason = (why: Transient) => typeof why === "number" ? `GitHub respondió ${why}`
@@ -221,7 +221,7 @@ export async function createDraftPullRequest(g: GitHub, root: string, repo: stri
 const PASSED = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
 const STATUS: Record<string, Check["state"]> = { SUCCESS: "passed", PENDING: "pending", EXPECTED: "pending", FAILURE: "failed", ERROR: "failed" };
 const JOB_URL = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/actions\/runs\/([1-9]\d*)\/job\/([1-9]\d*)$/;
-function checkOf(value: unknown, repo: string): Check & { key: string; startedAt: string } {
+function checkOf(value: unknown, repo: string): Check {
 	const data = object(value), run = data.__typename === "CheckRun";
 	if (!run && data.__typename !== "StatusContext") throw new Error("Check de GitHub inválido");
 	const name = run ? data.name : data.context, workflow = run && typeof data.workflowName === "string" ? data.workflowName : "";
@@ -234,17 +234,21 @@ function checkOf(value: unknown, repo: string): Check & { key: string; startedAt
 	if (!state) throw new Error("Check de GitHub con un estado desconocido");
 	const label = terminalSafe(workflow ? `${workflow} / ${name}` : name).replace(/\s+/g, " ").trim().slice(0, 200);
 	const key = `${workflow}\0${name}`, startedAt = typeof data.startedAt === "string" ? data.startedAt : "";
-	const url = data.detailsUrl, job = run && workflow.trim() && typeof url === "string" ? JOB_URL.exec(url) : null;
+	const url = typeof data.detailsUrl === "string" ? data.detailsUrl : "", job = run && workflow.trim() ? JOB_URL.exec(url) : null;
 	const id = Number(job?.[2]);
 	const actions = job && job[0] === url && job[1]!.toLowerCase() === repo.toLowerCase() && Number.isSafeInteger(id) && Number.isSafeInteger(Number(job[3]))
-		? { runId: id, job: JSON.stringify([id, workflow, name]), observation: JSON.stringify([key, url, startedAt]) } : undefined;
-	return { name: label, state, key, startedAt, ...(actions ? { actions } : {}) };
+		? { runId: id } : undefined;
+	return { name: label, state, key, url, startedAt, ...(actions ? { actions } : {}) };
 }
-/** Un check que se volvió a correr aparece varias veces: vale la corrida más nueva. */
-function latest(checks: ReturnType<typeof checkOf>[]): Check[] {
-	const by = new Map<string, ReturnType<typeof checkOf>>();
-	for (const check of checks) { const seen = by.get(check.key); if (!seen || check.startedAt >= seen.startedAt) by.set(check.key, check); }
-	return [...by.values()].map(({ name, state, actions }) => ({ name, state, ...(actions ? { actions } : {}) }));
+/** Vale la corrida más nueva. Un check en curso sin inicio puede ser la próxima corrida: no se tapa con un verde viejo. */
+function latest(checks: readonly Check[]): Check[] {
+	const by = new Map<string, Check>();
+	const queued = (check: Check) => check.state === "pending" && !check.startedAt;
+	for (const check of checks) {
+		const seen = by.get(check.key);
+		if (!seen || (queued(check) !== queued(seen) ? queued(check) : check.startedAt >= seen.startedAt)) by.set(check.key, check);
+	}
+	return [...by.values()];
 }
 
 /** El PR del flujo por número, con el commit del merge y los checks de su HEAD. Tiene que ser el de la rama del flujo. */
@@ -289,6 +293,13 @@ const runId = (id: number): string => {
 	if (!Number.isSafeInteger(id) || id < 1) throw new Error("Número de run inválido");
 	return String(id);
 };
+
+/** Confirma de qué commit es el run antes de pedir un rerun, sin usar la lectura de los lentes. */
+export async function readRunHead(g: GitHub, root: string, repo: string, id: number): Promise<string> {
+	const data = object(json(await gh(g, root, ["run", "view", runId(id), "--repo", checkedRepo(repo), "--json", "databaseId,headSha"])));
+	if (data.databaseId !== id || typeof data.headSha !== "string" || !SHA.test(data.headSha)) throw new Error("GitHub devolvió otro run o no informó un SHA válido");
+	return data.headSha;
+}
 
 /** Reintenta sólo los jobs fallidos del run. Si se perdió la respuesta, `gh` no vuelve a mandar el pedido. */
 export async function rerunFailed(g: GitHub, root: string, repo: string, id: number): Promise<void> {

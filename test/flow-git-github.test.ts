@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { processRunner } from "../src/core/exec.ts";
 import { carryChanges, changedFiles } from "../src/flow/git.ts";
-import { createDraftPullRequest, findPullRequest, gh, GitHubError, readIssue } from "../src/flow/github.ts";
+import { createDraftPullRequest, findPullRequest, gh, GitHubError, readIssue, readRunHead } from "../src/flow/github.ts";
 import { unreachable } from "../src/flow/github-comments.ts";
 import { tempDir } from "./helpers/io.ts";
 import { fakeRunner } from "./helpers/runner.ts";
@@ -54,7 +54,8 @@ test("flow_github: el título y el cuerpo de un issue llegan sin controles ni ma
 });
 
 test("flow_github: las lecturas reconocen fallos transitorios aunque el motivo esté antes del recorte", async () => {
-	for (const reason of ["HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504", "secondary rate limit (HTTP 403)", "read: connection reset by peer", "dial tcp: i/o timeout", "dial tcp: connect: connection timed out", "context deadline exceeded"]) {
+	for (const reason of ["HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504", "secondary rate limit (HTTP 403)", "read: connection reset by peer", "dial tcp: i/o timeout", "dial tcp: connect: connection timed out", "context deadline exceeded",
+		"connection refused", "network is unreachable", "no such host", "error connecting to", "unexpected EOF", "operation timed out", "request timed out"]) {
 		const waits: number[] = [];
 		const runner = fakeRunner(() => runner.commands.length <= 3 ? { code: 1, stderr: `${reason}\nuno\ndos\ntres` } : { stdout: "ok" });
 		assert.equal(await gh({ runner, sleep: async (ms) => { waits.push(ms); } }, "/", ["pr", "view"]), "ok", reason);
@@ -64,7 +65,7 @@ test("flow_github: las lecturas reconocen fallos transitorios aunque el motivo e
 });
 
 test("flow_github: un 4xx habitual o un número suelto no se reintenta", async () => {
-	for (const stderr of ["HTTP 404", "HTTP 422: timeout", "HTTP 403: context deadline exceeded", "HTTP 429", "error en objeto 503"]) {
+	for (const stderr of ["HTTP 404", "HTTP 422: timeout", "HTTP 403: context deadline exceeded", "HTTP 429", "HTTP 404: unexpected EOF", "error en objeto 503"]) {
 		const runner = fakeRunner(() => ({ code: 1, stderr }));
 		await assert.rejects(gh({ runner, sleep: async () => assert.fail("no debe esperar") }, "/", ["pr", "view"]), { message: `GitHub no pudo completar gh pr view: ${stderr}` });
 		assert.equal(runner.commands.length, 1);
@@ -74,6 +75,24 @@ test("flow_github: un 4xx habitual o un número suelto no se reintenta", async (
 	assert.equal(runner.commands.length, 1);
 	const rate = fakeRunner(() => ({ code: 1, stderr: "secondary rate limit (HTTP 403)" }));
 	await assert.rejects(gh({ runner: rate }, "/", ["pr", "comment"], { write: true }), (error: unknown) => error instanceof GitHubError && !unreachable(error));
+});
+
+test("flow_github (#198): antes de un rerun, valida el id y el SHA que devolvió run view", async () => {
+	const headSha = "a".repeat(40);
+	for (const data of [{ databaseId: 102, headSha }, { databaseId: 101, headSha: "main" }, { databaseId: 101 }, { databaseId: 101, headSha }]) {
+		const runner = fakeRunner(() => ({ stdout: JSON.stringify(data) }));
+		const read = readRunHead({ runner }, "/", "test/repo", 101);
+		if (data.databaseId === 101 && data.headSha === headSha) assert.equal(await read, headSha);
+		else await assert.rejects(read, /otro run o no informó un SHA válido/);
+		assert.deepEqual(runner.commands.map(({ args }) => args), [["run", "view", "101", "--repo", "test/repo", "--json", "databaseId,headSha"]]);
+	}
+});
+
+test("flow_github (#198): un corte de red en una escritura sin verificación no se reenvía", async () => {
+	const runner = fakeRunner(() => ({ code: 1, stderr: "dial tcp: connect: network is unreachable" }));
+	await assert.rejects(gh({ runner, sleep: async () => assert.fail("no debe esperar") }, "/", ["run", "rerun", "101"], { write: true }),
+		(error: unknown) => error instanceof GitHubError && error.transient !== undefined);
+	assert.equal(runner.commands.length, 1);
 });
 
 test("flow_github: un create con 503 sólo se repite si la búsqueda por rama no encontró un PR", async () => {
