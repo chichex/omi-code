@@ -8,9 +8,9 @@ import { realpath } from "node:fs/promises";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { parseFlowConfig, defaultFlowConfig, type FlowStep } from "../../flow/config.ts";
 import { green, runCommands, runLines } from "../../flow/gates.ts";
-import { failedRuns, listed, minutes, summarizeCi, waitForCi } from "../../flow/ci-wait.ts";
+import { evaluateCi, failedRuns, listed, minutes, rememberChecks, summarizeCi, waitForCi, type SeenChecks } from "../../flow/ci-wait.ts";
 import { assertBranch, carryChanges, changedFiles, ensureWorktree, fetchBase, flowBranch, flowWorktreePath, headOf, pushBranch, readFlowFile, remoteHead, removeWorktree } from "../../flow/git.ts";
-import { createDraftPullRequest, findPullRequest, GitHubError, issueDraft, markReady, mergePull, readIssue, readPull, repoOf, rerunFailed, type PullView } from "../../flow/github.ts";
+import { createDraftPullRequest, findPullRequest, GitHubError, issueDraft, markReady, mergePull, readIssue, readPull, readRunHead, repoOf, rerunFailed, type GitHub, type PullView } from "../../flow/github.ts";
 import { currentPlan, planAsk } from "../../flow/plan.ts";
 import { pullRequestBody } from "../../flow/pr-body.ts";
 import { assertSameRepo, type FlowRequest } from "../../flow/request.ts";
@@ -303,15 +303,32 @@ async function mergePullRequest(session: FlowSession, ctx: ExtensionContext, ste
 	if (!commit || !pr) { await session.pause(ctx, "No hay un PR del flujo para mergear"); return false; }
 	const gh = session.github(ctx, signal), root = state.mainRoot, method = step.settings.method ?? "squash";
 	const read = () => readPull(gh, root, state.repo, pr.number, state.branch);
+	const seen: SeenChecks = new Map(state.ciSeen?.sha === commit.sha ? state.ciSeen.checks.map((check) => [check.key, check]) : []);
+	const saveSeen = async (reserve = false) => {
+		await session.save((s) => {
+			s.ciSeen = { sha: commit.sha, checks: [...seen.values()] };
+			if (reserve) s.ciRerunSha = commit.sha;
+		});
+	};
+	const remember = async (p: PullView) => {
+		if (p.state === "OPEN" && p.headSha === commit.sha && rememberChecks(seen, p.checks)) await saveSeen();
+		return p;
+	};
+	const readSeen = async () => remember(await read());
+	const used = () => session.current().ciRerunSha === commit.sha;
+	const pause = async (reason: string) => { await session.pause(ctx, reason); return false; };
 	session.working(ctx, `leyendo el PR #${pr.number}`);
-	let pull = await read();
+	let pull = await readSeen();
 	const settled = await landed(session, ctx, pull, commit.sha);
 	if (settled !== undefined) return settled;
+	if (used() && ![...seen.values()].some((check) => check.rerun)) {
+		return pause(`El CI del PR #${pr.number} ya usó el reintento para este commit, pero no se puede confirmar qué checks debían volver a verde. Revisá el CI y mergeá en GitHub; /omi-flow reconoce ese merge.`);
+	}
 	// Un comentario de una persona con escritura que ninguna ronda trató: si quedan rondas, vuelve a `pr`; ante un tope, el flujo pausa.
 	const late = await lateComments(session, ctx, signal);
 	if (late === "pr") return true;
 	if (late === "paused") return false;
-	const limit = minutes(session.ci.limitMs), used = () => session.current().ciRerunSha === commit.sha;
+	const limit = minutes(session.ci.limitMs);
 	const conflict = `El PR #${pr.number} choca con main: resolvé el conflicto o mergealo en GitHub y seguí con /omi-flow.`;
 	const blocked = async (p: PullView): Promise<boolean | undefined> => {
 		const result = await landed(session, ctx, p, commit.sha);
@@ -321,21 +338,22 @@ async function mergePullRequest(session: FlowSession, ctx: ExtensionContext, ste
 	};
 	const asking = ask && state.stage !== "working";
 	if (asking) {
-		const retry = used() ? " El reintento de este commit ya se usó." : failedRuns(pull.checks).length
+		const checks = evaluateCi(seen, pull.checks);
+		const retry = used() ? " El reintento de este commit ya se usó." : failedRuns(checks).length
 			? " Si el rojo sigue siendo reintentable, vuelvo a correr una vez los jobs que fallaron."
-			: pull.checks.some((check) => check.state === "failed")
+			: checks.some((check) => check.state === "failed")
 				? " Si queda algún fallo sin run de GitHub Actions, pauso sin reintentar ningún job. Si todos los fallos son reintentables, vuelvo a correr una vez los jobs que fallaron."
 				: " Si el CI falla y todos los fallos son de GitHub Actions, vuelvo a correr una vez los jobs que fallaron.";
 		const title = [
 			`Merge · issue #${state.issue.number}\nPR #${pr.number} · ${commit.sha.slice(0, 7)} ${terminalSafe(commit.message)}`,
-			summarizeCi(pull.checks), ...(pull.conflicting ? [conflict] : []),
+			summarizeCi(checks), ...(pull.conflicting ? [conflict] : []),
 			`Sí: ${pull.conflicting ? "pauso si sigue el conflicto. Si se resuelve, " : ""}${pull.isDraft ? "lo paso a listo y " : ""}espero el CI (hasta ${limit} min).${retry} Sólo lo mergeo con ${method} si el CI lo permite.`,
 			"¿Mergeo el PR?",
 		].join("\n");
 		if (!await confirm(session, ctx, "merge", title, {}, signal)) return false;
 	}
 	// El PR pudo cambiar mientras se esperaba la respuesta o se trataban los comentarios.
-	pull = await read();
+	pull = await readSeen();
 	const unavailable = await blocked(pull);
 	if (unavailable !== undefined) return unavailable;
 	if (state.stage !== "working") await session.save((s) => { s.stage = "working"; });
@@ -343,20 +361,25 @@ async function mergePullRequest(session: FlowSession, ctx: ExtensionContext, ste
 		session.working(ctx, `pasando el PR #${pr.number} a listo`, `paso el PR #${pr.number} a listo para revisar.`);
 		// Puede haber llegado igual: se mira antes de decir que falló.
 		try { await markReady(gh, root, state.repo, pr.number); }
-		catch (error) { signal.throwIfAborted(); if ((await read()).isDraft) throw error; }
+		catch (error) {
+			signal.throwIfAborted();
+			const seenReady = await readSeen(), stopped = await blocked(seenReady);
+			if (stopped !== undefined) return stopped;
+			if (seenReady.isDraft) throw error;
+		}
 	}
-	session.working(ctx, `esperando el CI del PR #${pr.number}`, `espero el CI del PR #${pr.number}, hasta ${minutes(session.ci.limitMs)} min.`);
+	const red = (names: readonly string[]) => `El CI del PR #${pr.number} está en rojo: ${names.length > 1 ? "fallaron" : "falló"} ${listed(names)}.`;
+	const pending = (names: string[]) => names.length ? `${names.length > 1 ? "siguen pendientes" : "sigue pendiente"} ${listed(names)}` : "GitHub no informó ningún check";
+	const tooLate = () => pause(`El CI del PR #${pr.number} llegó fuera de plazo (${limit} min). /omi-flow vuelve a esperarlo.`);
+	session.working(ctx, `esperando el CI del PR #${pr.number}`, `espero el CI del PR #${pr.number}, hasta ${limit} min.`);
 	// La aprobación guardada de merge incluye el reintento, aunque se haya pausado antes de usarlo.
-	const requireChecks = used();
 	const ci = await waitForCi(session.ci, {
-		signal, read, requireChecks, stop: (p) => p.state !== "OPEN" || p.headSha !== commit.sha || p.conflicting,
-		...(!requireChecks && (step.settings.auto || session.current().approved === "merge") ? { rerun: async (runs: readonly number[], deadline: number) => {
-			await session.save((s) => { s.ciRerunSha = commit.sha; });
-			ctx.ui.notify(`Flujo #${state.issue.number} · CI del PR #${pr.number}: vuelvo a correr los jobs que fallaron, una vez para este commit.`, "info");
-			for (const id of runs) {
+		signal, read, seen, saveSeen, stop: (p) => p.state !== "OPEN" || p.headSha !== commit.sha || p.conflicting,
+		...(!used() && (step.settings.auto || session.current().approved === "merge") ? { rerun: async (runs: readonly number[], failed: readonly string[], deadline: number) => {
+			const beforeDeadline = async <T>(work: (g: GitHub) => Promise<T>): Promise<T> => {
 				signal.throwIfAborted();
 				const remaining = deadline - session.ci.now();
-				if (remaining <= 0) throw new Error(`Se venció el plazo del CI del PR #${pr.number} antes de pedir el reintento del run ${id}. Completalo en GitHub y seguí con /omi-flow: OMI no lo repite solo.`);
+				if (remaining <= 0) throw new Error("se venció el plazo del CI");
 				const attempt = AbortSignal.any([signal, AbortSignal.timeout(Math.ceil(remaining))]);
 				let onAbort: (() => void) | undefined;
 				const cut = new Promise<never>((_resolve, reject) => {
@@ -364,38 +387,71 @@ async function mergePullRequest(session: FlowSession, ctx: ExtensionContext, ste
 					attempt.addEventListener("abort", onAbort, { once: true });
 				});
 				try {
-					await Promise.race([rerunFailed({ ...gh, signal: attempt }, root, state.repo, id), cut]);
+					const result = await Promise.race([work({ ...gh, signal: attempt }), cut]);
 					if (session.ci.now() >= deadline) throw new Error("se venció el plazo del CI");
+					return result;
 				} catch (error) {
 					signal.throwIfAborted();
-					const why = attempt.aborted ? "se venció el plazo del CI" : message(error);
-					throw new Error(`No pude confirmar el reintento del run ${id} del PR #${pr.number}: ${why}. Revisalo en GitHub y seguí con /omi-flow: OMI no lo repite solo.`);
+					if (attempt.aborted) throw new Error("se venció el plazo del CI");
+					throw error;
 				} finally { if (onAbort) attempt.removeEventListener("abort", onAbort); }
+			};
+			for (const id of runs) {
+				try {
+					if (await beforeDeadline((g) => readRunHead(g, root, state.repo, id)) !== commit.sha) throw new Error("pertenece a otro commit");
+				} catch (error) {
+					signal.throwIfAborted();
+					throw new Error(`${red(failed)} No reintenté ningún job: no pude confirmar que el run ${id} sea del commit revisado (${message(error)}). Revisá el CI en GitHub y seguí con /omi-flow.`);
+				}
+			}
+			signal.throwIfAborted();
+			await saveSeen(true);
+			ctx.ui.notify(`Flujo #${state.issue.number} · CI del PR #${pr.number}: vuelvo a correr los jobs que fallaron, una vez para este commit.`, "info");
+			for (const id of runs) {
+				try { await beforeDeadline((g) => rerunFailed(g, root, state.repo, id)); }
+				catch (error) {
+					signal.throwIfAborted();
+					throw new Error(`No pude confirmar el reintento del run ${id} del PR #${pr.number}: ${message(error)}. Revisalo en GitHub y seguí con /omi-flow: OMI no lo repite solo.`);
+				}
 			}
 		} } : {}),
 		// El texto trae su propio tiempo y cambia cada minuto; el reloj del panel sigue el de toda la espera.
 		progress: (waiting, elapsed) => session.working(ctx, `CI del PR #${pr.number}: ${waiting} (${elapsed})`, undefined, `esperando el CI del PR #${pr.number}`),
 	});
-	if (ci.outcome === "stopped") return await blocked(ci.pull) ?? false;
-	if (ci.outcome === "failed") { await session.pause(ctx, `El CI del PR #${pr.number} está en rojo: ${ci.names.length > 1 ? "fallaron" : "falló"} ${listed(ci.names)}.${used() ? " El reintento para este commit ya se usó." : ""} Si es intermitente, volvé a correrlo en GitHub y seguí con /omi-flow. Un commit nuevo no se mergea desde el flujo: mergearlo en GitHub también cuenta.`); return false; }
+	if (ci.outcome === "stopped") return await blocked(await remember(ci.pull)) ?? false;
+	if (ci.outcome === "failed") return pause(`${red(ci.names)}${ci.detail ? ` ${ci.detail}` : ""}${used() ? " El reintento para este commit ya se usó." : ""} Si es intermitente, volvé a correrlo en GitHub y seguí con /omi-flow. Un commit nuevo no se mergea desde el flujo: mergearlo en GitHub también cuenta.`);
+	if (ci.outcome === "late") return tooLate();
 	if (ci.outcome === "expired") {
-		const what = ci.names.length ? `${ci.names.length > 1 ? "siguen pendientes" : "sigue pendiente"} ${listed(ci.names)}` : "GitHub no informó ningún check";
-		await session.pause(ctx, `El CI del PR #${pr.number} no terminó en ${limit} min: ${what}. ${used() ? "Revisá el reintento en GitHub: /omi-flow vuelve a esperar el CI, pero no repite el pedido." : "/omi-flow vuelve a esperarlo."}`);
-		return false;
+		const why = ci.readFailed
+			? `no pude confirmar el estado del CI: GitHub devolvió una lectura inválida al vencer el plazo.${ci.names.length ? ` En la última lectura válida: ${pending(ci.names)}.` : ""}`
+			: `${pending(ci.names)}.`;
+		return pause(`El CI del PR #${pr.number} no terminó en ${limit} min: ${why} ${used() ? "Revisá el reintento en GitHub: /omi-flow vuelve a esperar el CI, pero no repite el pedido." : "/omi-flow vuelve a esperarlo."}`);
 	}
-	// Y de nuevo antes del PUT: pudo llegar mientras corría el CI.
+	// Los comentarios pudieron llegar durante el CI. Después de tratarlos, el PR es la última lectura antes del PUT.
 	const again = await lateComments(session, ctx, signal);
 	if (again === "pr") return true;
 	if (again === "paused") return false;
-	session.working(ctx, `mergeando el PR #${pr.number}`, `${ci.outcome === "none" ? "el PR no tiene checks" : "CI en verde"}: mergeo el PR #${pr.number} con ${method}, en ${commit.sha.slice(0, 7)}.`);
+	pull = await readSeen();
+	const changed = await blocked(pull);
+	if (changed !== undefined) return changed;
+	if (pull.isDraft) return pause(`El PR #${pr.number} volvió a draft antes del merge. /omi-flow lo vuelve a mirar.`);
+	const last = evaluateCi(seen, pull.checks);
+	const failed = last.filter((check) => check.state === "failed").map((check) => check.name);
+	const waiting = last.filter((check) => check.state === "pending").map((check) => check.name);
+	if (failed.length) return pause(`${red(failed)} Cambió antes del merge; /omi-flow vuelve a esperar el CI.`);
+	if (waiting.length) return pause(`El CI del PR #${pr.number} cambió antes del merge: ${pending(waiting)}. /omi-flow vuelve a esperarlo.`);
+	const mergeExpired = () => last.length ? tooLate() : pause(`Se venció el plazo del CI del PR #${pr.number} antes del merge. /omi-flow vuelve a esperarlo.`);
+	if (session.ci.now() >= ci.deadline) return mergeExpired();
+	session.working(ctx, `mergeando el PR #${pr.number}`, `${last.length ? "CI en verde" : "el PR no tiene checks"}: mergeo el PR #${pr.number} con ${method}, en ${commit.sha.slice(0, 7)}.`);
+	if (session.ci.now() >= ci.deadline) return mergeExpired();
 	let refused: string | undefined;
 	try { await mergePull(gh, root, state.repo, pr.number, commit.sha, method); }
 	catch (error) { signal.throwIfAborted(); refused = message(error); }
 	// Se confirma leyendo, nunca repitiendo el PUT: un resultado incierto se mira en el PR.
 	for (let attempt = 1; ; attempt++) {
-		const seen = await read().catch((error: unknown) => { signal.throwIfAborted(); if (error instanceof GitHubError || attempt === CONFIRM_READS) throw error; return undefined; });
-		if (seen) pull = seen;
-		const known = seen && (seen.state === "CLOSED" || seen.headSha !== commit.sha || (seen.state === "MERGED" && seen.mergeCommit) || (seen.state === "OPEN" && refused));
+		const confirmation = await read().catch((error: unknown) => { signal.throwIfAborted(); if (error instanceof GitHubError || attempt === CONFIRM_READS) throw error; return undefined; });
+		if (confirmation) pull = await remember(confirmation);
+		const known = confirmation && (pull.state === "CLOSED" || pull.headSha !== commit.sha || (pull.state === "MERGED" && pull.mergeCommit) || (pull.state === "OPEN" && refused));
 		if (known || attempt === CONFIRM_READS) break;
 		await session.ci.sleep(Math.min(session.ci.pollMs, 5000), signal);
 	}
