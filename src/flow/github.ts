@@ -25,10 +25,10 @@ export interface Issue { number: number; title: string; body: string; url: strin
 /** Cuánto del cuerpo de un issue guarda una lectura sin `raw`: es lo que acepta el estado del flujo (`issue.body`, `intake.request`). */
 const BODY_READ_MAX = 200_000;
 export interface PullRequest { number: number; url: string; state: "OPEN" | "CLOSED" | "MERGED"; isDraft: boolean; head: string; headSha: string }
-/** Un check del HEAD del PR, ya clasificado. Ej.: { name: "CI / tests", state: "pending" }. */
-export interface Check { name: string; state: "passed" | "failed" | "pending" }
-/** El PR con lo que mira `merge`: el commit del merge (si ya se mergeó) y los checks de su HEAD. */
-export interface PullView extends PullRequest { mergeCommit?: string; mergedAt?: string; checks: Check[] }
+/** Un check del HEAD del PR, ya clasificado. En Actions, `job` identifica el nombre dentro del run y `observation` incluye el enlace y el inicio. */
+export interface Check { name: string; state: "passed" | "failed" | "pending"; actions?: { runId: number; job: string; observation: string } }
+/** El PR con lo que mira `merge`: si choca con la base, el commit del merge (si ya se mergeó) y los checks de su HEAD. */
+export interface PullView extends PullRequest { conflicting: boolean; mergeCommit?: string; mergedAt?: string; checks: Check[] }
 
 const ENV = { GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", GH_PAGER: "cat", GIT_TERMINAL_PROMPT: "0", NO_COLOR: "1" };
 const RETRY_MS = [5000, 15_000, 45_000];
@@ -220,7 +220,8 @@ export async function createDraftPullRequest(g: GitHub, root: string, repo: stri
 // otra conclusión (FAILURE, CANCELLED, TIMED_OUT, ACTION_REQUIRED, STARTUP_FAILURE, STALE) es rojo: esperar no la arregla.
 const PASSED = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
 const STATUS: Record<string, Check["state"]> = { SUCCESS: "passed", PENDING: "pending", EXPECTED: "pending", FAILURE: "failed", ERROR: "failed" };
-function checkOf(value: unknown): Check & { key: string; startedAt: string } {
+const JOB_URL = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/actions\/runs\/([1-9]\d*)\/job\/([1-9]\d*)$/;
+function checkOf(value: unknown, repo: string): Check & { key: string; startedAt: string } {
 	const data = object(value), run = data.__typename === "CheckRun";
 	if (!run && data.__typename !== "StatusContext") throw new Error("Check de GitHub inválido");
 	const name = run ? data.name : data.context, workflow = run && typeof data.workflowName === "string" ? data.workflowName : "";
@@ -232,19 +233,24 @@ function checkOf(value: unknown): Check & { key: string; startedAt: string } {
 	} else state = typeof data.state === "string" ? STATUS[data.state] : undefined;
 	if (!state) throw new Error("Check de GitHub con un estado desconocido");
 	const label = terminalSafe(workflow ? `${workflow} / ${name}` : name).replace(/\s+/g, " ").trim().slice(0, 200);
-	return { name: label, state, key: `${workflow}\0${name}`, startedAt: typeof data.startedAt === "string" ? data.startedAt : "" };
+	const key = `${workflow}\0${name}`, startedAt = typeof data.startedAt === "string" ? data.startedAt : "";
+	const url = data.detailsUrl, job = run && workflow.trim() && typeof url === "string" ? JOB_URL.exec(url) : null;
+	const id = Number(job?.[2]);
+	const actions = job && job[0] === url && job[1]!.toLowerCase() === repo.toLowerCase() && Number.isSafeInteger(id) && Number.isSafeInteger(Number(job[3]))
+		? { runId: id, job: JSON.stringify([id, workflow, name]), observation: JSON.stringify([key, url, startedAt]) } : undefined;
+	return { name: label, state, key, startedAt, ...(actions ? { actions } : {}) };
 }
 /** Un check que se volvió a correr aparece varias veces: vale la corrida más nueva. */
 function latest(checks: ReturnType<typeof checkOf>[]): Check[] {
 	const by = new Map<string, ReturnType<typeof checkOf>>();
 	for (const check of checks) { const seen = by.get(check.key); if (!seen || check.startedAt >= seen.startedAt) by.set(check.key, check); }
-	return [...by.values()].map(({ name, state }) => ({ name, state }));
+	return [...by.values()].map(({ name, state, actions }) => ({ name, state, ...(actions ? { actions } : {}) }));
 }
 
 /** El PR del flujo por número, con el commit del merge y los checks de su HEAD. Tiene que ser el de la rama del flujo. */
 export async function readPull(g: GitHub, root: string, repo: string, number: number, branch: string): Promise<PullView> {
 	if (!Number.isSafeInteger(number) || number < 1) throw new Error("Número de PR inválido");
-	const data = object(json(await gh(g, root, ["pr", "view", String(number), "--repo", repo, "--json", "number,url,state,isDraft,headRefName,headRefOid,isCrossRepository,mergeCommit,mergedAt,statusCheckRollup"])));
+	const data = object(json(await gh(g, root, ["pr", "view", String(number), "--repo", repo, "--json", "number,url,state,isDraft,headRefName,headRefOid,isCrossRepository,mergeable,mergeCommit,mergedAt,statusCheckRollup"])));
 	const pr = pullOf(data, repo, branch);
 	if (!pr || pr.number !== number) throw new Error(`El PR #${number} ya no es el de la rama ${branch}`);
 	if (!SHA.test(pr.headSha)) throw new Error("PR con un HEAD inválido");
@@ -253,7 +259,7 @@ export async function readPull(g: GitHub, root: string, repo: string, number: nu
 	const mergedAt = typeof data.mergedAt === "string" && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(data.mergedAt) ? data.mergedAt : undefined;
 	const rollup = data.statusCheckRollup ?? [];
 	if (!Array.isArray(rollup) || rollup.length > 1000) throw new Error("Checks del PR inválidos");
-	return { ...pr, ...(merge ? { mergeCommit: merge } : {}), ...(mergedAt ? { mergedAt } : {}), checks: latest(rollup.map(checkOf)) };
+	return { ...pr, conflicting: data.mergeable === "CONFLICTING", ...(merge ? { mergeCommit: merge } : {}), ...(mergedAt ? { mergedAt } : {}), checks: latest(rollup.map((check) => checkOf(check, repo))) };
 }
 
 /** Pasa el PR draft a listo para revisar. */
@@ -269,7 +275,6 @@ export async function mergePull(g: GitHub, root: string, repo: string, number: n
 	await gh(g, root, ["api", `repos/${repo}/pulls/${number}/merge`, "--method", "PUT", "--hostname", "github.com", "-f", `sha=${sha}`, "-f", `merge_method=${method}`], { write: true });
 }
 
-// Los workflows de un lente de `pr` (workflow-lens.ts): `gh` no devuelve el run que dispara, así que se lo busca después por su `run-name`.
 const REPO_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const WORKFLOWS_DIR = ".github/workflows/";
 const workflowFile = (workflow: string): string => {
@@ -285,6 +290,12 @@ const runId = (id: number): string => {
 	return String(id);
 };
 
+/** Reintenta sólo los jobs fallidos del run. Si se perdió la respuesta, `gh` no vuelve a mandar el pedido. */
+export async function rerunFailed(g: GitHub, root: string, repo: string, id: number): Promise<void> {
+	await gh(g, root, ["run", "rerun", runId(id), "--failed", "--repo", checkedRepo(repo)], { write: true });
+}
+
+// Los workflows de un lente de `pr` (workflow-lens.ts): `gh` no devuelve el run que dispara, así que se lo busca después por su `run-name`.
 /** Un run de un workflow como lo cuenta `gh run list` o `gh run view`. `createdAt`: milisegundos desde la época. `conclusion` es "" mientras el run no terminó. */
 export interface WorkflowRun { id: number; title: string; createdAt: number; status: string; conclusion: string; attempt?: number }
 const RUN_FIELDS = "databaseId,displayTitle,createdAt,status,conclusion,attempt";
