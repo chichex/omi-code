@@ -16,7 +16,7 @@ export const CI_POLICY: CiPolicy = {
 /** passed: todos en verde. none: el PR no tiene checks (pasó `noChecksMs` sin que aparezca ninguno). failed: alguno en rojo.
  * expired: se venció el plazo con checks pendientes. stopped: el PR dejó de esperar el CI (por ejemplo, se cerró o entró en conflicto). */
 export type CiOutcome = "passed" | "none" | "failed" | "expired" | "stopped";
-/** `names`: los checks en rojo (failed) o los que siguen en curso (expired). */
+/** `names`: los checks en rojo (failed) o los que no se confirmaron a tiempo (expired). */
 export interface CiResult<T> { pull: T; outcome: CiOutcome; names: string[] }
 export interface CiPorts<T> {
 	signal: AbortSignal;
@@ -25,6 +25,8 @@ export interface CiPorts<T> {
 	stop: (pull: T) => boolean;
 	/** Si se autorizó el reintento, pide una sola ronda cuando todos los checks terminaron y cada fallo apunta a un run. */
 	rerun?: (runs: readonly number[], deadline: number) => Promise<void>;
+	/** Si este SHA ya consumió la ronda, un rollup vacío no alcanza para decidir. */
+	requireChecks?: boolean;
 	/** Qué se espera y cuánto va. Ej.: «`CI / tests` en curso», «2 min de 30». */
 	progress: (waiting: string, elapsed: string) => void;
 }
@@ -58,12 +60,13 @@ export function failedRuns(checks: readonly Check[]): number[] {
 	return [...runs];
 }
 
-/** Lee el PR hasta que el CI decida. Un rojo sin reintento posible, un `gh` definitivo o una cancelación cortan enseguida.
+/** Lee el PR hasta que el CI decida. Con permiso de reintento, espera a que termine el CI antes de decidir qué hacer con el primer rojo.
+ * Una vez usada la ronda, cualquier rojo nuevo corta enseguida, igual que un `gh` definitivo o una cancelación.
  * Para otros fallos de lectura se toleran hasta `tolerated` seguidos. */
 export async function waitForCi<T extends { checks: readonly Check[] }>(policy: CiPolicy, ports: CiPorts<T>): Promise<CiResult<T>> {
 	const started = policy.now(), deadline = started + policy.limitMs;
-	let failures = 0;
-	const { rerun } = ports, retried = new Map<string, string>();
+	let failures = 0, sawChecks = ports.requireChecks ?? false;
+	const { rerun } = ports, retried = new Map<string, string>(), observations = new Set<string>();
 	for (;;) {
 		ports.signal.throwIfAborted();
 		let pull: T | undefined;
@@ -72,25 +75,32 @@ export async function waitForCi<T extends { checks: readonly Check[] }>(policy: 
 		const now = policy.now();
 		if (pull) {
 			if (ports.stop(pull)) return { pull, outcome: "stopped", names: [] };
-			const stale = (check: Check) => check.actions !== undefined && retried.has(check.actions.observation);
+			sawChecks ||= pull.checks.length > 0;
+			const stale = (check: Check) => check.actions !== undefined && observations.has(check.actions.observation);
 			const failed = failuresOf(pull.checks).filter((check) => !stale(check));
 			const pending = names(pull.checks.filter((check) => check.state === "pending" || (check.state === "failed" && stale(check))));
-			// Si el rollup dejó de mostrar un check reintentado, tampoco sabemos que pasó.
+			// Un check homónimo de otro origen o run no confirma que el job reintentado pasó.
 			if (retried.size) {
-				const shown = new Set(names(pull.checks));
-				for (const name of retried.values()) if (!shown.has(name)) pending.push(name);
+				const shown = new Set(pull.checks.map((check) => check.actions?.job));
+				for (const [job, name] of retried) if (!shown.has(job)) pending.push(name);
 			}
 			if (failed.length) {
-				const runs = rerun && !retried.size ? failedRuns(failed) : [];
-				if (!rerun || !runs.length || (!pending.length && now >= deadline)) return { pull, outcome: "failed", names: names(failed) };
+				if (!rerun || retried.size) return { pull, outcome: "failed", names: names(failed) };
 				if (!pending.length) {
+					const runs = failedRuns(failed);
+					if (!runs.length || now >= deadline) return { pull, outcome: "failed", names: names(failed) };
 					await rerun(runs, deadline);
-					for (const check of failed) if (check.actions) retried.set(check.actions.observation, check.name);
+					if (policy.now() >= deadline) return { pull, outcome: "expired", names: names(failed) };
+					for (const check of failed) if (check.actions) {
+						retried.set(check.actions.job, check.name);
+						observations.add(check.actions.observation);
+					}
 					continue;
 				}
 			} else if (!pending.length) {
+				if (retried.size && now >= deadline) return { pull, outcome: "expired", names: [...retried.values()] };
 				if (pull.checks.length) return { pull, outcome: "passed", names: [] };
-				if (now - started >= policy.noChecksMs) return { pull, outcome: "none", names: [] };
+				if (!sawChecks && now - started >= policy.noChecksMs) return { pull, outcome: "none", names: [] };
 			}
 			if (now >= deadline) return { pull, outcome: "expired", names: pending };
 			ports.progress(pending.length ? `${listed(pending)} en curso` : "que GitHub informe los checks", `${minutes(now - started)} min de ${minutes(policy.limitMs)}`);

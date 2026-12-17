@@ -80,14 +80,16 @@ for (const [failures, code, want, delays] of [
 	});
 }
 
-test("flow_fase2: con el CI en rojo, pausa y dice qué checks fallaron, sin mergear", async (t) => {
-	const f = await flowFixture(t, { flow: withMerge({ auto: true }) });
-	f.world.checks = () => [check("tests", "FAILURE"), check("cierre", "FAILURE", undefined, JOB + "201"), check("packaging")];
+test("flow_fase2: avisa si el rojo incluye checks sin run, y pausa sin reintentar ni mergear", async (t) => {
+	const f = await flowFixture(t, { flow: withMerge({ auto: false }) });
+	f.session.answers.push("Sí");
+	f.world.checks = () => [check("tests", "FAILURE"), check("cierre", "FAILURE", undefined, JOB + "201"), check("packaging", "SUCCESS")];
 	const d = drive(f);
 	await toMerge(f, d);
 	await status(d, "paused");
 	const state = (await d.state())!;
 	assert.equal(state.step, "merge");
+	assert.match(f.selects.at(-1)!.title, /CI en rojo: fallaron `CI \/ tests` y `CI \/ cierre`\.\nSí: .*Si queda algún fallo sin run de GitHub Actions, pauso sin reintentar ningún job\./);
 	assert.match(state.reason!, /^El CI del PR #100 está en rojo: fallaron `CI \/ tests` y `CI \/ cierre`\./);
 	assert.equal(state.ciRerunSha, undefined);
 	assert.equal(reruns(f).length, 0);
@@ -152,10 +154,14 @@ test("flow_fase2: con auto en false pregunta Sí o No; No deja el flujo quieto y
 	assert.equal(paused.step, "merge"); assert.equal(paused.reason, "Pausado por la persona");
 	assert.ok(!f.world.calls.some((args) => args[1] === "ready"), "pausado, no toca el PR");
 	assert.equal(puts(f).length, 0);
-	// Decir que no, revisar el PR y retomar es decir «ya lo revisé» (#145).
+	// Decir que no, revisar el PR y retomar es decir «ya lo revisé» (#145), incluido el reintento.
+	let sent = false;
+	f.world.onRerun = () => { sent = true; };
+	f.world.checks = () => [sent ? check("tests", "SUCCESS", undefined, JOB + "301") : check("tests", "FAILURE", undefined, JOB + "201")];
 	await d.command("");
-	await status(d, "done");
+	await status(d, "done"); await finished(f);
 	assert.equal(f.selects.length, 1);
+	assert.equal(reruns(f).length, 1);
 	assert.match(puts(f)[0]!.join(" "), /merge_method=squash/);
 });
 
@@ -216,9 +222,11 @@ test("flow_fase2: auto avisa; si falla el reintento, pausa y no lo repite al ret
 	assert.equal((await d.state())!.reason, before.reason);
 });
 
-test("flow_fase2: muestra el conflicto junto al CI y pausa tras el Sí sin tocar el PR", async (t) => {
+test("flow_fase2: el conflicto pausa antes de pasar a listo y conserva el Sí para el reintento", async (t) => {
 	const f = await flowFixture(t, { flow: withMerge({ auto: false }) });
-	f.world.checks = () => [check("tests", "FAILURE", undefined, JOB + "201")];
+	let sent = false;
+	f.world.onRerun = () => { sent = true; };
+	f.world.checks = () => [sent ? check("tests", "SUCCESS", undefined, JOB + "301") : check("tests", "FAILURE", undefined, JOB + "201")];
 	f.world.onCall = ([area, verb]) => { if (area === "pr" && verb === "view") f.world.pulls[0]!.mergeable = "CONFLICTING"; };
 	f.session.answers.push("Sí");
 	const d = drive(f);
@@ -231,6 +239,29 @@ test("flow_fase2: muestra el conflicto junto al CI y pausa tras el Sí sin tocar
 	assert.equal(ready(f), false);
 	assert.equal(reruns(f).length, 0);
 	assert.equal(puts(f).length, 0);
+
+	// Al retomar con el Sí guardado, el conflicto vuelve entre la primera lectura y el paso a listo.
+	let reads = 0;
+	f.world.onCall = ([area, verb]) => {
+		if (area === "pr" && verb === "view") f.world.pulls[0]!.mergeable = ++reads === 1 ? "UNKNOWN" : "CONFLICTING";
+	};
+	await d.command("");
+	await until(async () => {
+		const saved = await d.state();
+		return saved?.status === "paused" && saved.revision > state.revision;
+	}, "una nueva pausa por conflicto");
+	await status(d, "paused");
+	assert.match((await d.state())!.reason!, /choca con main/);
+	assert.equal(ready(f), false);
+	assert.equal(reruns(f).length, 0);
+
+	delete f.world.onCall;
+	f.world.pulls[0]!.mergeable = "UNKNOWN";
+	await d.command("");
+	await status(d, "done"); await finished(f);
+	assert.equal(f.selects.length, 1);
+	assert.equal(reruns(f).length, 1);
+	assert.equal(puts(f).length, 1);
 });
 
 test("flow_fase2: en auto pausa si detecta un conflicto durante la espera, antes de reintentar", async (t) => {
@@ -247,6 +278,49 @@ test("flow_fase2: en auto pausa si detecta un conflicto durante la espera, antes
 	assert.equal(f.selects.length, 0);
 	assert.equal(ready(f), true);
 	assert.equal(reruns(f).length, 0);
+	assert.equal(puts(f).length, 0);
+});
+
+test("flow_fase2: un HTTP 503 al pedir el rerun conserva la reserva y al retomar un rollup vacío no habilita merge", async (t) => {
+	const f = await flowFixture(t, { flow: withMerge({ auto: true }), ci: { limitMs: 80_000 } });
+	f.world.checks = () => [check("tests", "FAILURE", undefined, JOB + "201")];
+	f.world.failCall = ([area, verb]) => area === "run" && verb === "rerun" ? "HTTP 503: se perdió la respuesta" : undefined;
+	const d = drive(f);
+	await toMerge(f, d);
+	await status(d, "paused");
+	const before = (await d.state())!;
+	assert.match(before.reason!, /No pude confirmar el reintento del run 101 .*HTTP 503: se perdió la respuesta.*OMI no lo repite solo/);
+	assert.equal(before.ciRerunSha, before.commit!.sha);
+	assert.equal(reruns(f).length, 1);
+	assert.equal(puts(f).length, 0);
+
+	f.world.checks = () => [];
+	await d.command("");
+	await until(async () => {
+		const saved = await d.state();
+		return saved?.status === "paused" && saved.revision > before.revision;
+	}, "la pausa con el rollup vacío", 30000, d.diagnose);
+	assert.match((await d.state())!.reason!, /GitHub no informó ningún check.*no repite el pedido/);
+	assert.equal(reruns(f).length, 1);
+	assert.equal(puts(f).length, 0);
+});
+
+test("flow_fase2: si vence el plazo con un rerun en vuelo, pausa e ignora la respuesta tardía", async (t) => {
+	const f = await flowFixture(t, { flow: withMerge({ auto: true }), ci: { limitMs: 40, now: () => 0 } });
+	const d = drive(f);
+	let release = () => {};
+	t.after(() => release());
+	f.world.onRerun = () => new Promise<void>((resolve) => { release = resolve; });
+	f.world.checks = () => [check("tests", "FAILURE", undefined, JOB + "201")];
+	await toMerge(f, d);
+	await status(d, "paused");
+	const state = (await d.state())!;
+	assert.match(state.reason!, /No pude confirmar el reintento del run 101 .*se venció el plazo del CI/);
+	assert.equal(state.ciRerunSha, state.commit!.sha);
+	f.world.checks = () => [check("tests", "SUCCESS", undefined, JOB + "301")];
+	release();
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(reruns(f).length, 1);
 	assert.equal(puts(f).length, 0);
 });
 

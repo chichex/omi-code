@@ -38,6 +38,8 @@ test("ci_wait: un check en rojo corta enseguida aunque haya otros en curso; el p
 test("ci_wait: sin ningún check durante un minuto, el PR no tiene CI; un stop corta la espera", async () => {
 	const none = await waitForCi(clock(), ports([() => pull()]));
 	assert.equal(none.outcome, "none");
+	const missing = await waitForCi(clock({ limitMs: 80_000 }), ports([() => pull({ name: "a", state: "pending" }), () => pull()]));
+	assert.equal(missing.outcome, "expired", "un rollup que se vacía no prueba que el PR no tiene CI");
 	const stopped = await waitForCi(clock(), { ...ports([() => pull({ name: "a", state: "pending" })]), stop: () => true });
 	assert.equal(stopped.outcome, "stopped");
 });
@@ -62,19 +64,21 @@ test("ci_wait: resume los checks, con rojo antes que pendiente y sin verde para 
 	assert.equal(summarizeCi([b, { name: "t`ests", state: "failed" }]), "CI en rojo: falló `t'ests`.");
 });
 
-const old = { name: "tests", state: "failed", actions: { runId: 42, observation: "vieja" } } as const;
-test("ci_wait: tras el rerun, el rojo viejo o un rollup vacío no cierran la espera", async () => {
-	for (const reads of [[() => pull(old)], [() => pull(old), () => pull()]]) {
+const old = { name: "CI / tests", state: "failed", actions: { runId: 42, job: "42/CI/tests", observation: "vieja" } } as const;
+test("ci_wait: tras el rerun, ni el rojo viejo, ni un rollup vacío, ni un homónimo verde cierran la espera", async () => {
+	const green = { name: old.name, state: "passed" } as const;
+	for (const reads of [[() => pull(old)], [() => pull(old), () => pull()], [() => pull(old), () => pull(green)],
+		[() => pull(old), () => pull({ ...green, actions: { runId: 43, job: "43/CI/tests", observation: "otra" } })]]) {
 		const policy = clock({ limitMs: 60_000 });
 		const runs: number[][] = [];
 		const result = await waitForCi(policy, { ...ports(reads), rerun: async (ids) => { runs.push([...ids]); } });
-		assert.deepEqual([result.outcome, result.names, runs], ["expired", ["tests"], [[42]]]);
+		assert.deepEqual([result.outcome, result.names, runs], ["expired", [old.name], [[42]]]);
 		assert.deepEqual(policy.slept, [20_000, 20_000, 20_000]);
 	}
 });
 
 test("ci_wait: espera a que termine el resto del CI y agrupa los fallos por run", async () => {
-	const policy = clock(), other = { name: "lint", actions: { runId: 43, observation: "lint" } }, runs: number[][] = [];
+	const policy = clock(), other = { name: "lint", actions: { runId: 43, job: "43/CI/lint", observation: "lint" } }, runs: number[][] = [];
 	const result = await waitForCi(policy, {
 		...ports([() => pull(old, { ...other, state: "pending" }), () => pull(old, { ...other, state: "failed" }),
 			() => pull({ ...old, state: "passed" }, { ...other, state: "passed" })]),
@@ -82,6 +86,25 @@ test("ci_wait: espera a que termine el resto del CI y agrupa los fallos por run"
 	});
 	assert.equal(result.outcome, "passed");
 	assert.deepEqual(runs, [[42, 43]]);
+});
+
+test("ci_wait: no cuenta el verde del reintento si llega después del plazo", async () => {
+	let now = 0;
+	const result = await waitForCi(clock({ now: () => now, limitMs: 60_000 }), {
+		...ports([() => pull(old), () => { now = 60_001; return pull({ ...old, state: "passed" }); }]),
+		rerun: async () => { now = 59_000; },
+	});
+	assert.deepEqual([result.outcome, result.names], ["expired", [old.name]]);
+});
+
+test("ci_wait: espera el resto del CI aunque el primer rojo sea externo, si puede haber una ronda", async () => {
+	const policy = clock(), external = { name: "externo", state: "failed" } as const;
+	const result = await waitForCi(policy, {
+		...ports([() => pull(external, { ...old, state: "pending" }), () => pull({ ...external, state: "passed" }, { ...old, state: "passed" })]),
+		rerun: async () => assert.fail("no quedaron fallos que reintentar"),
+	});
+	assert.equal(result.outcome, "passed");
+	assert.deepEqual(policy.slept, [20_000]);
 });
 
 const view = (extra: Record<string, unknown> = {}) => ({

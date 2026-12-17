@@ -323,7 +323,9 @@ async function mergePullRequest(session: FlowSession, ctx: ExtensionContext, ste
 	if (asking) {
 		const retry = used() ? " El reintento de este commit ya se usó." : failedRuns(pull.checks).length
 			? " Si el rojo sigue siendo reintentable, vuelvo a correr una vez los jobs que fallaron."
-			: " Si el CI falla y todos los fallos son de GitHub Actions, vuelvo a correr una vez los jobs que fallaron.";
+			: pull.checks.some((check) => check.state === "failed")
+				? " Si queda algún fallo sin run de GitHub Actions, pauso sin reintentar ningún job. Si todos los fallos son reintentables, vuelvo a correr una vez los jobs que fallaron."
+				: " Si el CI falla y todos los fallos son de GitHub Actions, vuelvo a correr una vez los jobs que fallaron.";
 		const title = [
 			`Merge · issue #${state.issue.number}\nPR #${pr.number} · ${commit.sha.slice(0, 7)} ${terminalSafe(commit.message)}`,
 			summarizeCi(pull.checks), ...(pull.conflicting ? [conflict] : []),
@@ -333,7 +335,7 @@ async function mergePullRequest(session: FlowSession, ctx: ExtensionContext, ste
 		if (!await confirm(session, ctx, "merge", title, {}, signal)) return false;
 	}
 	// El PR pudo cambiar mientras se esperaba la respuesta o se trataban los comentarios.
-	if (asking || step.settings.auto) pull = await read();
+	pull = await read();
 	const unavailable = await blocked(pull);
 	if (unavailable !== undefined) return unavailable;
 	if (state.stage !== "working") await session.save((s) => { s.stage = "working"; });
@@ -344,20 +346,31 @@ async function mergePullRequest(session: FlowSession, ctx: ExtensionContext, ste
 		catch (error) { signal.throwIfAborted(); if ((await read()).isDraft) throw error; }
 	}
 	session.working(ctx, `esperando el CI del PR #${pr.number}`, `espero el CI del PR #${pr.number}, hasta ${minutes(session.ci.limitMs)} min.`);
-	// Un Sí explícito en esta ejecución, o auto: el permiso de merge guardado no agrega permiso de reintento.
+	// La aprobación guardada de merge incluye el reintento, aunque se haya pausado antes de usarlo.
+	const requireChecks = used();
 	const ci = await waitForCi(session.ci, {
-		signal, read, stop: (p) => p.state !== "OPEN" || p.headSha !== commit.sha || p.conflicting,
-		...(!used() && (asking || step.settings.auto) ? { rerun: async (runs: readonly number[], deadline: number) => {
+		signal, read, requireChecks, stop: (p) => p.state !== "OPEN" || p.headSha !== commit.sha || p.conflicting,
+		...(!requireChecks && (step.settings.auto || session.current().approved === "merge") ? { rerun: async (runs: readonly number[], deadline: number) => {
 			await session.save((s) => { s.ciRerunSha = commit.sha; });
 			ctx.ui.notify(`Flujo #${state.issue.number} · CI del PR #${pr.number}: vuelvo a correr los jobs que fallaron, una vez para este commit.`, "info");
 			for (const id of runs) {
 				signal.throwIfAborted();
-				if (session.ci.now() >= deadline) throw new Error(`Se venció el plazo del CI del PR #${pr.number} antes de pedir el reintento del run ${id}. Completalo en GitHub y seguí con /omi-flow: OMI no lo repite solo.`);
-				try { await rerunFailed(gh, root, state.repo, id); }
-				catch (error) {
+				const remaining = deadline - session.ci.now();
+				if (remaining <= 0) throw new Error(`Se venció el plazo del CI del PR #${pr.number} antes de pedir el reintento del run ${id}. Completalo en GitHub y seguí con /omi-flow: OMI no lo repite solo.`);
+				const attempt = AbortSignal.any([signal, AbortSignal.timeout(Math.ceil(remaining))]);
+				let onAbort: (() => void) | undefined;
+				const cut = new Promise<never>((_resolve, reject) => {
+					onAbort = () => reject(attempt.reason);
+					attempt.addEventListener("abort", onAbort, { once: true });
+				});
+				try {
+					await Promise.race([rerunFailed({ ...gh, signal: attempt }, root, state.repo, id), cut]);
+					if (session.ci.now() >= deadline) throw new Error("se venció el plazo del CI");
+				} catch (error) {
 					signal.throwIfAborted();
-					throw new Error(`No pude confirmar el reintento del run ${id} del PR #${pr.number}: ${message(error)}. Revisalo en GitHub y seguí con /omi-flow: OMI no lo repite solo.`);
-				}
+					const why = attempt.aborted ? "se venció el plazo del CI" : message(error);
+					throw new Error(`No pude confirmar el reintento del run ${id} del PR #${pr.number}: ${why}. Revisalo en GitHub y seguí con /omi-flow: OMI no lo repite solo.`);
+				} finally { if (onAbort) attempt.removeEventListener("abort", onAbort); }
 			}
 		} } : {}),
 		// El texto trae su propio tiempo y cambia cada minuto; el reloj del panel sigue el de toda la espera.

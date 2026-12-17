@@ -25,8 +25,8 @@ export interface Issue { number: number; title: string; body: string; url: strin
 /** Cuánto del cuerpo de un issue guarda una lectura sin `raw`: es lo que acepta el estado del flujo (`issue.body`, `intake.request`). */
 const BODY_READ_MAX = 200_000;
 export interface PullRequest { number: number; url: string; state: "OPEN" | "CLOSED" | "MERGED"; isDraft: boolean; head: string; headSha: string }
-/** Un check del HEAD del PR, ya clasificado. Para Actions, `observation` identifica la fila por nombre, enlace e inicio. */
-export interface Check { name: string; state: "passed" | "failed" | "pending"; actions?: { runId: number; observation: string } }
+/** Un check del HEAD del PR, ya clasificado. En Actions, `job` identifica el nombre dentro del run y `observation` incluye el enlace y el inicio. */
+export interface Check { name: string; state: "passed" | "failed" | "pending"; actions?: { runId: number; job: string; observation: string } }
 /** El PR con lo que mira `merge`: si choca con la base, el commit del merge (si ya se mergeó) y los checks de su HEAD. */
 export interface PullView extends PullRequest { conflicting: boolean; mergeCommit?: string; mergedAt?: string; checks: Check[] }
 
@@ -237,7 +237,7 @@ function checkOf(value: unknown, repo: string): Check & { key: string; startedAt
 	const url = data.detailsUrl, job = run && workflow.trim() && typeof url === "string" ? JOB_URL.exec(url) : null;
 	const id = Number(job?.[2]);
 	const actions = job && job[0] === url && job[1]!.toLowerCase() === repo.toLowerCase() && Number.isSafeInteger(id) && Number.isSafeInteger(Number(job[3]))
-		? { runId: id, observation: JSON.stringify([key, url, startedAt]) } : undefined;
+		? { runId: id, job: JSON.stringify([id, workflow, name]), observation: JSON.stringify([key, url, startedAt]) } : undefined;
 	return { name: label, state, key, startedAt, ...(actions ? { actions } : {}) };
 }
 /** Un check que se volvió a correr aparece varias veces: vale la corrida más nueva. */
