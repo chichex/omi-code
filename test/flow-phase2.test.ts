@@ -21,6 +21,9 @@ const status = (d: Driver, want: string) => d.reached(want);
 /** done se guarda antes de soltar la sesión y borrar el worktree: esto espera el aviso del final. */
 const finished = (f: Fixture) => until(() => f.notes.some((n) => n.message.includes("La sesión volvió al repo principal")), "el cierre del flujo");
 const puts = (f: Fixture) => f.world.calls.filter((args) => args[0] === "api" && args.includes("PUT"));
+const reruns = (f: Fixture) => f.world.calls.filter(([area, verb]) => area === "run" && verb === "rerun");
+const ready = (f: Fixture) => f.world.calls.some(([area, verb]) => area === "pr" && verb === "ready");
+const JOB = "https://github.com/test/repo/actions/runs/101/job/";
 const exists = (path: string) => access(path).then(() => true, () => false);
 const noAdmin = (f: Fixture) => assert.ok(!f.world.calls.flat().some((arg) => /admin/i.test(arg)), "nunca un flag ni un parámetro de admin");
 
@@ -30,7 +33,7 @@ test("flow_fase2: con merge en auto, pasa el PR a listo, espera el CI, mergea el
 	const late = `node -e "if (require('fs').readFileSync('value.txt','utf8').trim()==='2') require('fs').writeFileSync('late.out','x')"`;
 	const f = await flowFixture(t, { flow: withMerge({ auto: true, method: "rebase" }, { setup: [leaves("setup.out")], gates: [GATE, late] }) });
 	let reads = 0;
-	f.world.checks = () => [check("tests", ++reads > 2 ? "SUCCESS" : undefined)];
+	f.world.checks = () => [check("tests", ++reads > 3 ? "SUCCESS" : undefined)];
 	const d = drive(f);
 	await toMerge(f, d);
 	await status(d, "done"); await finished(f);
@@ -57,7 +60,7 @@ for (const [failures, code, want, delays] of [
 		const waits: number[] = [];
 		const f = await flowFixture(t, { flow: withMerge({ auto: true }), ci: { sleep: async (ms) => { waits.push(ms); } } });
 		let reads = 0;
-		f.world.failCall = ([area, verb]) => area === "pr" && verb === "view" && ++reads > 1 && reads <= failures + 1 ? `HTTP ${code}: lectura ${reads}` : undefined;
+		f.world.failCall = ([area, verb]) => area === "pr" && verb === "view" && ++reads > 2 && reads <= failures + 2 ? `HTTP ${code}: lectura ${reads}` : undefined;
 		const d = drive(f);
 		await toMerge(f, d);
 		await status(d, want);
@@ -65,13 +68,13 @@ for (const [failures, code, want, delays] of [
 		if (want === "done") {
 			await finished(f);
 			assert.equal(puts(f).length, 1);
-			assert.equal(reads, 4, "lectura inicial, fallo, verde y confirmación");
+			assert.equal(reads, 5, "dos lecturas antes de listo, fallo, verde y confirmación");
 			const retry = f.flows.findIndex((flow) => flow?.work === "GitHub respondió 503, reintento en 5 s");
 			assert.ok(retry >= 0);
 			assert.equal(f.flows[retry + 1]?.work, "esperando el CI del PR #100");
 		} else {
 			assert.equal(puts(f).length, 0);
-			assert.equal(reads, failures + 1, "el sondeo no agrega otro intento");
+			assert.equal(reads, failures + 2, "el sondeo no agrega otro intento");
 			assert.equal((await d.state())!.reason, `GitHub no pudo completar gh pr view: HTTP ${code}: lectura ${reads}`);
 		}
 	});
@@ -79,13 +82,15 @@ for (const [failures, code, want, delays] of [
 
 test("flow_fase2: con el CI en rojo, pausa y dice qué checks fallaron, sin mergear", async (t) => {
 	const f = await flowFixture(t, { flow: withMerge({ auto: true }) });
-	f.world.checks = () => [check("tests", "FAILURE"), check("lint", "SUCCESS"), check("packaging")];
+	f.world.checks = () => [check("tests", "FAILURE"), check("cierre", "FAILURE", undefined, JOB + "201"), check("packaging")];
 	const d = drive(f);
 	await toMerge(f, d);
 	await status(d, "paused");
 	const state = (await d.state())!;
 	assert.equal(state.step, "merge");
-	assert.match(state.reason!, /^El CI del PR #100 está en rojo: falló `CI \/ tests`\./);
+	assert.match(state.reason!, /^El CI del PR #100 está en rojo: fallaron `CI \/ tests` y `CI \/ cierre`\./);
+	assert.equal(state.ciRerunSha, undefined);
+	assert.equal(reruns(f).length, 0);
 	assert.equal(puts(f).length, 0);
 	assert.equal(f.link.root({ sessionManager: f.ctx.sessionManager }), state.worktree, "pausado, el chat sigue en el worktree");
 });
@@ -142,7 +147,7 @@ test("flow_fase2: con auto en false pregunta Sí o No; No deja el flujo quieto y
 	await toMerge(f, d);
 	await status(d, "paused");
 	assert.deepEqual(f.selects.at(-1)!.options, ["Sí", "No"]);
-	assert.match(f.selects.at(-1)!.title, /^Merge · issue #42\nPR #100 · [0-9a-f]{7} fix: value vale 2\n.*con squash\.\n¿Mergeo el PR\?\nEsc pausa$/);
+	assert.match(f.selects.at(-1)!.title, /^Merge · issue #42\nPR #100 · [0-9a-f]{7} fix: value vale 2\nCI en verde \(1 check\)\.\nSí: .*con squash si el CI lo permite\.\n¿Mergeo el PR\?\nEsc pausa$/);
 	const paused = (await d.state())!;
 	assert.equal(paused.step, "merge"); assert.equal(paused.reason, "Pausado por la persona");
 	assert.ok(!f.world.calls.some((args) => args[1] === "ready"), "pausado, no toca el PR");
@@ -152,6 +157,97 @@ test("flow_fase2: con auto en false pregunta Sí o No; No deja el flujo quieto y
 	await status(d, "done");
 	assert.equal(f.selects.length, 1);
 	assert.match(puts(f)[0]!.join(" "), /merge_method=squash/);
+});
+
+test("flow_fase2: muestra el rojo antes del Sí, reintenta una vez y sólo mergea cuando ve el verde nuevo", async (t) => {
+	const f = await flowFixture(t, { flow: withMerge({ auto: false }) });
+	const select = f.ctx.ui.select;
+	f.ctx.ui.select = async (title, options, opts) => {
+		assert.match(title, /CI en rojo: fallaron `CI \/ tests \(2\)` y `CI \/ cierre`\.\nSí: .*vuelvo a correr una vez los jobs que fallaron\. Sólo lo mergeo .* si el CI lo permite\./);
+		assert.equal(reruns(f).length, 0);
+		assert.equal(ready(f), false);
+		return select(title, options, opts);
+	};
+	f.session.answers.push("Sí");
+	const d = drive(f);
+	const old = [check("tests (2)", "FAILURE", undefined, JOB + "201"), check("cierre", "FAILURE", undefined, JOB + "202")];
+	let reads = 0, sent = false;
+	f.world.onRerun = async () => {
+		const saved = (await d.state())!;
+		assert.equal(saved.ciRerunSha, saved.commit!.sha, "reserva en disco antes del comando");
+		assert.equal(puts(f).length, 0);
+		sent = true;
+	};
+	f.world.checks = (p) => {
+		if (p.state === "MERGED") return [];
+		assert.equal(puts(f).length, 0);
+		if (!sent || ++reads === 1) return old;
+		const at = "2026-12-09T12:01:00Z", conclusion = reads === 2 ? undefined : "SUCCESS";
+		return [...old, check("tests (2)", conclusion, at, JOB + "301"), check("cierre", conclusion, at, JOB + "302")];
+	};
+	await toMerge(f, d);
+	await status(d, "done"); await finished(f);
+	assert.equal(reads, 3, "vio el rojo viejo, los jobs en curso y recién después el verde");
+	assert.deepEqual(reruns(f), [["run", "rerun", "101", "--failed", "--repo", "test/repo"]]);
+	const sha = (await d.state())!.commit!.sha;
+	assert.equal(puts(f).length, 1);
+	assert.ok(puts(f)[0]!.includes(`sha=${sha}`));
+});
+
+test("flow_fase2: auto avisa; si falla el reintento, pausa y no lo repite al retomar", async (t) => {
+	const f = await flowFixture(t, { flow: withMerge({ auto: true }) });
+	const d = drive(f);
+	let sent = false;
+	f.world.checks = () => [check("tests", "FAILURE", sent ? "2026-12-09T12:01:00Z" : undefined, JOB + (sent ? "301" : "201"))];
+	f.world.onRerun = () => { sent = true; };
+	await toMerge(f, d);
+	await status(d, "paused");
+	const before = (await d.state())!;
+	assert.match(before.reason!, /falló `CI \/ tests`\. El reintento para este commit ya se usó\./);
+	assert.equal(f.selects.length, 0);
+	assert.ok(f.notes.some((n) => n.message.includes("vuelvo a correr los jobs que fallaron")));
+	await d.command("");
+	await until(async () => {
+		const saved = await d.state();
+		return saved?.status === "paused" && saved.revision > before.revision;
+	}, "la pausa al volver a ver rojo");
+	assert.equal(reruns(f).length, 1);
+	assert.equal(puts(f).length, 0);
+	assert.equal((await d.state())!.reason, before.reason);
+});
+
+test("flow_fase2: muestra el conflicto junto al CI y pausa tras el Sí sin tocar el PR", async (t) => {
+	const f = await flowFixture(t, { flow: withMerge({ auto: false }) });
+	f.world.checks = () => [check("tests", "FAILURE", undefined, JOB + "201")];
+	f.world.onCall = ([area, verb]) => { if (area === "pr" && verb === "view") f.world.pulls[0]!.mergeable = "CONFLICTING"; };
+	f.session.answers.push("Sí");
+	const d = drive(f);
+	await toMerge(f, d);
+	await status(d, "paused");
+	assert.match(f.selects.at(-1)!.title, /CI en rojo: falló `CI \/ tests`\.\nEl PR #100 choca con main: .*\nSí: pauso si sigue el conflicto\./);
+	const state = (await d.state())!;
+	assert.match(state.reason!, /choca con main.*\/omi-flow/);
+	assert.equal(state.ciRerunSha, undefined);
+	assert.equal(ready(f), false);
+	assert.equal(reruns(f).length, 0);
+	assert.equal(puts(f).length, 0);
+});
+
+test("flow_fase2: en auto pausa si detecta un conflicto durante la espera, antes de reintentar", async (t) => {
+	const f = await flowFixture(t, { flow: withMerge({ auto: true }) });
+	f.world.checks = (p) => {
+		if (p.mergeable === "CONFLICTING") return [check("tests", "FAILURE", undefined, JOB + "201")];
+		if (p.isDraft === false) p.mergeable = "CONFLICTING"; // se informa a partir de la próxima lectura
+		return [check("tests")];
+	};
+	const d = drive(f);
+	await toMerge(f, d);
+	await status(d, "paused");
+	assert.match((await d.state())!.reason!, /choca con main/);
+	assert.equal(f.selects.length, 0);
+	assert.equal(ready(f), true);
+	assert.equal(reruns(f).length, 0);
+	assert.equal(puts(f).length, 0);
 });
 
 test("flow_fase2: un merge hecho afuera cuenta: termina bien, anota su commit y no vuelve a mergear", async (t) => {

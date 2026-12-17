@@ -198,6 +198,8 @@ const StateSchema = Type.Object({
 	/** La clase que el verificador (#151) le dio a un comentario que todavía no entró en una ronda (lo que clasificó `merge`): la ronda siguiente
 	 * no lo vuelve a clasificar. Al entrar en una ronda, deja de estar acá. */
 	classified: Type.Optional(Type.Array(Type.Object({ key: Text(64), class: CommentClassSchema }, { additionalProperties: false }), { maxItems: 5000 })),
+	/** El SHA para el que `merge` ya usó el reintento de CI. Se guarda antes de pedir el primer rerun. */
+	ciRerunSha: Type.Optional(Sha()),
 	/** El merge del PR: el commit que dejó en main y cuándo. Lo recibe `ship`. */
 	merge: Type.Optional(Type.Object({ commit: Sha(), at: Text(64) }, { additionalProperties: false })),
 	/** Lo que la persona escribió para el flujo (Sí, con una indicación, o mientras corría) y el step que lo recibe. `round`: la ronda de `pr`

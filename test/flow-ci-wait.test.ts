@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CI_POLICY, listed, waitForCi, type CiPolicy } from "../src/flow/ci-wait.ts";
-import { mergePull, readPull, type Check } from "../src/flow/github.ts";
+import { CI_POLICY, listed, summarizeCi, waitForCi, type CiPolicy } from "../src/flow/ci-wait.ts";
+import { mergePull, readPull, rerunFailed, type Check } from "../src/flow/github.ts";
 import { fakeRunner } from "./helpers/runner.ts";
 
 // #137: la espera del CI del step merge y lo que lee y manda a GitHub. Sin red: reloj y `gh` falsos.
@@ -54,6 +54,36 @@ test("ci_wait: listed nombra hasta cuatro checks entre backticks y resume el res
 	assert.equal(listed(["a", "b", "c", "d", "e", "f"]), "`a`, `b`, `c`, `d` y 2 más");
 });
 
+test("ci_wait: resume los checks, con rojo antes que pendiente y sin verde para un rollup vacío", () => {
+	const a = { name: "a", state: "passed" } as const, b = { name: "b", state: "pending" } as const;
+	assert.equal(summarizeCi([]), "GitHub todavía no informó ningún check de CI.");
+	assert.equal(summarizeCi([a, a]), "CI en verde (2 checks).");
+	assert.equal(summarizeCi([a, a, b, b]), "CI en curso: 2 de 4 checks terminaron.");
+	assert.equal(summarizeCi([b, { name: "t`ests", state: "failed" }]), "CI en rojo: falló `t'ests`.");
+});
+
+const old = { name: "tests", state: "failed", actions: { runId: 42, observation: "vieja" } } as const;
+test("ci_wait: tras el rerun, el rojo viejo o un rollup vacío no cierran la espera", async () => {
+	for (const reads of [[() => pull(old)], [() => pull(old), () => pull()]]) {
+		const policy = clock({ limitMs: 60_000 });
+		const runs: number[][] = [];
+		const result = await waitForCi(policy, { ...ports(reads), rerun: async (ids) => { runs.push([...ids]); } });
+		assert.deepEqual([result.outcome, result.names, runs], ["expired", ["tests"], [[42]]]);
+		assert.deepEqual(policy.slept, [20_000, 20_000, 20_000]);
+	}
+});
+
+test("ci_wait: espera a que termine el resto del CI y agrupa los fallos por run", async () => {
+	const policy = clock(), other = { name: "lint", actions: { runId: 43, observation: "lint" } }, runs: number[][] = [];
+	const result = await waitForCi(policy, {
+		...ports([() => pull(old, { ...other, state: "pending" }), () => pull(old, { ...other, state: "failed" }),
+			() => pull({ ...old, state: "passed" }, { ...other, state: "passed" })]),
+		rerun: async (ids) => { runs.push([...ids]); assert.deepEqual(policy.slept, [20_000]); },
+	});
+	assert.equal(result.outcome, "passed");
+	assert.deepEqual(runs, [[42, 43]]);
+});
+
 const view = (extra: Record<string, unknown> = {}) => ({
 	number: 7, url: "https://github.com/test/repo/pull/7", state: "OPEN", isDraft: false, headRefName: "omi/42-x", headRefOid: "a".repeat(40),
 	isCrossRepository: false, mergeCommit: null, mergedAt: null, statusCheckRollup: [], ...extra,
@@ -83,6 +113,29 @@ test("flow_github: readPull trae el commit del merge y rechaza un PR de otra ram
 	await assert.rejects(read(view({ mergeCommit: { oid: "main" } })), /Commit de merge inválido/);
 	await assert.rejects(read(view({ statusCheckRollup: [{ __typename: "Otro" }] })), /Check de GitHub inválido/);
 	await assert.rejects(read(view({ statusCheckRollup: [{ __typename: "StatusContext", context: "x", state: "RARO" }] })), /estado desconocido/);
+});
+
+test("flow_github: sólo un CheckRun con workflow y URL de job del mismo repo trae el run; sólo CONFLICTING bloquea", async () => {
+	const url = "https://github.com/test/repo/actions/runs/101/job/200", check = { __typename: "CheckRun", status: "COMPLETED", conclusion: "FAILURE", workflowName: "CI" };
+	const pr = await read(view({ mergeable: "CONFLICTING", statusCheckRollup: [
+		{ ...check, name: "tests", detailsUrl: url },
+		{ ...check, name: "sin workflow", workflowName: "", detailsUrl: url },
+		{ ...check, name: "otro repo", detailsUrl: url.replace("test/repo", "test/other") },
+		{ ...check, name: "sin job", detailsUrl: url.replace("/job/200", "") },
+		{ ...check, name: "run inválido", detailsUrl: url.replace("/101/", "/9007199254740992/") },
+		{ __typename: "StatusContext", context: "externo", state: "ERROR", detailsUrl: url },
+	] }));
+	assert.equal(pr.conflicting, true);
+	assert.deepEqual(pr.checks.map((row) => row.actions?.runId), [101, undefined, undefined, undefined, undefined, undefined]);
+	assert.equal((await read(view({ mergeable: "UNKNOWN" }))).conflicting, false);
+	assert.equal((await read(view())).conflicting, false);
+});
+
+test("flow_github: rerun --failed es una escritura sin reenvío automático", async () => {
+	const runner = fakeRunner(() => ({ code: 1, stderr: "HTTP 503" }));
+	await assert.rejects(rerunFailed({ runner }, "/", "test/repo", 101), /HTTP 503/);
+	await assert.rejects(rerunFailed({ runner }, "/", "test/repo", 0), /Número de run inválido/);
+	assert.deepEqual(runner.commands.map((cmd) => cmd.args), [["run", "rerun", "101", "--failed", "--repo", "test/repo"]]);
 });
 
 test("flow_github: el merge es un PUT atado al SHA y al método, sin admin; un parámetro raro no sale", async () => {

@@ -27,8 +27,8 @@ export const GATE = `node -e "process.exit(require('fs').readFileSync('value.txt
 export const flowFile = (implementation: Record<string, unknown> = {}, pr: Record<string, unknown> = { auto: true }, extra: unknown[] = []) =>
 	({ version: 1, steps: [{ id: "disambiguation" }, { id: "implementation", settings: { auto: true, gates: [GATE], ...implementation } }, { id: "pr", settings: pr }, ...extra] });
 /** Un check run del statusCheckRollup de GitHub. Sin conclusión, sigue en curso. */
-export const check = (name: string, conclusion?: string, startedAt = "2026-12-09T12:00:00Z") =>
-	({ __typename: "CheckRun", name, workflowName: "CI", status: conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion: conclusion ?? "", startedAt });
+export const check = (name: string, conclusion?: string, startedAt = "2026-12-09T12:00:00Z", detailsUrl?: string) =>
+	({ __typename: "CheckRun", name, workflowName: "CI", status: conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion: conclusion ?? "", startedAt, detailsUrl });
 
 /** Alguien editó el cuerpo del issue: queda como la edición más nueva. */
 export const editedBy = (world: FlowWorld, number: number, login: string): void => { world.editors.set(number, [login, ...(world.editors.get(number) ?? [])]); };
@@ -53,7 +53,7 @@ export const cutAt = (text: string): Cut => ({ cut: text });
 /** El texto que le devolvió una tool al lente en esta llamada, en orden. */
 export const toolTexts = (call: LensCall): string[] => call.messages.filter((m) => m.role === "toolResult").map((m) => (m.content as { text: string }[]).map((part) => part.text).join("\n"));
 
-export interface Pull { number: number; head: string; title: string; body: string; state: "OPEN" | "MERGED" | "CLOSED"; isDraft?: boolean; merge?: string }
+export interface Pull { number: number; head: string; title: string; body: string; state: "OPEN" | "MERGED" | "CLOSED"; isDraft?: boolean; merge?: string; mergeable?: "CONFLICTING" | "MERGEABLE" | "UNKNOWN" }
 /** Lo que recibió `gh workflow run` (#174): el workflow, la rama y los inputs (`-f clave=valor`). */
 export interface Dispatch { workflow: string; repo: string; ref: string; inputs: Record<string, string> }
 /** Un run de un workflow en GitHub. `conclusion` es lo que informa una vez `completed`. `waits`: cuántas lecturas (`gh run view`) lo ven todavía en curso antes de terminar; sin esto, no
@@ -65,6 +65,7 @@ export interface WorkflowRunFake { id: number; title: string; createdAt: string;
 export interface FlowWorld {
 	issues: Map<number, { title: string; body: string; closed?: true }>; pulls: Pull[]; calls: string[][];
 	checks: (pull: Pull) => unknown[]; refuse?: string; onMerge?: (pull: Pull) => void | Promise<void>; onCreate?: () => void | Promise<void>; onNow?: () => void;
+	onRerun?: (id: number) => void | Promise<void>;
 	/** Los comentarios de GitHub, de las personas y de OMI (que publica con el login `me`). */
 	comments: GhComment[]; me: string;
 	/** El permiso de cada login en el repo; sin entrada, GitHub responde 404 (una app, o alguien que no existe). */
@@ -184,7 +185,7 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 		if (args[0] === "pr" && args[1] === "view") {
 			const p = pull(Number(args[2]));
 			if (!p) return fail("no existe");
-			return out({ ...pullJson(p), mergeCommit: p.merge ? { oid: p.merge } : null, mergedAt: p.merge ? "2026-12-09T13:00:00Z" : null, statusCheckRollup: world.checks(p) });
+			return out({ ...pullJson(p), mergeable: p.mergeable ?? "UNKNOWN", mergeCommit: p.merge ? { oid: p.merge } : null, mergedAt: p.merge ? "2026-12-09T13:00:00Z" : null, statusCheckRollup: world.checks(p) });
 		}
 		if (args[0] === "pr" && args[1] === "ready") { const p = pull(Number(args[2])); if (!p) return fail("no existe"); p.isDraft = false; return out(""); }
 		// El PUT de merge, como lo hace GitHub: sólo si el HEAD sigue en `sha`, y deja un commit nuevo en main.
@@ -259,6 +260,11 @@ export async function flowFixture(t: TestContext, options: { flow?: unknown; dir
 			return out({ data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } } });
 		}
 		if (args[0] === "pr" && args[1] === "edit") { const p = pull(Number(args[2])); if (!p) return fail("no existe"); p.body = opts?.input ?? ""; return { code: 0, stdout: "", stderr: "" }; }
+		if (args[0] === "run" && args[1] === "rerun") {
+			if (args[3] !== "--failed" || args[4] !== "--repo" || args[5] !== REPO) return fail("rerun inválido");
+			await world.onRerun?.(Number(args[2]));
+			return out("");
+		}
 		// Los workflows de los lentes de `pr` (#174): disparar uno, listar y leer sus runs y bajar su artefacto.
 		const flag = (name: string) => args[args.indexOf(name) + 1] ?? "";
 		const runJson = (r: WorkflowRunFake) => ({ databaseId: r.id, displayTitle: r.title, createdAt: r.createdAt, status: r.status, conclusion: r.status === "completed" ? r.conclusion : "", attempt: r.attempt });
